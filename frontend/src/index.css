@@ -22,26 +22,100 @@
 
 @layer utilities {
   .scrollbar-subtle { scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent; }
-  .registrar-print-only { display: none; }
+}
+
+@page report-card { size: A4 landscape; margin: 10mm; }
+@page anrs-transcript { size: A4 portrait; margin: 8mm; }
+
+.registrar-report-card-page {
+  color: #000;
+  font-family: "Times New Roman", Georgia, serif;
+}
+.registrar-report-card-page table,
+.registrar-report-card-page th,
+.registrar-report-card-page td { border: 1px solid #000; }
+.report-card-blank-box {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border: 1px solid #000;
+  vertical-align: middle;
 }
 
 @media print {
   @page { size: A4; margin: 12mm; }
   body { background: white !important; }
   body * { visibility: hidden !important; }
-  .registrar-print-only,
-  .registrar-print-only * { visibility: visible !important; }
-  .registrar-print-only {
+  .registrar-report-card-modal,
+  .registrar-report-card-modal * { visibility: visible !important; }
+  .anrs-transcript-document,
+  .anrs-transcript-document *,
+  .transcript-document,
+  .transcript-document *,
+  .report-document,
+  .report-document * { visibility: visible !important; }
+  .registrar-report-card-modal {
     display: block !important;
-    position: absolute;
-    inset: 0 auto auto 0;
-    width: 100%;
+    position: absolute !important;
+    inset: 0 auto auto 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    padding: 0 !important;
+    background: white !important;
   }
-  .registrar-grade-slip { break-after: page; page-break-after: always; }
-  .registrar-grade-slip:last-child { break-after: auto; page-break-after: auto; }
-  .registrar-grade-slip-excluded { display: none !important; }
-  .registrar-grade-slip,
-  .registrar-grade-slip * { color: #0f172a !important; }
+  .registrar-report-card-modal > div {
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    overflow: visible !important;
+    border-radius: 0 !important;
+    background: white !important;
+    box-shadow: none !important;
+  }
+  .registrar-report-card-modal-chrome { display: none !important; }
+  .registrar-report-card-modal .min-h-0 {
+    overflow: visible !important;
+    padding: 0 !important;
+  }
+  .registrar-report-card-page {
+    page: report-card;
+    break-after: page;
+    page-break-after: always;
+    width: 100% !important;
+    max-width: none !important;
+    min-height: 0;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .registrar-report-card-page:last-child { break-after: auto; page-break-after: auto; }
+  .registrar-report-card-page .overflow-x-auto { overflow: visible !important; }
+  .registrar-report-card-page table {
+    width: 100% !important;
+    min-width: 0 !important;
+    border-collapse: collapse !important;
+    font-size: 7pt !important;
+  }
+  .registrar-report-card-page th,
+  .registrar-report-card-page td { border: 1px solid #000 !important; }
+  .registrar-report-card-page .report-card-footer { font-size: 8pt !important; }
+  .anrs-transcript-document {
+    display: block !important;
+    page: anrs-transcript;
+    position: absolute !important;
+    inset: 0 auto auto 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+  }
+  .anrs-transcript-document table { width: 100% !important; }
   aside, nav, .dashboard-topbar, .dashboard-welcome, .app-footer, .report-actions, .transcript-actions, .report-online-only { display: none !important; }
   .report-document header, .transcript-document header { display: flex !important; }
   main, main > div { margin: 0 !important; padding: 0 !important; max-width: none !important; }

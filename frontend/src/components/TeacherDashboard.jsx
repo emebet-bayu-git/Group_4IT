@@ -16,18 +16,11 @@ export default function TeacherDashboard({
   teacherName = 'Teacher',
   onEnterGrades,
   onViewRoster,
-  onViewAdvisorResults,
-  advisorSections = [],
-  advisorSectionsError = '',
 }) {
   const { t } = useTranslation()
   const [classes, setClasses] = useState([])
   const [period, setPeriod] = useState(null)
   const [loading, setLoading] = useState(true)
-  useEffect(() => {
-    if (advisorSectionsError) toast.error(t(advisorSectionsError))
-  }, [advisorSectionsError, t])
-
   useEffect(() => {
     let active = true
     axios.get('/api/teacher/classes', {
@@ -72,16 +65,6 @@ export default function TeacherDashboard({
             ))}
           </div> : <p className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">{t('No classes have been assigned to your account.')}</p>}
       </section>
-
-      {advisorSections.length > 0 && <section className="mt-6" aria-labelledby="advisor-sections-heading">
-        <div className="mb-4"><p className="text-xs font-semibold uppercase tracking-wide text-primary-700">{t('Homeroom teacher')}</p><h2 id="advisor-sections-heading" className="mt-1 text-xl font-bold text-slate-900">{t('Class Result Aggregation & Submission')}</h2></div>
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {advisorSections.map((section) => <article key={section.id} className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-4 shadow-panel">
-            <div><h3 className="font-bold text-slate-900">{t(section.gradeLevel)} · {t(section.sectionName)}</h3><p className={`mt-1 text-xs font-semibold ${section.complete ? 'text-success-700' : 'text-warning-700'}`}>{section.complete ? t('All subject results complete') : t('Subject results pending')}</p></div>
-            <Button variant="secondary" onClick={onViewAdvisorResults} className="shrink-0 px-3 text-xs">{t('Review results')}</Button>
-          </article>)}
-        </div>
-      </section>}
 
       <section className="workspace-hover-card mt-6 rounded-lg border border-slate-200 bg-white shadow-panel" aria-labelledby="notice-board-heading">
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4"><div><h2 id="notice-board-heading" className="font-bold text-slate-900">{t('Notice board')}</h2><p className="mt-0.5 text-xs text-slate-500">{t('Administration alerts and deadlines')}</p></div><button className="hidden items-center gap-1 text-sm font-semibold text-primary-700 hover:text-primary-900 sm:flex">{t('View all notices')}<ArrowRight className="h-4 w-4" /></button></div>

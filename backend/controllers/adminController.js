@@ -9,8 +9,28 @@ import { DEFAULT_TEMPORARY_PASSWORD } from '../utils/accountDefaults.js'
 
 const directory = path.dirname(fileURLToPath(import.meta.url))
 const studentPhotoDirectory = path.resolve(directory, '../../uploads/students')
-const roles = ['Super Admin', 'School Admin', 'Registrar', 'Headmaster', 'Vice Principal', 'Supervisor', 'Teacher', 'Student']
+const roles = ['Super Admin', 'School Admin', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader', 'Teacher', 'Student']
 const permissions = ['users', 'setup', 'security', 'health', 'delegations', 'archive']
+
+async function getAssignedClassCount(executor, teacherId, schoolId) {
+  const [[row]] = await executor.execute(
+    `SELECT (
+       SELECT COUNT(DISTINCT section_id)
+       FROM teacher_class_assignments
+       WHERE teacher_id = ? AND school_id = ?
+     ) + (
+       SELECT COUNT(*)
+       FROM school_sections
+       WHERE homeroom_teacher_id = ? AND school_id = ?
+         AND id NOT IN (
+           SELECT DISTINCT section_id FROM teacher_class_assignments
+           WHERE teacher_id = ? AND school_id = ?
+         )
+     ) AS assignedClassCount`,
+    [teacherId, schoolId, teacherId, schoolId, teacherId, schoolId]
+  )
+  return Number(row?.assignedClassCount || 0)
+}
 
 export async function getSystemStatus(_req, res, next) {
   try {
@@ -252,10 +272,18 @@ export async function listUsers(req, res, next) {
         return res.status(403).json({ message: 'Your account is not assigned to a school. Contact a Super Admin.' })
       }
       ;[rows] = await pool.execute(
-        `SELECT id, full_name AS name, email, role, grade_level AS gradeLevel,
-                is_active AS isActive, failed_login_attempts AS failedLoginAttempts,
-                locked_until AS lockedUntil, created_at AS createdAt
-         FROM users WHERE school_id = ? ORDER BY id DESC LIMIT 500`,
+        `SELECT u.id, u.full_name AS name, u.email, u.role, u.grade_level AS gradeLevel,
+                u.is_active AS isActive, u.failed_login_attempts AS failedLoginAttempts,
+                u.locked_until AS lockedUntil, u.created_at AS createdAt,
+                (SELECT COUNT(DISTINCT section_id) FROM teacher_class_assignments
+                  WHERE teacher_id = u.id AND school_id = u.school_id)
+                + (SELECT COUNT(*) FROM school_sections
+                  WHERE homeroom_teacher_id = u.id AND school_id = u.school_id
+                    AND id NOT IN (
+                      SELECT DISTINCT section_id FROM teacher_class_assignments
+                      WHERE teacher_id = u.id AND school_id = u.school_id
+                    )) AS assignedClassCount
+         FROM users u WHERE u.school_id = ? ORDER BY u.id DESC LIMIT 500`,
         [schoolId]
       )
     } else {
@@ -342,7 +370,7 @@ export async function listSchoolStaff(req, res, next) {
               users.created_at AS createdAt
        FROM users
        LEFT JOIN teachers ON teachers.id = users.id AND teachers.school_id = users.school_id
-      WHERE users.school_id = ? AND users.role IN ('Teacher', 'Registrar', 'Headmaster', 'Vice Principal', 'Supervisor')
+      WHERE users.school_id = ? AND users.role IN ('Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader')
        ORDER BY users.role, users.full_name, users.id DESC`,
       [schoolId]
     )
@@ -365,7 +393,7 @@ export async function getSchoolStaffMember(req, res, next) {
        FROM users
        LEFT JOIN teachers ON teachers.id = users.id AND teachers.school_id = users.school_id
       WHERE users.id = ? AND users.school_id = ?
-        AND users.role IN ('Teacher', 'Registrar', 'Headmaster', 'Vice Principal', 'Supervisor')
+        AND users.role IN ('Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader')
        LIMIT 1`,
       [req.params.id, schoolId]
     )
@@ -409,8 +437,8 @@ export async function updateSchoolStaffMember(req, res, next) {
     const schoolId = await getAssignedSchoolId(req.user.id)
     if (!validId(schoolId)) return res.status(403).json({ message: 'Your account is not assigned to a school.' })
     const [targets] = await pool.execute(
-      `SELECT id, role, department, subjects FROM users
-        WHERE id = ? AND school_id = ? AND role IN ('Teacher', 'Registrar', 'Headmaster', 'Vice Principal', 'Supervisor') LIMIT 1`,
+      `SELECT id, full_name AS name, role, department, subjects FROM users
+        WHERE id = ? AND school_id = ? AND role IN ('Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader') LIMIT 1`,
       [id, schoolId]
     )
     if (!targets.length) return res.status(404).json({ message: 'Staff member not found in your school.' })
@@ -435,9 +463,12 @@ export async function updateSchoolStaffMember(req, res, next) {
     await connection.beginTransaction()
     await connection.execute(`UPDATE users SET ${assignments.join(', ')} WHERE id = ? AND school_id = ?`, values)
     await connection.execute(
-      `INSERT INTO activity_logs (actor_id, actor_role, action, module, details)
-       VALUES (?, ?, 'staff.updated', 'users', ?)`,
-      [req.user.id, req.user.role, JSON.stringify({ userId: Number(id), schoolId, changes: Object.keys(body) })]
+      `INSERT INTO activity_logs (actor_id, actor_role, ip_address, action, module, details)
+       VALUES (?, ?, ?, 'staff.updated', 'users', ?)`,
+      [req.user.id, req.user.role, req.ip, JSON.stringify({
+        userId: Number(id), targetName: body.name?.trim() || targets[0].name, targetRole: updatedRole,
+        schoolId, changes: Object.keys(body),
+      })]
     )
     await connection.commit()
     return res.json({ message: 'Staff member updated.' })
@@ -460,9 +491,9 @@ export async function deleteSchoolStaffMember(req, res, next) {
     try {
       await connection.beginTransaction()
       const [targets] = await connection.execute(
-        `SELECT id FROM users
+        `SELECT id, full_name AS name, role FROM users
          WHERE id = ? AND school_id = ?
-           AND role IN ('Teacher', 'Registrar', 'Headmaster', 'Vice Principal', 'Supervisor')
+           AND role IN ('Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader')
          LIMIT 1`,
         [id, schoolId]
       )
@@ -518,7 +549,7 @@ export async function deleteSchoolStaffMember(req, res, next) {
       const [result] = await connection.execute(
         `DELETE FROM users
          WHERE id = ? AND school_id = ?
-           AND role IN ('Teacher', 'Registrar', 'Headmaster', 'Vice Principal', 'Supervisor')`,
+           AND role IN ('Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader')`,
         [id, schoolId]
       )
       if (!result.affectedRows) {
@@ -526,9 +557,11 @@ export async function deleteSchoolStaffMember(req, res, next) {
         return res.status(404).json({ message: 'Staff member not found in your school.' })
       }
       await connection.execute(
-        `INSERT INTO activity_logs (actor_id, actor_role, action, module, details)
-         VALUES (?, ?, 'staff.deleted', 'users', ?)`,
-        [req.user.id, req.user.role, JSON.stringify({ userId: Number(id), schoolId })]
+        `INSERT INTO activity_logs (actor_id, actor_role, ip_address, action, module, details)
+         VALUES (?, ?, ?, 'staff.deleted', 'users', ?)`,
+        [req.user.id, req.user.role, req.ip, JSON.stringify({
+          userId: Number(id), targetName: targets[0].name, targetRole: targets[0].role, schoolId,
+        })]
       )
       await connection.commit()
       return res.json({ message: 'Staff member permanently deleted.' })
@@ -590,10 +623,11 @@ export async function createWoredaTeacher(req, res, next) {
         [userResult.insertId, schoolId, employeeId, phone, specialization, qualification]
       )
       await connection.execute(
-        `INSERT INTO activity_logs (actor_id, actor_role, action, module, details)
-         VALUES (?, ?, 'teacher.woreda_onboarded', 'teachers', ?)`,
-        [req.user.id, req.user.role, JSON.stringify({
-          teacherId: userResult.insertId, schoolId, woredaEmployeeId: employeeId,
+        `INSERT INTO activity_logs (actor_id, actor_role, ip_address, action, module, details)
+         VALUES (?, ?, ?, 'teacher.woreda_onboarded', 'teachers', ?)`,
+        [req.user.id, req.user.role, req.ip, JSON.stringify({
+          teacherId: userResult.insertId, targetName: name, targetRole: 'Teacher',
+          schoolId, woredaEmployeeId: employeeId,
         })]
       )
       await connection.commit()
@@ -741,9 +775,11 @@ export async function createUser(req, res, next) {
         )
       }
       await connection.execute(
-        `INSERT INTO activity_logs (actor_id, actor_role, action, module, details)
-         VALUES (?, ?, 'user.registered', 'users', ?)`,
-        [req.user.id, req.user.role, JSON.stringify({ userId: result.insertId, role, schoolId })]
+        `INSERT INTO activity_logs (actor_id, actor_role, ip_address, action, module, details)
+         VALUES (?, ?, ?, 'user.registered', 'users', ?)`,
+        [req.user.id, req.user.role, req.ip, JSON.stringify({
+          userId: result.insertId, targetName: cleanName, targetRole: role, role, schoolId,
+        })]
       )
       await connection.commit()
       return res.status(201).json({
@@ -790,7 +826,7 @@ export async function updateUser(req, res, next) {
     return res.status(400).json({ message: 'You cannot change your own role or disable your own account.' })
   }
   try {
-    const [targets] = await pool.execute('SELECT id, role, email, school_id AS schoolId FROM users WHERE id = ? LIMIT 1', [id])
+    const [targets] = await pool.execute('SELECT id, full_name AS name, role, email, school_id AS schoolId FROM users WHERE id = ? LIMIT 1', [id])
     if (!targets.length) return res.status(404).json({ message: 'User not found.' })
     if (isProtectedDefaultAdminUser(targets[0])) {
       return res.status(403).json({ message: 'The default Super Admin account is protected and cannot be modified.' })
@@ -800,7 +836,7 @@ export async function updateUser(req, res, next) {
     }
     if (req.user.role === 'School Admin') {
       if (role === undefined || isActive !== undefined
-        || !['Headmaster', 'Vice Principal', 'Supervisor'].includes(role)
+        || !['Principal', 'Vice Principal', 'Supervisor', 'Registrar', 'Unit Leader'].includes(role)
         || !['Teacher', 'Registrar'].includes(targets[0].role)) {
         return res.status(403).json({ message: 'School Admins may assign leadership roles only to teachers and registrars.' })
       }
@@ -836,9 +872,12 @@ export async function updateUser(req, res, next) {
       await connection.execute(`UPDATE users SET ${assignments.join(', ')} WHERE id = ?`, values)
       if (role !== undefined) {
         await connection.execute(
-          `INSERT INTO activity_logs (actor_id, actor_role, action, module, details)
-           VALUES (?, ?, 'user.role_updated', 'users', ?)`,
-          [req.user.id, req.user.role, JSON.stringify({ userId: Number(id), previousRole: targets[0].role, role })]
+          `INSERT INTO activity_logs (actor_id, actor_role, ip_address, action, module, details)
+           VALUES (?, ?, ?, 'user.role_updated', 'users', ?)`,
+          [req.user.id, req.user.role, req.ip, JSON.stringify({
+            userId: Number(id), targetName: targets[0].name, targetRole: role,
+            previousRole: targets[0].role, role,
+          })]
         )
       }
       await connection.commit()
@@ -854,10 +893,14 @@ export async function updateUser(req, res, next) {
 
 export async function assignStaffLeadershipRole(req, res, next) {
   const { id } = req.params
-  const { role } = req.body ?? {}
-  const leadershipRoles = ['Headmaster', 'Vice Principal', 'Supervisor']
+  const requestedRole = req.body?.role
+  const role = requestedRole === 'Headmaster' ? 'Principal' : requestedRole
+  const leadershipRoles = ['Principal', 'Vice Principal', 'Supervisor', 'Registrar', 'Unit Leader']
+  const acceptedLeadershipRoles = [...leadershipRoles, 'Headmaster']
+  const removableRole = 'Teacher'
+  const assignableRoles = [...leadershipRoles, removableRole]
   const eligibleStaffRoles = ['Teacher', 'Registrar', ...leadershipRoles]
-  if (!validId(id) || !leadershipRoles.includes(role)) {
+  if (!validId(id) || !assignableRoles.includes(role === 'Headmaster' ? 'Principal' : role)) {
     return res.status(400).json({ message: 'Select a valid leadership role and staff member.' })
   }
 
@@ -868,24 +911,60 @@ export async function assignStaffLeadershipRole(req, res, next) {
     }
 
     const [targets] = await pool.execute(
-      'SELECT id, role, email, school_id AS schoolId FROM users WHERE id = ? LIMIT 1',
+      'SELECT id, full_name AS name, role, previous_role AS previousRole, email, school_id AS schoolId FROM users WHERE id = ? LIMIT 1',
       [id]
     )
     if (!targets.length) return res.status(404).json({ message: 'Staff member not found.' })
     const target = targets[0]
     if (isProtectedDefaultAdminUser(target) || Number(target.schoolId) !== Number(schoolId)
-      || !eligibleStaffRoles.includes(target.role)) {
+      || !eligibleStaffRoles.includes(target.role) && target.role !== 'Headmaster') {
       return res.status(403).json({ message: 'You can only assign leadership roles to staff in your own school.' })
+    }
+
+    const leadershipRoleNames = ['Principal', 'Vice Principal', 'Supervisor', 'Registrar', 'Unit Leader', 'Headmaster']
+    if (role !== 'Teacher' && leadershipRoleNames.includes(target.role)) {
+      return res.status(409).json({
+        message: 'Remove the staff member’s current leadership role before assigning a new role.',
+      })
+    }
+    if (role !== 'Teacher') {
+      const assignedClassCount = await getAssignedClassCount(pool, id, schoolId)
+      if (role !== 'Unit Leader' && assignedClassCount > 0) {
+        return res.status(409).json({
+          message: 'Remove all class and grade assignments before assigning this leadership role.',
+        })
+      }
+      if (role === 'Unit Leader' && assignedClassCount > 3) {
+        return res.status(409).json({
+          message: 'A Unit Leader can have at most 3 classes or grades. Remove the extra assignments first.',
+        })
+      }
     }
 
     const connection = await pool.getConnection()
     try {
       await connection.beginTransaction()
-      await connection.execute('UPDATE users SET role = ? WHERE id = ?', [role, id])
+      if (leadershipRoles.includes(role)) {
+        const previousRole = leadershipRoles.includes(target.role)
+          ? (target.previousRole || 'Teacher')
+          : target.role
+        await connection.execute(
+          'UPDATE users SET role = ?, previous_role = ? WHERE id = ?',
+          [role, ['Teacher', 'Registrar'].includes(previousRole) ? previousRole : 'Teacher', id]
+        )
+      } else {
+        await connection.execute(
+          'UPDATE users SET role = ?, previous_role = NULL WHERE id = ?',
+          ['Teacher', id]
+        )
+      }
       await connection.execute(
-        `INSERT INTO activity_logs (actor_id, actor_role, action, module, details)
-         VALUES (?, ?, 'user.role_updated', 'users', ?)`,
-        [req.user.id, req.user.role, JSON.stringify({ userId: Number(id), previousRole: target.role, role })]
+        `INSERT INTO activity_logs (actor_id, actor_role, ip_address, action, module, details)
+         VALUES (?, ?, ?, 'user.role_updated', 'users', ?)`,
+        [req.user.id, req.user.role, req.ip, JSON.stringify({
+          userId: Number(id), targetName: target.name, targetRole: role,
+          previousRole: target.role, role,
+        })]
       )
       await connection.commit()
     } catch (error) {
@@ -895,7 +974,14 @@ export async function assignStaffLeadershipRole(req, res, next) {
       connection.release()
     }
 
-    return res.json({ message: 'Leadership role assigned successfully.', userId: Number(id), role })
+    const resultingRole = leadershipRoles.includes(role)
+      ? role
+      : 'Teacher'
+    return res.json({
+      message: leadershipRoles.includes(role) ? 'Leadership role assigned successfully.' : 'Leadership role removed successfully.',
+      userId: Number(id),
+      role: resultingRole,
+    })
   } catch (error) {
     return next(error)
   }
@@ -960,6 +1046,87 @@ export async function unlockUser(req, res, next) {
     }
     res.json({ message: 'Account unlocked.' })
   } catch (error) { next(error) }
+}
+
+export async function getSystemOverview(_req, res, next) {
+  try {
+    const [rows] = await pool.execute(
+      `SELECT school.id, school.name, school.code, school.status,
+              COALESCE(user_stats.totalUsers, 0) AS totalUsers,
+              COALESCE(user_stats.schoolAdmins, '') AS schoolAdmins,
+              COALESCE(student_stats.totalRegisteredStudents, 0) AS totalRegisteredStudents,
+              COALESCE(user_stats.totalActiveTeachers, 0) AS totalActiveTeachers,
+              COALESCE(period_stats.totalActiveSections, 0) AS totalActiveSections,
+              period_stats.academicYear, period_stats.semester
+       FROM schools school
+       LEFT JOIN (
+         SELECT membership.school_id,
+                COUNT(*) AS totalUsers,
+                SUM(account.role = 'Teacher' AND account.is_active = TRUE) AS totalActiveTeachers,
+                GROUP_CONCAT(
+                  DISTINCT CASE WHEN account.role = 'School Admin' THEN account.full_name END
+                  ORDER BY account.full_name SEPARATOR ', '
+                ) AS schoolAdmins
+         FROM (
+           SELECT account.school_id, account.id AS user_id
+           FROM users account
+           WHERE account.school_id IS NOT NULL AND account.role <> 'Super Admin'
+           UNION
+           SELECT assignment.school_id, assignment.user_id
+           FROM school_admin_assignments assignment
+           JOIN users assigned_admin ON assigned_admin.id = assignment.user_id
+             AND assigned_admin.role = 'School Admin'
+         ) membership
+         JOIN users account ON account.id = membership.user_id
+         GROUP BY membership.school_id
+       ) user_stats ON user_stats.school_id = school.id
+       LEFT JOIN (
+         SELECT school_id, COUNT(*) AS totalRegisteredStudents
+         FROM students
+         WHERE status <> 'Archived'
+         GROUP BY school_id
+       ) student_stats ON student_stats.school_id = school.id
+       LEFT JOIN (
+         SELECT year.school_id, year.name AS academicYear, term.name AS semester,
+                COUNT(section.id) AS totalActiveSections
+         FROM academic_years year
+         LEFT JOIN academic_terms term ON term.id = (
+           SELECT current_term.id
+           FROM academic_terms current_term
+           WHERE current_term.school_id = year.school_id
+             AND current_term.academic_year_id = year.id
+             AND current_term.is_current = TRUE
+           ORDER BY current_term.start_date DESC, current_term.id DESC
+           LIMIT 1
+         )
+         LEFT JOIN school_sections section ON section.school_id = year.school_id
+           AND section.academic_year_id = year.id
+           AND section.academic_term_id = term.id
+           AND section.is_active = TRUE
+         WHERE year.is_active = TRUE
+           AND year.id = (
+             SELECT active_year.id
+             FROM academic_years active_year
+             WHERE active_year.school_id = year.school_id
+               AND active_year.is_active = TRUE
+             ORDER BY active_year.start_date DESC, active_year.id DESC
+             LIMIT 1
+           )
+         GROUP BY year.school_id, year.name, term.name
+       ) period_stats ON period_stats.school_id = school.id
+       ORDER BY school.name, school.id`
+    )
+    res.json(rows.map((row) => ({
+      ...row,
+      totalUsers: Number(row.totalUsers),
+      totalRegisteredStudents: Number(row.totalRegisteredStudents),
+      totalActiveTeachers: Number(row.totalActiveTeachers),
+      totalActiveSections: Number(row.totalActiveSections),
+      semester: formatSemesterName(row.semester),
+    })))
+  } catch (error) {
+    return next(error)
+  }
 }
 
 export async function getDashboardStats(req, res, next) {
@@ -1323,7 +1490,7 @@ export async function createDelegation(req, res, next) {
   try {
     const [users] = await pool.execute('SELECT id, role, is_active FROM users WHERE id = ? LIMIT 1', [userId])
     if (!users.length || !users[0].is_active || users[0].role === 'Super Admin'
-      || !['School Admin', 'Registrar', 'Headmaster', 'Vice Principal', 'Supervisor'].includes(users[0].role)) {
+      || !['School Admin', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader'].includes(users[0].role)) {
       return res.status(400).json({ message: 'Delegation requires an active non-Super Admin account.' })
     }
     const [result] = await pool.execute(

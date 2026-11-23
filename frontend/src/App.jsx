@@ -46,7 +46,7 @@ function AppContent() {
       identifier: credentials.identifier,
       password: credentials.password,
     })
-    if (!data.token || !['Super Admin', 'School Admin', 'Registrar', 'Teacher', 'Student', 'Headmaster', 'Vice Principal', 'Supervisor'].includes(data.role)) {
+    if (!data.token || !['Super Admin', 'School Admin', 'Registrar', 'Teacher', 'Student', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader'].includes(data.role)) {
       throw new Error('Invalid authentication response.')
     }
     const user = {

@@ -115,9 +115,9 @@ router.put('/:id', assetUpload.fields([
         stampPath, stampPath, logoPath, logoPath, id]
     )
     await connection.execute(
-      `INSERT INTO activity_logs (actor_id, actor_role, action, module, details)
-       VALUES (?, ?, 'school.updated', 'schools', ?)`,
-      [req.user.id, req.user.role, JSON.stringify({ schoolId: id, name, code })]
+      `INSERT INTO activity_logs (actor_id, actor_role, ip_address, action, module, details)
+       VALUES (?, ?, ?, 'school.updated', 'schools', ?)`,
+      [req.user.id, req.user.role, req.ip, JSON.stringify({ schoolId: id, name, code })]
     )
     await connection.commit()
     transactionStarted = false
@@ -180,9 +180,9 @@ router.delete('/:id', async (req, res, next) => {
     )
     await connection.execute('DELETE FROM schools WHERE id = ?', [id])
     await connection.execute(
-      `INSERT INTO activity_logs (actor_id, actor_role, action, module, details)
-       VALUES (?, ?, 'school.deleted', 'schools', ?)`,
-      [req.user.id, req.user.role, JSON.stringify({ schoolId: id, name: schools[0].name })]
+      `INSERT INTO activity_logs (actor_id, actor_role, ip_address, action, module, details)
+       VALUES (?, ?, ?, 'school.deleted', 'schools', ?)`,
+      [req.user.id, req.user.role, req.ip, JSON.stringify({ schoolId: id, name: schools[0].name })]
     )
     await connection.commit()
     transactionStarted = false

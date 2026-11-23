@@ -28,8 +28,10 @@ import { useTranslation } from '../i18n/I18nContext.jsx'
 
 export const dashboardMenuByRole = {
   'Super Admin': [
+    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'schools', label: 'Register School', icon: School },
     { id: 'all-users', label: 'Register School Admin', icon: UserRound },
+    { id: 'view-users', label: 'View Users', icon: Users },
     { id: 'system-access', label: 'System Enable/Disable', icon: Settings },
     { id: 'audit-logs', label: 'System Security & Audit Logs', icon: ClipboardCheck },
   ],
@@ -62,16 +64,24 @@ export const dashboardMenuByRole = {
   ],
   'Vice Principal': [
     { id: 'overview', label: 'Academic Overview', icon: LayoutDashboard },
-    { id: 'teacher-assignments', label: 'Teacher Section & Subject Assignment', icon: BookOpen },
-    { id: 'homeroom-management', label: 'Homeroom Teacher Management', icon: Users },
-    { id: 'teacher-workloads', label: 'Teacher Workload & Schedule Overview', icon: CalendarDays },
-    { id: 'leadership-results', label: 'Review Class Results', icon: ClipboardCheck },
+    { id: 'teacher-assignments', label: 'View Teacher Assignments', icon: BookOpen },
+    { id: 'subject-assignments', label: 'Subject Assignment', icon: BookOpen },
+    { id: 'subject-register', label: 'Subject Register', icon: BookOpen },
   ],
-  Headmaster: [
+  Principal: [
     { id: 'overview', label: 'Leadership Overview', icon: LayoutDashboard },
-    { id: 'leadership-results', label: 'Review Class Results', icon: ClipboardCheck },
+    { id: 'promotion-status', label: 'Pass & Fail Students', icon: ClipboardCheck },
+    { id: 'subject-overview', label: 'Subject Pass & Fail Overview', icon: BookOpen },
+    { id: 'leadership-results', label: 'Review Unit Leader Results', icon: ClipboardCheck },
   ],
   Supervisor: [{ id: 'overview', label: 'Leadership Overview', icon: LayoutDashboard }],
+  'Unit Leader': [
+    { id: 'overview', label: 'Unit Leadership Overview', icon: LayoutDashboard },
+    { id: 'assigned-classes', label: 'Assigned Classes & Grades', icon: GraduationCap },
+    { id: 'student-list', label: 'Student List', icon: Users },
+    { id: 'submit-marks', label: 'Submit Marks', icon: ClipboardCheck },
+    { id: 'received-results', label: 'Received Marks & Results', icon: ClipboardCheck },
+  ],
   Student: [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'grades', label: 'View Grades', icon: GraduationCap },
@@ -87,7 +97,6 @@ export default function DashboardLayout({
   onNavigate,
   onLogout,
   onUserUpdated,
-  advisorAvailable = false,
 }) {
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
@@ -99,10 +108,8 @@ export default function DashboardLayout({
   const schoolName = activeAcademicPeriod?.schoolName || school.school_name || t('Amhara Region Secondary School')
   const role = user.systemRole || user.role
   const userName = user.name || user.identifier || role
-  const canEditProfile = ['Super Admin', 'School Admin', 'Registrar', 'Teacher', 'Headmaster', 'Vice Principal', 'Supervisor'].includes(role)
-  const items = role === 'Teacher' && advisorAvailable
-    ? [...dashboardMenuByRole.Teacher, { id: 'advisor-results', label: 'My Homeroom', icon: ClipboardCheck }]
-    : dashboardMenuByRole[role] ?? []
+  const canEditProfile = ['Super Admin', 'School Admin', 'Registrar', 'Teacher', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader'].includes(role)
+  const items = dashboardMenuByRole[role] ?? []
   const initials = userName
     .trim()
     .split(/\s+/)

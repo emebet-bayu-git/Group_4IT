@@ -7,12 +7,13 @@ import { fileURLToPath } from 'node:url'
 import { assignRegistrarSections, bulkImportStudents, checkInRegistrarStudent, deleteStudent, downloadStudentImportTemplate, getAcademicOptions, getHomeImages, getPublicSchoolProfile, getRegistrarSectionAllocation, getStudent, getStudentProfile, getWorkspaceAcademicPeriod, listRegistrarReEnrollment, listStudents, previewRegistrarSections, registerStudent, transferRegistrarStudent, updateStudent, uploadHomeImage } from '../controllers/dashboardController.js'
 import {
   deleteTeacherClassGrade,
-  approveLeadershipSectionSubmission,
   getLeadershipSectionSubmission,
   getMyPermanentAcademicRecords,
   getRegistrarStudentAcademicRecords,
   getStudentApprovedReportCard,
+  searchRegistrarTranscriptStudents,
   getRegistrarSectionSubmission,
+  getRegistrarSectionReportCards,
   getTeacherAdvisorSectionResults,
   getTeacherClassGrades,
   markRegistrarStudentTransferredOut,
@@ -20,6 +21,10 @@ import {
   listLeadershipSectionSubmissions,
   listTeacherAdvisorSections,
   listTeacherClasses,
+  listUnitLeaderSections,
+  getUnitLeaderSectionResults,
+  returnUnitLeaderSubject,
+  submitUnitLeaderSectionResults,
   publishRegistrarSectionSubmission,
   saveTeacherClassGrades,
   submitTeacherClassGrades,
@@ -27,9 +32,16 @@ import {
 } from '../controllers/teacherController.js'
 import { authenticateUser, authorizeRoles, requireSchoolAdmin } from '../middleware/authMiddleware.js'
 import {
+  getPrincipalPromotionStatus,
+  getPrincipalWorkspaceOverview,
+} from '../controllers/principalController.js'
+import {
+  createAcademicSection,
+  deleteAcademicCurriculumSubject,
   getAcademicVicePrincipalWorkspace,
   initializeAcademicCurriculum,
   saveAcademicCurriculumSubject,
+  saveAcademicSectionStream,
   saveAcademicHomeroomTeacher,
   saveAcademicSubjectTeacher,
 } from '../controllers/academicVicePrincipalController.js'
@@ -60,17 +72,22 @@ router.get('/school-profile', getPublicSchoolProfile)
 router.get('/workspace-academic-period', authenticateUser, getWorkspaceAcademicPeriod)
 router.get('/academic-options', authenticateUser, authorizeRoles('Registrar'), getAcademicOptions)
 router.get('/students/me', authenticateUser, getStudentProfile)
-router.get('/teacher/classes', authenticateUser, authorizeRoles('Teacher'), listTeacherClasses)
+router.get('/teacher/classes', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), listTeacherClasses)
 router.get('/vice-principal/academic-workspace', authenticateUser, authorizeRoles('Vice Principal'), getAcademicVicePrincipalWorkspace)
+router.post('/vice-principal/sections', authenticateUser, authorizeRoles('Vice Principal'), createAcademicSection)
+router.put('/vice-principal/sections/:sectionId/stream', authenticateUser, authorizeRoles('Vice Principal'), saveAcademicSectionStream)
 router.post('/vice-principal/curriculum', authenticateUser, authorizeRoles('Vice Principal'), saveAcademicCurriculumSubject)
+router.delete('/vice-principal/curriculum/:subjectId', authenticateUser, authorizeRoles('Vice Principal'), deleteAcademicCurriculumSubject)
 router.post('/vice-principal/curriculum/initialize', authenticateUser, authorizeRoles('Vice Principal'), initializeAcademicCurriculum)
 router.put('/vice-principal/sections/:sectionId/subjects/:subjectId', authenticateUser, authorizeRoles('Vice Principal'), saveAcademicSubjectTeacher)
 router.put('/vice-principal/sections/:sectionId/homeroom', authenticateUser, authorizeRoles('Vice Principal'), saveAcademicHomeroomTeacher)
-router.get('/leadership/section-results', authenticateUser, authorizeRoles('Headmaster', 'Vice Principal'), listLeadershipSectionSubmissions)
-router.get('/leadership/section-results/:id', authenticateUser, authorizeRoles('Headmaster', 'Vice Principal'), getLeadershipSectionSubmission)
-router.post('/leadership/section-results/:id/approve', authenticateUser, authorizeRoles('Headmaster', 'Vice Principal'), approveLeadershipSectionSubmission)
+router.get('/leadership/section-results', authenticateUser, authorizeRoles('Principal', 'Vice Principal'), listLeadershipSectionSubmissions)
+router.get('/leadership/section-results/:id', authenticateUser, authorizeRoles('Principal', 'Vice Principal'), getLeadershipSectionSubmission)
+router.get('/principal/overview', authenticateUser, authorizeRoles('Principal'), getPrincipalWorkspaceOverview)
+router.get('/principal/promotion-status', authenticateUser, authorizeRoles('Principal'), getPrincipalPromotionStatus)
 router.get('/student/report-card', authenticateUser, authorizeRoles('Student'), getStudentApprovedReportCard)
 router.get('/student/academic-records', authenticateUser, authorizeRoles('Student'), getMyPermanentAcademicRecords)
+router.get('/registrar/transcripts/search', authenticateUser, authorizeRoles('Registrar'), searchRegistrarTranscriptStudents)
 router.get('/registrar/academic-records/:studentId', authenticateUser, authorizeRoles('Registrar'), getRegistrarStudentAcademicRecords)
 router.post('/registrar/students/:studentId/transfer-out', authenticateUser, authorizeRoles('Registrar'), markRegistrarStudentTransferredOut)
 router.get('/registrar/section-allocation', authenticateUser, authorizeRoles('Registrar'), getRegistrarSectionAllocation)
@@ -79,15 +96,17 @@ router.post('/registrar/assign-sections', authenticateUser, authorizeRoles('Regi
 router.post('/registrar/section-allocation/:studentId/transfer', authenticateUser, authorizeRoles('Registrar'), transferRegistrarStudent)
 router.get('/registrar/re-enrollment', authenticateUser, authorizeRoles('Registrar'), listRegistrarReEnrollment)
 router.post('/registrar/re-enrollment/:id/check-in', authenticateUser, authorizeRoles('Registrar'), checkInRegistrarStudent)
-router.get('/teacher/advisor/sections', authenticateUser, authorizeRoles('Teacher'), listTeacherAdvisorSections)
-router.get('/teacher/advisor/sections/:id/results', authenticateUser, authorizeRoles('Teacher'), getTeacherAdvisorSectionResults)
-router.post('/teacher/advisor/sections/:id/submit', authenticateUser, authorizeRoles('Teacher'), submitTeacherAdvisorSectionResults)
-router.get('/teacher/classes/:id/grades', authenticateUser, authorizeRoles('Teacher'), getTeacherClassGrades)
-router.put('/teacher/classes/:id/grades', authenticateUser, authorizeRoles('Teacher'), saveTeacherClassGrades)
-router.post('/teacher/classes/:id/submit', authenticateUser, authorizeRoles('Teacher'), submitTeacherClassGrades)
-router.delete('/teacher/classes/:id/grades/:studentId', authenticateUser, authorizeRoles('Teacher'), deleteTeacherClassGrade)
+router.get('/unit-leader/sections', authenticateUser, authorizeRoles('Unit Leader'), listUnitLeaderSections)
+router.get('/unit-leader/sections/:id/results', authenticateUser, authorizeRoles('Unit Leader'), getUnitLeaderSectionResults)
+router.post('/unit-leader/sections/:id/subjects/:assignmentId/return', authenticateUser, authorizeRoles('Unit Leader'), returnUnitLeaderSubject)
+router.post('/unit-leader/sections/:id/submit', authenticateUser, authorizeRoles('Unit Leader'), submitUnitLeaderSectionResults)
+router.get('/teacher/classes/:id/grades', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), getTeacherClassGrades)
+router.put('/teacher/classes/:id/grades', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), saveTeacherClassGrades)
+router.post('/teacher/classes/:id/submit', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), submitTeacherClassGrades)
+router.delete('/teacher/classes/:id/grades/:studentId', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), deleteTeacherClassGrade)
 router.get('/registrar/section-results', authenticateUser, authorizeRoles('Registrar'), listRegistrarSectionSubmissions)
 router.get('/registrar/section-results/:id', authenticateUser, authorizeRoles('Registrar'), getRegistrarSectionSubmission)
+router.get('/registrar/section-results/:id/report-cards', authenticateUser, authorizeRoles('Registrar'), getRegistrarSectionReportCards)
 router.post('/registrar/section-results/:id/publish', authenticateUser, authorizeRoles('Registrar'), publishRegistrarSectionSubmission)
 router.get('/students', authenticateUser, authorizeRoles('School Admin', 'Registrar'), listStudents)
 const studentBulkUpload = multer({

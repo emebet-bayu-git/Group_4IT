@@ -49,7 +49,12 @@ export function AcademicProvider({ user, children }) {
       setError(requestError.response?.status === 403
         ? 'Academic period unavailable'
         : 'Academic period could not be refreshed')
-      console.error('Unable to load the active academic context:', requestError.message)
+      console.error('Unable to load the active academic context:', {
+        status: requestError.response?.status,
+        response: requestError.response?.data,
+        message: requestError.message,
+        code: requestError.code,
+      })
       return null
     } finally {
       setLoading(false)

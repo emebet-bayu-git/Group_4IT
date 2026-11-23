@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import {
-  archiveStudent, assignStaffLeadershipRole, createDelegation, createWoredaTeacher, getDashboardStats, getHealth, getSecurityPolicy, getSetup, getSystemAccess,
+  archiveStudent, assignStaffLeadershipRole, createDelegation, createWoredaTeacher, getDashboardStats, getHealth, getSecurityPolicy, getSetup, getSystemAccess, getSystemOverview,
   createUser, deleteSchoolStaffMember, getSchoolStaffMember, getSystemStatus, listArchivedStudents, listDelegations, listGraduatedStudents, listGraduationCandidates, listSchoolAdmins, listSchoolStaff, listUsers, markStudentGraduated, purgeArchivedStudent,
   resetUserPassword, revokeDelegation, saveSecurityPolicy, saveSetup, toggleSystemStatus, unlockUser, uploadSchoolAsset,
   updateSchoolStaffMember, updateUser, verifyTranscript,
@@ -30,11 +30,25 @@ const assetUpload = multer({
     else callback(null, false)
   },
 })
+
+function getActivityDetails(details) {
+  if (details && typeof details === 'object' && !Array.isArray(details)) return details
+  if (typeof details !== 'string') return {}
+  try {
+    const parsed = JSON.parse(details)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+  } catch (error) {
+    if (error instanceof SyntaxError) return {}
+    throw error
+  }
+}
+
 router.get('/transcript-verification/:code', verifyTranscript)
 router.use(authenticateUser)
 
 router.get('/access', authenticateUser, getSystemAccess)
 router.get('/dashboard-stats', authorizeRoles('School Admin'), getDashboardStats)
+router.get('/system-overview', requireSuperAdmin, getSystemOverview)
 router.post('/teachers/woreda', authorizeRoles('School Admin'), createWoredaTeacher)
 router.get('/schools', requireSuperAdmin, async (_req, res, next) => {
   try {
@@ -81,9 +95,9 @@ router.post('/schools', requireSuperAdmin, assetUpload.fields([
         contactDetails || null, stampPath, logoPath]
     )
     await pool.execute(
-      `INSERT INTO activity_logs (actor_id, actor_role, action, module, details)
-       VALUES (?, ?, 'school.registered', 'schools', ?)`,
-      [req.user.id, req.user.role, JSON.stringify({ schoolId: result.insertId, name, code })]
+      `INSERT INTO activity_logs (actor_id, actor_role, ip_address, action, module, details)
+       VALUES (?, ?, ?, 'school.registered', 'schools', ?)`,
+      [req.user.id, req.user.role, req.ip, JSON.stringify({ schoolId: result.insertId, name, code })]
     )
     res.status(201).json({
       id: result.insertId, name, code, region: region || null, zone: zone || null,
@@ -112,9 +126,9 @@ router.patch('/schools/:id/status', requireSuperAdmin, async (req, res, next) =>
     )
     if (!result.affectedRows) return res.status(404).json({ message: 'School not found.' })
     await pool.execute(
-      `INSERT INTO activity_logs (actor_id, actor_role, action, module, details)
-       VALUES (?, ?, 'school.status_updated', 'schools', ?)`,
-      [req.user.id, req.user.role, JSON.stringify({ schoolId: id, status })]
+      `INSERT INTO activity_logs (actor_id, actor_role, ip_address, action, module, details)
+       VALUES (?, ?, ?, 'school.status_updated', 'schools', ?)`,
+      [req.user.id, req.user.role, req.ip, JSON.stringify({ schoolId: id, status })]
     )
     res.json({ message: 'School status updated.' })
   } catch (error) {
@@ -124,9 +138,55 @@ router.patch('/schools/:id/status', requireSuperAdmin, async (req, res, next) =>
 router.get('/activity-logs', requireSuperAdmin, async (_req, res, next) => {
   try {
     const [rows] = await pool.execute('SELECT * FROM activity_logs ORDER BY created_at DESC LIMIT 100')
-    res.json(rows)
+    const detailsByLogId = new Map(rows.map((row) => [row.id, getActivityDetails(row.details)]))
+    const userIds = [...new Set(rows.map((row) => {
+      const details = detailsByLogId.get(row.id)
+      const userId = Number(details.userId ?? details.teacherId)
+      return Number.isSafeInteger(userId) && userId > 0 ? userId : null
+    }).filter(Boolean))]
+    const usersById = new Map()
+    if (userIds.length) {
+      const [users] = await pool.execute(
+        `SELECT id, full_name AS name, role FROM users WHERE id IN (${userIds.map(() => '?').join(', ')})`,
+        userIds
+      )
+      users.forEach((user) => usersById.set(Number(user.id), user))
+    }
+    res.json(rows.map((row) => {
+      const details = detailsByLogId.get(row.id)
+      const targetId = Number(details.userId ?? details.teacherId)
+      const target = usersById.get(targetId)
+      return {
+        ...row,
+        target_user_name: details.targetName || target?.name || null,
+        target_user_role: details.targetRole || details.role || target?.role || null,
+      }
+    }))
   } catch (error) {
     next(error)
+  }
+})
+router.delete('/activity-logs', requireSuperAdmin, async (req, res, next) => {
+  let connection
+  let transactionStarted = false
+  try {
+    connection = await pool.getConnection()
+    await connection.beginTransaction()
+    transactionStarted = true
+    const [result] = await connection.execute('DELETE FROM activity_logs')
+    await connection.execute(
+      `INSERT INTO activity_logs (actor_id, actor_role, ip_address, action, module, details)
+       VALUES (?, ?, ?, 'activity_logs.cleared', 'security', ?)`,
+      [req.user.id, req.user.role, req.ip, JSON.stringify({ clearedCount: result.affectedRows })]
+    )
+    await connection.commit()
+    transactionStarted = false
+    return res.json({ message: 'Activity logs cleared.', clearedCount: result.affectedRows })
+  } catch (error) {
+    if (transactionStarted) await connection.rollback()
+    return next(error)
+  } finally {
+    if (connection) connection.release()
   }
 })
 router.get('/users', authorizeRoles('Super Admin', 'School Admin'), listUsers)

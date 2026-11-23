@@ -11,8 +11,8 @@ const router = Router()
 router.use(authenticateUser)
 
 const schoolWorkspaceRoles = [
-  'School Admin', 'Registrar', 'Teacher', 'Student', 'Headmaster',
-  'Vice Principal', 'Supervisor', 'Admin',
+  'School Admin', 'Registrar', 'Teacher', 'Student', 'Principal',
+  'Vice Principal', 'Supervisor', 'Unit Leader', 'Admin',
 ]
 router.get('/active-context', authorizeRoles(...schoolWorkspaceRoles), getActiveAcademicPeriod)
 router.get('/active-year', authorizeRoles(...schoolWorkspaceRoles), getActiveAcademicPeriod)

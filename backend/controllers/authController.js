@@ -92,7 +92,7 @@ export async function login(req, res, next) {
     }
     await pool.execute('UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?', [user.id])
     const role = user.role
-    if (!['Super Admin', 'School Admin', 'Registrar', 'Teacher', 'Student', 'Headmaster', 'Vice Principal', 'Supervisor'].includes(role)) {
+    if (!['Super Admin', 'School Admin', 'Registrar', 'Teacher', 'Student', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader'].includes(role)) {
       return res.status(403).json({ message: 'This account role cannot access the SIMS dashboard.' })
     }
 

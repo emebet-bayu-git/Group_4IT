@@ -1,107 +1,502 @@
 import React, { useEffect, useState } from 'react'
 import axios from 'axios'
 import { ArrowLeft, ChevronDown, Download, GraduationCap } from 'lucide-react'
-import { toast } from 'react-hot-toast'
 import { toastApiError } from '../utils/toast.jsx'
 import Button from './ui/Button.jsx'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { SchoolAddress, SchoolMark, useSchoolProfile } from './SchoolIdentity.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
-import { useAcademicContext } from '../contexts/AcademicContext.jsx'
+
+const TRANSCRIPT_GRADES = ['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12']
+const TRANSCRIPT_SUBJECTS = [
+  'Amharic',
+  'English',
+  'Mathematics',
+  'Physics',
+  'Chemistry',
+  'Biology',
+  'Geography',
+  'History',
+  'Civics & Ethical',
+  'Information Technology',
+  'H.P.E / Sport',
+  'Economics',
+  'Agriculture',
+]
+
+const normalizeSemester = (semester) => String(semester || '')
+  .trim()
+  .replace(/^(?:term|semister)\s*/i, 'Semester ')
+  .toLowerCase()
+
+const transcriptNumber = (value) => {
+  if (value === null || value === undefined || value === '') return null
+  const number = Number(value)
+  return Number.isFinite(number) ? number : null
+}
+const formatTranscriptMark = (mark) => {
+  const number = transcriptNumber(mark)
+  return number === null ? '' : number.toFixed(2)
+}
+const formatEthiopianDate = (value) => {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const parts = new Intl.DateTimeFormat('en-u-ca-ethiopic-nu-latn', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).formatToParts(date)
+  const dateParts = Object.fromEntries(parts.map(({ type, value: partValue }) => [type, partValue]))
+  return `${dateParts.day}/${dateParts.month}/${dateParts.year}`
+}
+
+function TranscriptImage({ src, alt, className, fallback = null }) {
+  const [failed, setFailed] = useState(false)
+  const imageUrl = typeof src === 'string' ? src.trim() : ''
+  const isAllowedUrl = /^(?:https?:\/\/|\/(?!\/)|\.{1,2}\/)/i.test(imageUrl)
+  if (!imageUrl || !isAllowedUrl || failed) return fallback
+  return <img src={imageUrl} alt={alt} className={className} onError={() => setFailed(true)} />
+}
+
+function getStudentAge(dateOfBirth) {
+  if (!dateOfBirth) return ''
+  const date = new Date(dateOfBirth)
+  if (Number.isNaN(date.getTime())) return ''
+  const today = new Date()
+  const birthdayPassed = today.getMonth() > date.getMonth()
+    || (today.getMonth() === date.getMonth() && today.getDate() >= date.getDate())
+  return today.getFullYear() - date.getFullYear() - (birthdayPassed ? 0 : 1)
+}
+
+function RegistrarTranscriptDocument({ school: schoolProfile, student, records, subjectRows, grades, t }) {
+  const school = schoolProfile || {}
+  const schoolName = school.school_name || records.find((record) => record.schoolName)?.schoolName || t('School')
+  const director = records.find((record) => record.principalName)?.principalName || ''
+  const seal = school.stamp_path || records.find((record) => record.stampPath)?.stampPath
+  const signature = school.signature_path || records.find((record) => record.signaturePath)?.signaturePath
+  const infoCell = (label, value, className = '') => (
+    <div className={`border-b border-r border-slate-500 px-2 py-1 ${className}`}>
+      <strong>{label}</strong> {value || '\u00a0'}
+    </div>
+  )
+  const gradeSummaryValue = (grade, row) => {
+    if (row === 'total') return [grade.semester1Total, grade.semester2Total, grade.annualTotal]
+    if (row === 'average') return [grade.semester1Average, grade.semester2Average, grade.annualAverage]
+    if (row === 'rank') return [grade.semester1Rank, grade.semester2Rank, grade.annualRank]
+    return ['', '', '']
+  }
+  const summaryRows = [
+    ['TOTAL', 'total'],
+    ['AVERAGE', 'average'],
+    ['RANK', 'rank'],
+    ['CONDUCT', 'conduct'],
+  ]
+
+  const photoFallback = <span className="px-1 text-center text-[7px] font-semibold">STUDENT PHOTO</span>
+  const sealFallback = <span className="px-1 text-center text-[7px] font-semibold">SCHOOL SEAL</span>
+
+  return <article className="anrs-transcript-document mx-auto w-full max-w-[1100px] bg-white p-3 text-slate-900">
+    <header className="relative flex items-center justify-center border-b border-slate-700 pb-2 text-center">
+      <TranscriptImage
+        key={`logo-${school.logo_path || ''}`}
+        src={school.logo_path}
+        alt={t('School logo')}
+        className="absolute left-0 top-0 h-10 w-10 object-contain"
+      />
+      <div>
+        <h1 className="text-sm font-bold uppercase tracking-wide">A.N.R.S. EDUCATION BUREAU</h1>
+        <h2 className="mt-1 text-base font-bold uppercase">REGULAR STUDENT TRANSCRIPT</h2>
+        <p className="mt-1 text-[9px] font-semibold">{schoolName}</p>
+      </div>
+      <div className="absolute right-0 top-0 text-[8px]">
+        <strong>Serial No.</strong> {student.studentNumber || '__________'}
+      </div>
+    </header>
+
+    <section className="mt-2 grid grid-cols-12 border-l border-t border-slate-500 text-[8px] leading-tight">
+      <div className="col-span-10 grid grid-cols-10">
+        {infoCell('SCHOOL:', schoolName, 'col-span-4')}
+        {infoCell('ADM. ZONE:', school.zone, 'col-span-2')}
+        {infoCell('TOWN:', school.wereda, 'col-span-2')}
+        {infoCell('TEL. NO:', school.contact || school.contact_details, 'col-span-2')}
+        {infoCell('FULL NAME OF THE STUDENT:', student.name, 'col-span-5')}
+        {infoCell('P.O. BOX:', school.po_box, 'col-span-2')}
+        {infoCell('SEX:', student.sex, 'col-span-1')}
+        {infoCell('AGE:', getStudentAge(student.dateOfBirth), 'col-span-2')}
+        {infoCell('DATE OF ADMISSION (E.C.):', formatEthiopianDate(student.admissionDate), 'col-span-5')}
+        {infoCell('DATE OF LEAVING (E.C.):', '', 'col-span-5')}
+      </div>
+      <div className="col-span-2 row-span-3 grid grid-rows-2">
+        <div className="flex min-h-12 items-center justify-center border-b border-r border-slate-500">
+          <TranscriptImage
+            key={`photo-${student.photoUrl || ''}`}
+            src={student.photoUrl}
+            alt={t('Student photo')}
+            className="h-full max-h-20 w-full object-cover"
+            fallback={photoFallback}
+          />
+        </div>
+        <div className="flex min-h-12 items-center justify-center border-b border-r border-slate-500">
+          <TranscriptImage
+            key={`seal-${seal || ''}`}
+            src={seal}
+            alt={t('Official school stamp')}
+            className="h-full max-h-20 w-full object-contain p-1"
+            fallback={sealFallback}
+          />
+        </div>
+      </div>
+    </section>
+
+    <table className="anrs-transcript-table mt-2 w-full table-fixed border-collapse text-center text-[7px] leading-tight">
+      <colgroup>
+        <col className="w-[5%]" />
+        <col className="w-[21%]" />
+        {TRANSCRIPT_GRADES.flatMap((grade) => [0, 1, 2].map((semester) => <col key={`${grade}-${semester}`} className="w-[5.8%]" />))}
+        <col className="w-[4%]" />
+      </colgroup>
+      <thead>
+        <tr>
+          <th rowSpan={2} className="border border-slate-700 px-1 py-1">No.</th>
+          <th rowSpan={2} className="border border-slate-700 px-1 py-1">SUBJECT</th>
+          {grades.map((grade) => <th key={grade.gradeLevel} colSpan={3} className="border border-slate-700 px-1 py-1">
+            {grade.gradeLevel} SEC {grade.sectionName || '\u00a0'}{grade.stream ? ` · ${grade.stream}` : ''}<br />
+            YEAR {grade.academicYear || '\u00a0'}<br />
+            SEMESTER
+          </th>)}
+          <th rowSpan={2} className="border border-slate-700 px-1 py-1">Remark</th>
+        </tr>
+        <tr>
+          {grades.flatMap((grade) => [
+            <th key={`${grade.gradeLevel}-sem1`} className="border border-slate-700 px-1 py-1">I</th>,
+            <th key={`${grade.gradeLevel}-sem2`} className="border border-slate-700 px-1 py-1">II</th>,
+            <th key={`${grade.gradeLevel}-average`} className="border border-slate-700 px-1 py-1">Average</th>,
+          ])}
+        </tr>
+      </thead>
+      <tbody>
+        {subjectRows.map((subject, index) => <tr key={subject || `blank-${index}`}>
+          <td className="border border-slate-600 px-1 py-1">{index + 1}</td>
+          <td className="border border-slate-600 px-1 py-1 text-left uppercase">{subject || '\u00a0'}</td>
+          {grades.flatMap((grade) => {
+            const first = subject ? grade.findMark(grade.semester1, subject) : null
+            const second = subject ? grade.findMark(grade.semester2, subject) : null
+            const average = first !== null && second !== null ? (Number(first) + Number(second)) / 2 : null
+            return [
+              <td key={`${grade.gradeLevel}-${index}-1`} className="border border-slate-600 px-1 py-1">{formatTranscriptMark(first) || '\u00a0'}</td>,
+              <td key={`${grade.gradeLevel}-${index}-2`} className="border border-slate-600 px-1 py-1">{formatTranscriptMark(second) || '\u00a0'}</td>,
+              <td key={`${grade.gradeLevel}-${index}-av`} className="border border-slate-600 px-1 py-1">{formatTranscriptMark(average) || '\u00a0'}</td>,
+            ]
+          })}
+          <td className="border border-slate-600 px-1 py-1">&nbsp;</td>
+        </tr>)}
+        {summaryRows.map(([label, row]) => <tr key={row}>
+          <th colSpan={2} className="border border-slate-700 px-1 py-1 text-left">{label}</th>
+          {grades.flatMap((grade) => gradeSummaryValue(grade, row).map((value, index) => <td key={`${grade.gradeLevel}-${row}-${index}`} className="border border-slate-600 px-1 py-1">{(row === 'rank' ? transcriptNumber(value)?.toString() : formatTranscriptMark(value)) || '\u00a0'}</td>))}
+          <td className="border border-slate-600 px-1 py-1">&nbsp;</td>
+        </tr>)}
+      </tbody>
+    </table>
+
+    <section className="mt-2 space-y-1 text-[8px] leading-snug">
+      <p><strong>IMPORTANT</strong> 1. This transcript prepared by ____________________ sign __________ date __________</p>
+      <p>1. The student’s academic record shows he/she has ____________________________________</p>
+      <p>2. This transcript is valid only when it has no alteration or erasures and bears the seal of the school on the photograph.</p>
+    </section>
+    <footer className="mt-4 flex min-h-12 items-end justify-between text-center text-[9px]">
+      <div className="flex h-12 w-12 items-center justify-center">
+        <TranscriptImage
+          key={`footer-seal-${seal || ''}`}
+          src={seal}
+          alt={t('Official school stamp')}
+          className="h-12 w-12 object-contain"
+          fallback={sealFallback}
+        />
+      </div>
+      <div className="min-w-52">
+        <TranscriptImage
+          key={`signature-${signature || ''}`}
+          src={signature}
+          alt={t('Principal digital signature')}
+          className="mx-auto h-8 max-w-32 object-contain"
+        />
+        <p className="mt-1 border-t border-slate-700 pt-1 font-semibold">{director || '\u00a0'}</p>
+        <p className="font-bold uppercase">DIRECTOR’S NAME AND SIGNATURE</p>
+      </div>
+    </footer>
+  </article>
+}
 
 export default function TranscriptView({ onBack, registrarMode = false }) {
   const { t } = useTranslation()
   const school = useSchoolProfile()
-  const { period } = useAcademicContext()
-  const [studentId, setStudentId] = useState('')
   const [requestedId, setRequestedId] = useState('')
+  const [requestedAcademicYearId, setRequestedAcademicYearId] = useState('')
+  const [academicYears, setAcademicYears] = useState([])
+  const [selectedAcademicYearId, setSelectedAcademicYearId] = useState('')
+  const [studentSearch, setStudentSearch] = useState('')
+  const [students, setStudents] = useState([])
+  const [studentSearchLoading, setStudentSearchLoading] = useState(false)
+  const [selectedStudentId, setSelectedStudentId] = useState('')
+  const [transcriptStudent, setTranscriptStudent] = useState(null)
+  const [transcriptSchool, setTranscriptSchool] = useState(null)
   const [records, setRecords] = useState([])
   const [loading, setLoading] = useState(!registrarMode)
   const [openPeriods, setOpenPeriods] = useState([])
   const [accessError, setAccessError] = useState('')
-  const [canMarkTransferredOut, setCanMarkTransferredOut] = useState(false)
-  const [refreshKey, setRefreshKey] = useState(0)
+
+  useEffect(() => {
+    if (!registrarMode) return undefined
+    let active = true
+    const name = studentSearch.trim()
+    setStudentSearchLoading(Boolean(name))
+    const timeout = window.setTimeout(async () => {
+      const params = {}
+      if (selectedAcademicYearId) params.academicYearId = selectedAcademicYearId
+      if (name) params.name = name
+      try {
+        const { data } = await axios.get('/api/registrar/transcripts/search', {
+          headers: { Authorization: 'Bearer ' + readSessionToken() },
+          params,
+        })
+        if (!active) return
+        const availableYears = Array.isArray(data?.academicYears) ? data.academicYears : []
+        setAcademicYears(availableYears)
+        if (!selectedAcademicYearId && availableYears.length) {
+          setSelectedAcademicYearId(String(availableYears[0].id))
+        }
+        setStudents(name && Array.isArray(data?.students) ? data.students : [])
+      } catch (error) {
+        if (!active) return
+        setStudents([])
+        toastApiError(error, 'Unable to search transcript records.', t)
+      } finally {
+        if (active) setStudentSearchLoading(false)
+      }
+    }, name ? 250 : 0)
+    return () => {
+      active = false
+      window.clearTimeout(timeout)
+    }
+  }, [registrarMode, selectedAcademicYearId, studentSearch, t])
 
   useEffect(() => {
     let active = true
     if (registrarMode && !requestedId) {
       setLoading(false)
       setRecords([])
+      setTranscriptStudent(null)
+      setTranscriptSchool(null)
       setAccessError('')
-      setCanMarkTransferredOut(false)
       return () => { active = false }
     }
     const url = registrarMode
       ? `/api/registrar/academic-records/${encodeURIComponent(requestedId)}`
       : '/api/student/academic-records'
     setLoading(true)
-    axios.get(url, { headers: { Authorization: 'Bearer ' + readSessionToken() } })
+    axios.get(url, {
+      headers: { Authorization: 'Bearer ' + readSessionToken() },
+      ...(registrarMode && requestedAcademicYearId
+        ? { params: { academicYearId: requestedAcademicYearId } }
+        : {}),
+    })
       .then(({ data }) => {
         if (!active) return
         const available = Array.isArray(data?.records) ? data.records : []
         setRecords(available)
+        setTranscriptStudent(data?.student || null)
+        setTranscriptSchool(data?.school || null)
         setAccessError('')
-        setCanMarkTransferredOut(false)
         setOpenPeriods(available.length ? [`${available[0].academicYear}:${available[0].semester}`] : [])
       })
       .catch((error) => {
         if (!active) return
         setRecords([])
+        setTranscriptStudent(null)
+        setTranscriptSchool(null)
         setAccessError(error.response?.data?.message || '')
-        setCanMarkTransferredOut(error.response?.status === 403 && registrarMode)
         if (error.response?.status !== 404) {
           toastApiError(error, 'Unable to load archived academic records.', t)
         }
       })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [requestedId, registrarMode, refreshKey])
+  }, [requestedId, requestedAcademicYearId, registrarMode])
 
   const toggle = (key) => setOpenPeriods((current) => current.includes(key)
     ? current.filter((item) => item !== key) : [...current, key])
   const latest = records[0]
   const coursesCount = records.reduce((sum, item) => sum + item.subjects.length, 0)
-  const download = () => window.print()
-  const markTransferredOut = async () => {
-    if (!window.confirm(t('Confirm that this student is officially transferring out of the school?'))) return
-    try {
-      await axios.post(`/api/registrar/students/${encodeURIComponent(requestedId)}/transfer-out`, {}, {
-        headers: { Authorization: 'Bearer ' + readSessionToken() },
-      })
-      toast.success(t('Student marked as officially transferred out.'))
-      setRefreshKey((current) => current + 1)
-    } catch (error) {
-      toast.error(t(error.response?.data?.message || 'Unable to mark this student as transferred out.'))
+  const transcriptCanPrint = registrarMode ? Boolean(transcriptStudent) : records.length > 0
+  const transcriptSubjectNames = [...TRANSCRIPT_SUBJECTS]
+  for (const record of records) {
+    for (const subject of record.subjects) {
+      if (!transcriptSubjectNames.some((name) => name.toLowerCase() === subject.name.toLowerCase())) {
+        transcriptSubjectNames.push(subject.name)
+      }
     }
   }
+  const transcriptGrades = TRANSCRIPT_GRADES.map((gradeLevel) => {
+    const gradeRecords = records.filter((record) => record.gradeLevel === gradeLevel)
+    const latestYearId = gradeRecords[0]?.academicYearId
+    const latestYearRecords = latestYearId
+      ? gradeRecords.filter((record) => Number(record.academicYearId) === Number(latestYearId))
+      : gradeRecords
+    const semester1 = latestYearRecords.find((record) => normalizeSemester(record.semester) === 'semester 1') || null
+    const semester2 = latestYearRecords.find((record) => normalizeSemester(record.semester) === 'semester 2') || null
+    const annualStreamConsistent = !['Grade 11', 'Grade 12'].includes(gradeLevel)
+      || !semester1 || !semester2
+      || Boolean(semester1.stream && semester1.stream === semester2.stream)
+    const marksFor = (periodRecord) => periodRecord?.subjects || []
+    const findMark = (periodRecord, subject) => (
+      transcriptNumber(marksFor(periodRecord)
+        .find((item) => String(item.name || '').trim().toLowerCase() === String(subject || '').trim().toLowerCase())
+        ?.total100)
+    )
+    const averageOfMarks = (periodRecord) => {
+      const marks = marksFor(periodRecord)
+        .map((item) => transcriptNumber(item.total100))
+        .filter((mark) => mark !== null)
+      return marks.length ? marks.reduce((sum, mark) => sum + mark, 0) / marks.length : null
+    }
+    const semesterTotal = (periodRecord) => {
+      const marks = marksFor(periodRecord)
+        .map((item) => transcriptNumber(item.total100))
+        .filter((mark) => mark !== null)
+      return marks.length ? marks.reduce((sum, mark) => sum + mark, 0) : null
+    }
+    const annualMarks = (annualStreamConsistent ? transcriptSubjectNames : []).map((subject) => {
+      const first = findMark(semester1, subject)
+      const second = findMark(semester2, subject)
+      return first !== null && second !== null ? (first + second) / 2 : null
+    }).filter((mark) => mark !== null)
+    const semester1Average = averageOfMarks(semester1)
+    const semester2Average = averageOfMarks(semester2)
+    const annualAverage = annualMarks.length
+      ? annualMarks.reduce((sum, mark) => sum + mark, 0) / annualMarks.length
+      : null
+    return {
+      gradeLevel,
+      academicYear: latestYearRecords[0]?.academicYear || '',
+      sectionName: latestYearRecords[0]?.sectionName || '',
+      stream: [...new Set(latestYearRecords.map((record) => record.stream).filter(Boolean))].join(' / '),
+      semester1,
+      semester2,
+      semester1Total: semesterTotal(semester1),
+      semester2Total: semesterTotal(semester2),
+      annualTotal: annualMarks.length ? annualMarks.reduce((sum, mark) => sum + mark, 0) : null,
+      semester1Average,
+      semester2Average,
+      annualAverage,
+      semester1Rank: semester1?.sectionRank ?? null,
+      semester2Rank: semester2?.sectionRank ?? null,
+      annualRank: annualStreamConsistent && semester1 && semester2 ? semester2.annualRank ?? null : null,
+      findMark,
+    }
+  })
+  const transcriptSubjectRows = Array.from(
+    { length: Math.max(17, transcriptSubjectNames.length) },
+    (_, index) => transcriptSubjectNames[index] || ''
+  )
+  const download = () => window.print()
 
   return (
     <div>
-      <div className="transcript-actions mb-5 flex items-center justify-between gap-3">
+      {!registrarMode && <div className="transcript-actions mb-5 flex items-center justify-between gap-3">
         <Button variant="secondary" onClick={onBack}><ArrowLeft className="h-4 w-4" />{t('Back to portal')}</Button>
-        {records.length > 0 && <Button onClick={download}><Download className="h-4 w-4" />{t('Download Official Transcript PDF')}</Button>}
-      </div>
+        {transcriptCanPrint && <Button onClick={download}><Download className="h-4 w-4" />{t('Download Official Transcript PDF')}</Button>}
+      </div>}
       {registrarMode && <form className="transcript-actions mb-5 flex flex-wrap items-end gap-3" onSubmit={(event) => {
         event.preventDefault()
         setAccessError('')
-        setCanMarkTransferredOut(false)
-        setRequestedId(studentId.trim())
+        setRequestedId(selectedStudentId)
+        setRequestedAcademicYearId(selectedAcademicYearId)
       }}>
-        <label className="block text-sm font-medium text-slate-700">{t('Student record ID')}
-          <input required inputMode="numeric" value={studentId} onChange={(event) => setStudentId(event.target.value)} className="mt-1 h-10 rounded-md border border-slate-300 px-3" />
+        <label className="block text-sm font-medium text-slate-700">{t('End of academic year')}
+          <select value={selectedAcademicYearId} onChange={(event) => {
+            setSelectedAcademicYearId(event.target.value)
+            setSelectedStudentId('')
+            setStudents([])
+            setRequestedId('')
+            setRequestedAcademicYearId('')
+            setRecords([])
+            setTranscriptStudent(null)
+            setTranscriptSchool(null)
+            setAccessError('')
+          }} className="mt-1 h-10 rounded-md border border-slate-300 px-3">
+            <option value="">{t('Select an academic year')}</option>
+            {academicYears.map((year) => <option key={year.id} value={year.id}>{year.name}</option>)}
+          </select>
         </label>
-        <Button type="submit">{t('Load transcript')}</Button>
-        {requestedId && canMarkTransferredOut && <Button type="button" variant="secondary" onClick={markTransferredOut}>{t('Mark Official Transfer Out')}</Button>}
+        <label className="relative block min-w-64 text-sm font-medium text-slate-700">{t('Search student by full name')}
+          <input
+            value={studentSearch}
+            autoComplete="off"
+            aria-autocomplete="list"
+            aria-expanded={Boolean(studentSearch.trim() && !selectedStudentId)}
+            onChange={(event) => {
+              setStudentSearch(event.target.value)
+              setSelectedStudentId('')
+              setStudents([])
+              setRequestedId('')
+              setRequestedAcademicYearId('')
+              setRecords([])
+              setTranscriptStudent(null)
+              setTranscriptSchool(null)
+              setAccessError('')
+              setStudentSearchLoading(Boolean(event.target.value.trim()))
+            }}
+            className="mt-1 h-10 w-full rounded-md border border-slate-300 px-3"
+          />
+          {studentSearch.trim() && !selectedStudentId && <ul role="listbox" className="absolute left-0 right-0 top-full z-20 max-h-60 overflow-y-auto rounded-md border border-slate-300 bg-white py-1 shadow-lg">
+            {students.map((student) => <li key={student.id} role="option" aria-selected={false}>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedStudentId(String(student.id))
+                  setStudentSearch(student.name)
+                }}
+                className="w-full px-3 py-2 text-left text-sm hover:bg-slate-100"
+              >
+                <span className="block font-medium">{student.name}</span>
+                <span className="block text-xs text-slate-500">
+                  {[student.studentNumber, student.gradeLevel ? t(student.gradeLevel) : ''].filter(Boolean).join(' · ')}
+                </span>
+              </button>
+            </li>)}
+            {studentSearchLoading && <li className="px-3 py-2 text-sm text-slate-500">{t('Searching students…')}</li>}
+            {!studentSearchLoading && !students.length && <li className="px-3 py-2 text-sm text-slate-500">{t('No matching students found.')}</li>}
+          </ul>}
+        </label>
+        <Button type="submit" disabled={!selectedStudentId || loading}>{t('Load transcript')}</Button>
+        {transcriptCanPrint && <Button type="button" onClick={download}><Download className="h-4 w-4" />{t('Download Official Transcript PDF')}</Button>}
       </form>}
-      {registrarMode && period?.academicYear && <p className="mb-4 text-sm font-semibold text-primary-800">{t('Current academic period')}: {period.academicYear}{period.semester ? ` · ${t(period.semester)}` : ''}</p>}
-      {loading ? <p role="status" className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">{t('Loading archived academic records…')}</p>
-        : !records.length ? <p className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">{t(accessError || (registrarMode && !requestedId ? 'Enter a student record ID to retrieve its archived transcript.' : 'No permanently archived academic records are available.'))}</p>
+      {loading ? <p role="status" className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">{t(registrarMode ? 'Loading transcript…' : 'Loading archived academic records…')}</p>
+        : registrarMode
+          ? transcriptStudent
+            ? <RegistrarTranscriptDocument
+              school={transcriptSchool || school}
+              student={transcriptStudent}
+              records={records}
+              subjectRows={transcriptSubjectRows}
+              grades={transcriptGrades}
+              t={t}
+            />
+            : accessError ? <p role="alert" className="rounded-md border border-red-200 bg-white p-5 text-sm text-red-700">{t(accessError)}</p> : null
+          : !records.length ? <p className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">{t(accessError || 'No permanently archived academic records are available.')}</p>
           : <div className="transcript-document">
             <header className="flex items-center gap-4 border-b-2 border-primary-900 pb-5 text-center">
               <SchoolMark school={{ ...school, school_name: latest.schoolName || school.school_name }} />
               <div className="flex-1"><h1 className="text-xl font-bold uppercase tracking-wide">{latest.schoolName || school.school_name || t('School')}</h1><p className="mt-1 text-xs text-slate-600"><SchoolAddress school={school} /></p><p className="mt-1 text-sm font-semibold">{t('Grade 9–12 Official Transcript')}</p></div>
               {(latest.stampPath || school.stamp_path) && <img src={latest.stampPath || school.stamp_path} alt={t('Official school stamp')} className="h-16 w-16 shrink-0 object-contain" />}
             </header>
+            <div className="mt-4 grid grid-cols-1 gap-3 border border-slate-300 p-4 text-sm sm:grid-cols-3">
+              <div><p className="text-xs text-slate-500">{t('Student name')}</p><p className="mt-1 font-bold">{latest.studentName}</p></div>
+              <div><p className="text-xs text-slate-500">{t('Student ID')}</p><p className="mt-1 font-bold">{latest.studentNumber}</p></div>
+              <div><p className="text-xs text-slate-500">{t('Transcript through academic year')}</p><p className="mt-1 font-bold">{academicYears.find((year) => String(year.id) === requestedAcademicYearId)?.name || latest.academicYear}</p></div>
+            </div>
             <div className="mt-5 grid grid-cols-3 border border-slate-300 py-4 text-center">
               <div><p className="text-xs text-slate-500">{t('Cumulative GPA')}</p><p className="mt-1 text-xl font-bold">{Number(latest.cgpa).toFixed(2)}</p></div>
               <div><p className="text-xs text-slate-500">{t('Archived courses')}</p><p className="mt-1 text-xl font-bold">{coursesCount}</p></div>

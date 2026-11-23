@@ -4,25 +4,97 @@ import { ArrowLeft, CheckCircle2, Printer } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import { evaluatePromotion, isFailingMark } from '../../../shared/promotionRules.js'
 
 const authConfig = () => ({ headers: { Authorization: `Bearer ${readSessionToken()}` } })
+const displayMark = (mark) => mark === null || mark === undefined || !Number.isFinite(Number(mark))
+  ? '—'
+  : Number(mark).toFixed(2)
+
+function getOptions(items, valueKey, labelKey = valueKey, labelForItem = null) {
+  const options = new Map()
+  items.forEach((item) => {
+    const value = String(item[valueKey] ?? '')
+    if (value && !options.has(value)) {
+      options.set(value, labelForItem ? labelForItem(item) : item[labelKey])
+    }
+  })
+  return [...options].map(([value, label]) => ({ value, label }))
+}
+
+function getSectionClassName(gradeLevel, sectionName) {
+  const gradeNumber = String(gradeLevel).match(/\d+/)?.[0]
+  const normalizedName = String(sectionName || '').trim()
+  return gradeNumber
+    ? normalizedName
+      .replace(new RegExp(`^Grade\\s*${gradeNumber}\\s*[·.-]?\\s*`, 'i'), '')
+      .replace(new RegExp(`^${gradeNumber}\\s*`, 'i'), '')
+    : normalizedName
+}
+
+function getSectionDisplayName(gradeLevel, sectionName, t) {
+  const className = getSectionClassName(gradeLevel, sectionName)
+  return `${t(gradeLevel)} · ${t(className || sectionName)}`
+}
+
+function isUnitLeaderRole(role) {
+  return String(role || '').trim().toUpperCase().replace(/[\s-]+/g, '_') === 'UNIT_LEADER'
+}
 
 export default function RegistrarResultsView() {
   const { t } = useTranslation()
   const [submissions, setSubmissions] = useState([])
   const [selectedId, setSelectedId] = useState('')
+  const [selectedYearId, setSelectedYearId] = useState('')
+  const [selectedTermId, setSelectedTermId] = useState('')
+  const [selectedGrade, setSelectedGrade] = useState('')
+  const [selectedSectionId, setSelectedSectionId] = useState('')
+  const [selectedStudentId, setSelectedStudentId] = useState('')
   const [details, setDetails] = useState(null)
   const [loading, setLoading] = useState(true)
   const [loadingDetails, setLoadingDetails] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [printTarget, setPrintTarget] = useState('')
+  const [previewOpen, setPreviewOpen] = useState(false)
+  const [loadingPreview, setLoadingPreview] = useState(false)
+  const [previewError, setPreviewError] = useState('')
+  const [previewCards, setPreviewCards] = useState([])
   const detailsRequestId = useRef(0)
+  const previewRequestId = useRef(0)
+
+  const yearSubmissions = submissions.filter((submission) => (
+    !selectedYearId || String(submission.academicYearId) === selectedYearId
+  ))
+  const termSubmissions = yearSubmissions.filter((submission) => (
+    !selectedTermId || String(submission.termId) === selectedTermId
+  ))
+  const gradeSubmissions = termSubmissions.filter((submission) => (
+    !selectedGrade || submission.gradeLevel === selectedGrade
+  ))
+  const academicYearOptions = getOptions(submissions, 'academicYearId', 'academicYear')
+  const semesterOptions = getOptions(yearSubmissions, 'termId', 'semester')
+  const gradeOptions = getOptions(termSubmissions, 'gradeLevel')
+  const sectionOptions = getOptions(gradeSubmissions, 'sectionId', 'sectionName', (item) => (
+    `${t(item.gradeLevel)} · ${t(getSectionClassName(item.gradeLevel, item.sectionName))}`
+  ))
+  const filteredSubmissions = gradeSubmissions.filter((submission) => (
+    !selectedSectionId || String(submission.sectionId) === selectedSectionId
+  ))
+  const selectedSubmission = filteredSubmissions.find((submission) => String(submission.id) === selectedId)
+    || filteredSubmissions[0]
+  const detailsAreCurrent = String(details?.submission?.id || '') === String(selectedSubmission?.id || '')
+  const visibleStudents = details?.students.filter((student) => (
+    !selectedStudentId || String(student.id) === selectedStudentId
+  )) || []
+  const canPreviewReports = detailsAreCurrent
+    && ['SUBMITTED_TO_REGISTRAR', 'awaiting_principal_approval', 'approved', 'published'].includes(details?.submission.status)
 
   const loadSubmissions = async () => {
     setLoading(true)
     try {
       const { data } = await axios.get('/api/registrar/section-results', authConfig())
-      const available = data.submissions || []
+      const available = (data.submissions || []).filter((submission) => (
+        isUnitLeaderRole(submission.submittedByRole)
+      ))
       setSubmissions(available)
       setSelectedId((current) => available.some((submission) => String(submission.id) === current)
         ? current
@@ -43,6 +115,7 @@ export default function RegistrarResultsView() {
     }
     setDetails(null)
     setLoadingDetails(true)
+    setSelectedStudentId('')
     try {
       const { data } = await axios.get(`/api/registrar/section-results/${id}`, authConfig())
       if (requestId === detailsRequestId.current) setDetails(data)
@@ -57,24 +130,22 @@ export default function RegistrarResultsView() {
   }
 
   useEffect(() => { loadSubmissions() }, [])
-  useEffect(() => { loadDetails(selectedId) }, [selectedId])
   useEffect(() => {
-    if (!printTarget) return undefined
-    const clearPrintTarget = () => setPrintTarget('')
-    window.addEventListener('afterprint', clearPrintTarget)
-    window.print()
-    return () => window.removeEventListener('afterprint', clearPrintTarget)
-  }, [printTarget])
-
+    loadDetails(selectedSubmission ? String(selectedSubmission.id) : '')
+  }, [selectedSubmission?.id])
   const publish = async () => {
-    if (!details || details.submission.status !== 'approved' || !details.complete) return
-    if (!window.confirm(t('Verify these approved results and permanently archive them? This calculates SGPA and CGPA.'))) return
+    if (!detailsAreCurrent || !selectedSubmission
+      || !['SUBMITTED_TO_REGISTRAR', 'awaiting_principal_approval', 'approved'].includes(details.submission.status)
+      || !details.complete) return
+    if (!window.confirm(t('Archive these complete Unit Leader results and calculate GPA?'))) return
     setBusy(true)
     try {
-      await axios.post(`/api/registrar/section-results/${selectedId}/publish`, {}, authConfig())
+      const { data: archiveResult } = await axios.post(`/api/registrar/section-results/${selectedSubmission.id}/publish`, {}, authConfig())
       await loadSubmissions()
-      await loadDetails(selectedId)
-      toast.success(t('Section results archived and GPA calculated.'))
+      await loadDetails(String(selectedSubmission.id))
+      toast.success(archiveResult.promotedCount
+        ? t('Results archived; {count} students advanced to the next grade for re-enrollment.', { count: archiveResult.promotedCount })
+        : t('Section results archived and GPA calculated.'))
     } catch (requestError) {
       const message = requestError.response?.data?.message
         || (!requestError.response
@@ -86,123 +157,335 @@ export default function RegistrarResultsView() {
     }
   }
 
-  const selectedSubmission = submissions.find((submission) => String(submission.id) === selectedId)
-  const printReports = details?.submission.status === 'published' ? details.students : []
-  const printReport = (target) => setPrintTarget(target)
+  const openReportPreview = async (target = 'all') => {
+    if (!selectedSubmission?.id) return
+    const requestId = ++previewRequestId.current
+    const studentId = target === 'all' ? '' : target
+    setPreviewOpen(true)
+    setLoadingPreview(true)
+    setPreviewError('')
+    setPreviewCards([])
+    try {
+      const { data } = await axios.get(
+        `/api/registrar/section-results/${encodeURIComponent(selectedSubmission.id)}/report-cards`,
+        { ...authConfig(), params: studentId ? { studentId } : {} }
+      )
+      if (!Array.isArray(data?.cards)) throw new Error('Invalid report card preview response.')
+      if (requestId === previewRequestId.current) {
+        setPreviewCards(data.cards)
+      }
+    } catch (requestError) {
+      if (requestId === previewRequestId.current) {
+        const message = requestError.response?.data?.message
+          || requestError.message
+          || 'Unable to load report card preview.'
+        setPreviewError(message)
+        toast.error(t(message))
+      }
+    } finally {
+      if (requestId === previewRequestId.current) setLoadingPreview(false)
+    }
+  }
+
+  const closeReportPreview = () => {
+    previewRequestId.current += 1
+    setPreviewOpen(false)
+    setLoadingPreview(false)
+    setPreviewError('')
+    setPreviewCards([])
+  }
 
   return (
     <section className="registrar-results-workspace space-y-5" aria-labelledby="registrar-results-heading">
       <header>
         <p className="text-sm font-semibold text-primary-700">{t('Registrar workspace')}</p>
         <h1 id="registrar-results-heading" className="mt-1 text-2xl font-bold text-slate-900">{t('Submitted Section Results')}</h1>
-        <p className="mt-1 text-sm text-slate-500">{t('Review and verify homeroom submissions. Archive results after leadership approval to calculate SGPA and CGPA.')}</p>
+        <p className="mt-1 text-sm text-slate-500">{t('Review Unit Leader submissions. Archived results create transcript records; after both semesters, annual averages and promotion status are calculated, and final-term publication advances eligible students for re-enrollment.')}</p>
         <p className="mt-1 text-xs text-slate-500">{t('GPA scale: 90+ = 4.0, 80–89 = 3.0, 70–79 = 2.0, 60–69 = 1.0, below 60 = 0.0; subjects are equally weighted.')}</p>
       </header>
       {loading ? <p role="status" className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-500">{t('Loading submitted results…')}</p>
         : !submissions.length ? <p className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">{t('No section results have been submitted.')}</p>
-          : <div className="grid gap-5 xl:grid-cols-[minmax(240px,0.8fr)_minmax(0,2fr)]">
-            <div className="space-y-2">
-              {submissions.map((submission) => <button key={submission.id} type="button" onClick={() => setSelectedId(String(submission.id))} className={`w-full rounded-lg border p-4 text-left shadow-panel ${selectedId === String(submission.id) ? 'border-primary-400 bg-primary-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`}>
-                <span className="flex items-start justify-between gap-2"><span className="font-bold text-slate-900">{t(submission.gradeLevel)} · {t(submission.sectionName)}</span><span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${submission.status === 'published' ? 'bg-success-50 text-success-700' : 'bg-warning-50 text-warning-700'}`}>{t(submission.status === 'published' ? 'Archived' : submission.status === 'approved' ? 'Approved' : 'Awaiting principal approval')}</span></span>
-                <span className="mt-2 block text-xs text-slate-600">{t(submission.semester)} · {submission.academicYear}</span>
-                <span className="mt-1 block text-xs text-slate-500">{t('Submitted by {name}', { name: submission.submittedBy })}</span>
-              </button>)}
+          : <div className="space-y-4">
+            <div className="grid gap-3 rounded-lg border border-slate-200 bg-white p-4 shadow-panel sm:grid-cols-2 lg:grid-cols-5">
+              <label className="block text-sm font-medium text-slate-700">{t('Academic Year')}
+                <select value={selectedYearId} onChange={(event) => {
+                  setSelectedYearId(event.target.value)
+                  setSelectedTermId('')
+                  setSelectedGrade('')
+                  setSelectedSectionId('')
+                  setSelectedStudentId('')
+                }} className="mt-1 block h-10 w-full rounded-md border border-slate-300 bg-white px-2 text-sm">
+                  <option value="">{t('All academic years')}</option>
+                  {academicYearOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </select>
+              </label>
+              <label className="block text-sm font-medium text-slate-700">{t('Semester')}
+                <select value={selectedTermId} onChange={(event) => {
+                  setSelectedTermId(event.target.value)
+                  setSelectedGrade('')
+                  setSelectedSectionId('')
+                  setSelectedStudentId('')
+                }} disabled={!semesterOptions.length} className="mt-1 block h-10 w-full rounded-md border border-slate-300 bg-white px-2 text-sm disabled:bg-slate-100">
+                  <option value="">{t('All semesters')}</option>
+                  {semesterOptions.map((option) => <option key={option.value} value={option.value}>{t(option.label)}</option>)}
+                </select>
+              </label>
+              <label className="block text-sm font-medium text-slate-700">{t('Grade')}
+                <select value={selectedGrade} onChange={(event) => {
+                  setSelectedGrade(event.target.value)
+                  setSelectedSectionId('')
+                  setSelectedStudentId('')
+                }} disabled={!gradeOptions.length} className="mt-1 block h-10 w-full rounded-md border border-slate-300 bg-white px-2 text-sm disabled:bg-slate-100">
+                  <option value="">{t('All grades')}</option>
+                  {gradeOptions.map((option) => <option key={option.value} value={option.value}>{t(option.label)}</option>)}
+                </select>
+              </label>
+              <label className="block text-sm font-medium text-slate-700">{t('Section')}
+                <select value={selectedSectionId} onChange={(event) => {
+                  setSelectedSectionId(event.target.value)
+                  setSelectedStudentId('')
+                }} disabled={!sectionOptions.length} className="mt-1 block h-10 w-full rounded-md border border-slate-300 bg-white px-2 text-sm disabled:bg-slate-100">
+                  <option value="">{t('All sections')}</option>
+                  {sectionOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </select>
+              </label>
+              <label className="block text-sm font-medium text-slate-700">{t('Student')}
+                <select value={selectedStudentId} onChange={(event) => setSelectedStudentId(event.target.value)} disabled={!detailsAreCurrent || !details?.students.length} className="mt-1 block h-10 w-full rounded-md border border-slate-300 bg-white px-2 text-sm disabled:bg-slate-100">
+                  <option value="">{t('All students')}</option>
+                  {detailsAreCurrent && details.students.map((student) => <option key={student.id} value={student.id}>{student.name}</option>)}
+                </select>
+              </label>
             </div>
-            {loadingDetails && <p role="status" className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-500">{t('Loading submitted marksheet…')}</p>}
-            {details && <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-panel">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-4">
-                <div><h2 className="font-bold text-slate-900">{selectedSubmission ? `${t(selectedSubmission.gradeLevel)} · ${t(selectedSubmission.sectionName)}` : ''}</h2><p className="mt-1 text-xs text-slate-500">{t(details.submission.semester)} · {details.submission.academicYear} · {details.students.length} {t('students')}</p></div>
-                {details.submission.status === 'approved' && details.complete
-                  ? <button type="button" disabled={busy} onClick={publish} className="inline-flex items-center gap-2 rounded-md bg-primary-800 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"><CheckCircle2 className="h-4 w-4" />{busy ? t('Archiving…') : t('Verify & Archive Results')}</button>
-                  : details.submission.status === 'approved' && !details.complete
-                    ? <span className="rounded-full bg-warning-50 px-3 py-1 text-xs font-semibold text-warning-800">{t('Incomplete results cannot be archived until all subject grades are present.')}</span>
-                  : details.submission.status === 'published'
-                    ? <div className="flex flex-wrap items-center gap-2"><span className="rounded-full bg-success-50 px-3 py-1 text-xs font-semibold text-success-700">{t('Archived')}</span><button type="button" onClick={() => printReport('all')} className="inline-flex items-center gap-2 rounded-md bg-primary-800 px-3 py-2 text-sm font-semibold text-white hover:bg-primary-900"><Printer className="h-4 w-4" />{t('Print Official Grade Reports')}</button></div>
-                    : <span className="rounded-full bg-warning-50 px-3 py-1 text-xs font-semibold text-warning-700">{t('Waiting for principal approval')}</span>}
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[700px] text-left text-sm">
-                  <thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-4 py-3">{t('Student')}</th>{details.subjects.map((subject) => <th key={subject.assignmentId} className="px-4 py-3">{t(subject.subject)}</th>)}{details.submission.status === 'published' && <th className="px-4 py-3 text-right">{t('Actions')}</th>}</tr></thead>
-                  <tbody className="divide-y divide-slate-100">{details.students.map((student) => <tr key={student.id}>
-                    <td className="px-4 py-3 font-semibold text-slate-900">{student.name}</td>
-                    {student.results.map((result) => <td key={result.assignmentId} className="px-4 py-3 tabular-nums text-slate-700">
-                      {result.total100 === null ? '—' : `${Number(result.total100).toFixed(2)} (${Number(result.assessment40).toFixed(2)} + ${Number(result.final60).toFixed(2)})`}
-                    </td>)}
-                    {details.submission.status === 'published' && <td className="px-4 py-3 text-right"><button type="button" onClick={() => printReport(String(student.id))} className="inline-flex items-center gap-1 rounded-md border border-primary-200 px-2 py-1.5 text-xs font-semibold text-primary-800 hover:bg-primary-50"><Printer className="h-3.5 w-3.5" />{t('Print')}</button></td>}
-                  </tr>)}
-                    {!details.students.length && <tr><td colSpan={Math.max(1, details.subjects.length + (details.submission.status === 'published' ? 2 : 1))} className="px-4 py-8 text-center text-slate-500">{t('No active students are enrolled in this section.')}</td></tr>}
-                  </tbody>
-                </table>
-              </div>
-              <div className="border-t border-slate-200 p-3"><button type="button" onClick={() => loadDetails(selectedId)} className="inline-flex items-center gap-2 text-sm font-semibold text-primary-700"><ArrowLeft className="h-4 w-4" />{t('Refresh results')}</button></div>
-            </div>}
+            {filteredSubmissions.length === 0
+              ? <p className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">{t('No submissions match these filters.')}</p>
+              : <div className="grid gap-5 xl:grid-cols-[minmax(240px,0.8fr)_minmax(0,2fr)]">
+                <div className="space-y-2">
+                  {filteredSubmissions.map((submission) => <button key={submission.id} type="button" onClick={() => setSelectedId(String(submission.id))} className={`w-full rounded-lg border p-4 text-left shadow-panel ${selectedSubmission?.id === submission.id ? 'border-primary-400 bg-primary-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`}>
+                    <span className="flex items-start justify-between gap-2"><span className="font-bold text-slate-900">{getSectionDisplayName(submission.gradeLevel, submission.sectionName, t)}</span><span className="rounded-full bg-success-50 px-2 py-0.5 text-xs font-semibold text-success-700">{t(submission.status === 'published' ? 'Archived' : 'Ready for Registrar')}</span></span>
+                    <span className="mt-2 block text-xs text-slate-600">{t(submission.semester)} · {submission.academicYear}</span>
+                    <span className="mt-1 block text-xs text-slate-500">{t('Submitted by {name}', { name: submission.submittedBy })}</span>
+                  </button>)}
+                </div>
+                {loadingDetails && <p role="status" className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-500">{t('Loading submitted marksheet…')}</p>}
+                {details && detailsAreCurrent && <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-panel">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-4">
+                    <div><h2 className="font-bold text-slate-900">{getSectionDisplayName(selectedSubmission.gradeLevel, selectedSubmission.sectionName, t)}</h2><p className="mt-1 text-xs text-slate-500">{t(details.submission.semester)} · {details.submission.academicYear} · {visibleStudents.length} {t('students')}</p></div>
+                    {['SUBMITTED_TO_REGISTRAR', 'awaiting_principal_approval', 'approved'].includes(details.submission.status)
+                      ? <div className="flex flex-wrap items-center gap-2">
+                        {details.complete
+                          ? <button type="button" disabled={busy} onClick={publish} className="inline-flex items-center gap-2 rounded-md bg-primary-800 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"><CheckCircle2 className="h-4 w-4" />{busy ? t('Archiving…') : t('Approve & Archive')}</button>
+                          : <span className="rounded-full bg-warning-50 px-3 py-1 text-xs font-semibold text-warning-800">{t('Incomplete results cannot be archived until all subject grades are present.')}</span>}
+                        <button type="button" onClick={() => openReportPreview('all')} className="inline-flex items-center gap-2 rounded-md border border-primary-200 px-3 py-2 text-sm font-semibold text-primary-800 hover:bg-primary-50"><Printer className="h-4 w-4" />{t('Print All Report Cards')}</button>
+                      </div>
+                      : details.submission.status === 'published'
+                        ? <div className="flex flex-wrap items-center gap-2"><span className="rounded-full bg-success-50 px-3 py-1 text-xs font-semibold text-success-700">{t('Archived')}</span><button type="button" onClick={() => openReportPreview('all')} className="inline-flex items-center gap-2 rounded-md bg-primary-800 px-3 py-2 text-sm font-semibold text-white hover:bg-primary-900"><Printer className="h-4 w-4" />{t('Print All Report Cards')}</button></div>
+                        : <span className="rounded-full bg-success-50 px-3 py-1 text-xs font-semibold text-success-700">{t('Ready for Registrar')}</span>}
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[900px] text-left text-sm">
+                      <thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-4 py-3">{t('Student')}</th>{details.subjects.map((subject) => <th key={subject.assignmentId} className="px-4 py-3">{t(subject.subject)}</th>)}<th className="px-4 py-3">{t('Failed subjects')}</th><th className="px-4 py-3">{t('Promotion status')}</th>{canPreviewReports && <th className="px-4 py-3 text-right">{t('Actions')}</th>}</tr></thead>
+                      <tbody className="divide-y divide-slate-100">{visibleStudents.map((student) => {
+                        const decision = evaluatePromotion(student.results.map((result) => result.total100))
+                        return <tr key={student.id}>
+                          <td className="px-4 py-3 font-semibold text-slate-900">{student.name}</td>
+                          {student.results.map((result) => <td key={result.assignmentId} className={`px-4 py-3 tabular-nums ${isFailingMark(result.total100) ? 'font-bold text-red-700' : 'text-slate-700'}`}>
+                            {result.total100 === null ? '—' : `${Number(result.total100).toFixed(2)} (${Number(result.assessment40).toFixed(2)} + ${Number(result.final60).toFixed(2)})`}
+                          </td>)}
+                          <td className="px-4 py-3">{decision.promotionStatus ? decision.failedSubjectCount : '—'}</td>
+                          <td className={`px-4 py-3 font-semibold ${decision.promotionStatus === 'Detained' ? 'text-red-700' : decision.promotionStatus === 'Promoted' ? 'text-success-700' : 'text-slate-500'}`}>{t(decision.promotionStatus || '—')}</td>
+                          {canPreviewReports && <td className="px-4 py-3 text-right"><button type="button" onClick={() => openReportPreview(String(student.id))} className="inline-flex items-center gap-1 rounded-md border border-primary-200 px-2 py-1.5 text-xs font-semibold text-primary-800 hover:bg-primary-50"><Printer className="h-3.5 w-3.5" />{t('Print Card')}</button></td>}
+                        </tr>
+                      })}
+                        {!visibleStudents.length && <tr><td colSpan={Math.max(1, details.subjects.length + 3 + (canPreviewReports ? 1 : 0))} className="px-4 py-8 text-center text-slate-500">{t(selectedStudentId ? 'No students match this filter.' : 'No active students are enrolled in this section.')}</td></tr>}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="border-t border-slate-200 p-3"><button type="button" onClick={() => loadDetails(String(selectedSubmission.id))} className="inline-flex items-center gap-2 text-sm font-semibold text-primary-700"><ArrowLeft className="h-4 w-4" />{t('Refresh results')}</button></div>
+                </div>}
+              </div>}
           </div>}
-      {details?.submission.status === 'published' && <div className="registrar-print-only">
-        {printReports.map((student) => <article key={student.id} className={`registrar-grade-slip ${printTarget !== 'all' && printTarget !== String(student.id) ? 'registrar-grade-slip-excluded' : ''}`}>
-          <header className="border-b-2 border-slate-900 pb-4 text-center">
-            <p className="text-sm font-bold uppercase tracking-widest">Amhara Region Secondary School</p>
-            <h1 className="mt-2 text-2xl font-bold uppercase">{t('Official Student Grade Report')}</h1>
-            <p className="mt-1 text-sm">{t(student.academicYear)} · {t(student.semester)}</p>
-          </header>
-          <dl className="mt-5 grid grid-cols-2 border border-slate-500 text-sm sm:grid-cols-3">
-            <div className="border-b border-r border-slate-400 p-3"><dt className="text-xs font-semibold uppercase">{t('Student name')}</dt><dd className="mt-1 font-bold">{student.name}</dd></div>
-            <div className="border-b border-r border-slate-400 p-3"><dt className="text-xs font-semibold uppercase">{t('Student ID')}</dt><dd className="mt-1 font-bold">{student.studentNumber || student.id}</dd></div>
-            <div className="border-b border-slate-400 p-3"><dt className="text-xs font-semibold uppercase">{t('Grade')}</dt><dd className="mt-1 font-bold">{t(student.gradeLevel)}</dd></div>
-            <div className="border-r border-slate-400 p-3"><dt className="text-xs font-semibold uppercase">{t('Section')}</dt><dd className="mt-1 font-bold">{t(student.sectionName)}</dd></div>
-            <div className="border-r border-slate-400 p-3"><dt className="text-xs font-semibold uppercase">{t('Academic Year')}</dt><dd className="mt-1 font-bold">{t(student.academicYear)}</dd></div>
-            <div className="p-3"><dt className="text-xs font-semibold uppercase">{t('Semester')}</dt><dd className="mt-1 font-bold">{t(student.semester)}</dd></div>
-          </dl>
-          <table className="mt-5 w-full border-collapse border border-slate-500 text-sm">
-            <thead><tr className="bg-slate-100">
-              <th className="border border-slate-500 px-2 py-2 text-left">{t('Subject')}</th>
-              <th className="border border-slate-500 px-2 py-2 text-right">{t('Assessment / 40')}</th>
-              <th className="border border-slate-500 px-2 py-2 text-right">{t('Final / 60')}</th>
-              <th className="border border-slate-500 px-2 py-2 text-right">{t('Total / 100')}</th>
-              <th className="border border-slate-500 px-2 py-2 text-center">{t('Letter Grade')}</th>
-            </tr></thead>
-            <tbody>{student.results.map((result) => {
-              const total = Number(result.total100)
-              const letterGrade = total >= 90 ? 'A' : total >= 80 ? 'B' : total >= 70 ? 'C' : total >= 60 ? 'D' : 'F'
-              return <tr key={result.assignmentId}>
-                <td className="border border-slate-400 px-2 py-2">{t(result.subject)}</td>
-                <td className="border border-slate-400 px-2 py-2 text-right">{Number(result.assessment40).toFixed(2)}</td>
-                <td className="border border-slate-400 px-2 py-2 text-right">{Number(result.final60).toFixed(2)}</td>
-                <td className="border border-slate-400 px-2 py-2 text-right font-bold">{total.toFixed(2)}</td>
-                <td className="border border-slate-400 px-2 py-2 text-center font-bold">{letterGrade}</td>
-              </tr>
-            })}</tbody>
-          </table>
-          <div className="mt-4 flex justify-end gap-8 text-sm">
-            <p>{t('Semester GPA (SGPA)')}: <strong>{Number(student.sgpa).toFixed(2)}</strong></p>
-            <p>{t('Cumulative GPA (CGPA)')}: <strong>{Number(student.cgpa).toFixed(2)}</strong></p>
+      {previewOpen && <div className="registrar-report-card-modal fixed inset-0 z-[100] bg-slate-950/60 p-3 sm:p-6" role="dialog" aria-modal="true" aria-labelledby="report-card-preview-title">
+        <div className="mx-auto flex h-full max-w-7xl flex-col overflow-hidden rounded-xl bg-slate-100 shadow-2xl">
+          <div className="registrar-report-card-modal-chrome flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-4">
+            <div>
+              <h2 id="report-card-preview-title" className="text-lg font-bold text-slate-900">{t('Report Card Preview')}</h2>
+              <p className="mt-1 text-sm text-slate-500">{t('Each report card includes all submitted subjects and one student per printed page.')}</p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button type="button" onClick={() => window.print()} disabled={loadingPreview || !previewCards.length} className="print:hidden inline-flex items-center gap-2 rounded-md bg-primary-800 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"><Printer className="h-4 w-4" />{t('Print / Save as PDF')}</button>
+              <button type="button" onClick={closeReportPreview} className="print:hidden rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">{t('Close')}</button>
+            </div>
           </div>
-          <footer className="mt-8 grid grid-cols-2 gap-6">
-            <div className="flex min-h-32 flex-col items-center justify-center border border-dashed border-slate-500 p-3 text-center">
-              {student.stampPath
-                ? <img src={student.stampPath} alt={t('Official school stamp')} className="max-h-24 max-w-32 object-contain" />
-                : <><p className="text-xs font-bold uppercase">{t('School Official Stamp / Seal')}</p><p className="mt-1 text-xs">{t('Official school seal')}</p></>}
-            </div>
-            <div className="flex items-center justify-center">
-              {student.signaturePath && <img src={student.signaturePath} alt={t('Principal digital signature')} className="max-h-20 max-w-40 object-contain" />}
-            </div>
-            <div className="pt-8 text-center text-xs">
-              <p className="border-t border-slate-700 pt-2 font-semibold">{[student.homeroomTeacherName, student.archivedByName].filter(Boolean).join(' / ') || '\u00a0'}</p>
-              <p className="font-bold uppercase">{t('Homeroom Teacher / Registrar')}</p>
-            </div>
-            <div className="pt-8 text-center text-xs">
-              <p className="border-t border-slate-700 pt-2 font-semibold">{student.principalName || '\u00a0'}</p>
-              <p className="font-bold uppercase">{t('Academic Vice Principal / Principal')}</p>
-            </div>
-          </footer>
-          <p className="mt-6 border-t border-slate-300 pt-2 text-center text-xs text-slate-600">
-            {t('Leadership-approved on {approvedDate} and archived on {date}. Archived by {name}.', {
-              approvedDate: student.approvedAt ? new Date(student.approvedAt).toLocaleString() : '—',
-              date: student.archivedAt ? new Date(student.archivedAt).toLocaleString() : '—',
-              name: student.archivedByName || t('Registrar'),
-            })}
-          </p>
-          <p className="mt-1 text-center text-[10px] text-slate-500">{t('Letter-grade bands follow the published GPA scale: A 90+, B 80–89, C 70–79, D 60–69, F below 60.')}</p>
-        </article>)}
+          <div className="min-h-0 flex-1 overflow-auto p-3 sm:p-6">
+            {loadingPreview
+              ? <p role="status" className="rounded-lg border border-slate-200 bg-white p-6 text-sm text-slate-600">{t('Loading report card preview…')}</p>
+              : previewError
+                ? <p role="alert" className="rounded-lg border border-red-200 bg-white p-6 text-sm text-red-700">{t(previewError)}</p>
+                : !previewCards.length
+                  ? <p className="rounded-lg border border-slate-200 bg-white p-6 text-sm text-slate-600">{t('No report card results are available for this submission yet.')}</p>
+                  : <div className="space-y-5">
+                    {previewCards.map((card, cardIndex) => {
+                      const subjects = [...new Set(card.currentTerm
+                        ? (card.subjects || []).map((subject) => subject.name)
+                        : [
+                          ...(card.semester1?.subjects || []).map((subject) => subject.name),
+                          ...(card.semester2?.subjects || []).map((subject) => subject.name),
+                          ...(card.annual?.subjects || []).map((subject) => subject.name),
+                        ])]
+                      const activeSemester = Number(String(card.semester || '').match(/\d+/)?.[0]) || 1
+                      const getTermMark = (semesterNumber, subjectName) => {
+                        if (card.currentTerm) {
+                          return activeSemester === semesterNumber
+                            ? card.subjects.find((subject) => subject.name === subjectName)?.total100 ?? null
+                            : null
+                        }
+                        const semester = semesterNumber === 1 ? card.semester1 : card.semester2
+                        return semester?.subjects.find((subject) => subject.name === subjectName)?.total ?? null
+                      }
+                      const getAnnualMark = (subjectName) => (
+                        card.annual?.subjects.find((subject) => subject.name === subjectName)?.average ?? null
+                      )
+                      const getSummaryMark = (semesterNumber, field) => {
+                        if (card.currentTerm) {
+                          if (activeSemester !== semesterNumber) return null
+                          return field === 'total'
+                            ? card.overallTotal
+                            : field === 'average' ? card.average : card.sectionRank
+                        }
+                        return (semesterNumber === 1 ? card.semester1 : card.semester2)?.[field] ?? null
+                      }
+                      const getAnnualSummary = (field) => (
+                        card.currentTerm ? null : card.annual?.[field] ?? null
+                      )
+                      const termDecision = evaluatePromotion((card.subjects || []).map((subject) => subject.total100))
+                      const annualDecision = evaluatePromotion((card.annual?.subjects || []).map((subject) => subject.average))
+                      const remark = card.annual?.promotionStatus || card.annual?.remark
+                        || card.promotionStatus
+                        || (card.currentTerm ? termDecision.promotionStatus : annualDecision.promotionStatus)
+                        || ''
+                      const schoolName = card.schoolName || selectedSubmission?.schoolName || t('School')
+                      const gradeLevel = card.gradeLevel || selectedSubmission?.gradeLevel || ''
+                      const gradeTitle = /^Grade\s/i.test(String(gradeLevel))
+                        ? t(gradeLevel)
+                        : `${t('Grade')} ${t(gradeLevel)}`
+                      const sectionName = card.sectionName || selectedSubmission?.sectionName || ''
+                      const studentId = card.student.studentNumber || card.student.id
+                      const submittedBy = card.submittedBy
+                        || card.unitLeaderName
+                        || details?.submission?.submittedBy
+                        || selectedSubmission?.submittedBy
+                        || '—'
+                      const semesterDisplay = card.currentTerm
+                        ? t(card.semester)
+                        : card.semester1 && card.semester2 ? `${t('1')} / ${t('2')}`
+                          : card.semester1 ? t('1') : card.semester2 ? t('2') : '—'
+                      const directorName = card.principalName || details?.submission?.principalName
+                      const signaturePath = card.signaturePath || details?.submission?.signaturePath
+                      const stampPath = card.stampPath || details?.submission?.stampPath
+                      const homeroomTeacherName = card.homeroomTeacherName
+                        || details?.submission?.homeroomTeacherName
+                      const blankField = <span className="report-card-blank-box" aria-hidden="true" />
+                      return <article key={card.student.id} className="registrar-report-card-page mx-auto w-full min-w-[1100px] border border-slate-300 bg-white p-4 text-slate-900 shadow-panel sm:p-6">
+                        <header className="border-b-2 border-black pb-2 text-center">
+                          <h3 className="text-lg font-bold">{schoolName} — {gradeTitle} {t('Student Report Card')}</h3>
+                          <div className="mt-2 grid grid-cols-5 gap-x-3 gap-y-1 text-left text-[10px]">
+                            <p><strong>{t('Academic Yr.')}:</strong> {card.academicYear || details?.submission?.academicYear || selectedSubmission?.academicYear || '—'}</p>
+                            <p><strong>{t('Semester')}:</strong> {semesterDisplay || '—'}</p>
+                            <p><strong>{t('Grade & Section')}:</strong> {t(gradeLevel)} - {t(getSectionClassName(gradeLevel, sectionName) || sectionName)}{card.stream ? ` (${t(card.stream)})` : ''}</p>
+                            <p><strong>{t('Student ID')}:</strong> {studentId}</p>
+                            <p><strong>{t('Submitted by Unit Leader')}:</strong> {submittedBy}</p>
+                          </div>
+                        </header>
+                        <div className="mt-3 overflow-x-auto">
+                          <table
+                            className="report-card-main-table w-full min-w-[1100px] table-auto border-collapse text-center text-[8px] leading-tight"
+                            style={{ minWidth: `${Math.max(1100, 460 + subjects.length * 86)}px` }}
+                          >
+                            <thead>
+                              <tr className="bg-slate-100">
+                                <th rowSpan={3} className="px-1 py-1">{t('No.')}</th>
+                                <th rowSpan={3} className="px-1 py-1">{t('Name')}</th>
+                                <th rowSpan={3} className="px-1 py-1">{t('Sex')}</th>
+                                <th rowSpan={3} className="px-1 py-1">{t('Age')}</th>
+                                <th colSpan={subjects.length * 3} className="px-1 py-1">{t('Subjects')}</th>
+                                <th colSpan={3} className="px-1 py-1">{t('Total')} / {t('Overall Total')}</th>
+                                <th colSpan={3} className="px-1 py-1">{t('Average (%)')}</th>
+                                <th rowSpan={3} className="px-1 py-1">{t('GPA')}</th>
+                                <th colSpan={3} className="px-1 py-1">{t('Section Rank')}</th>
+                                <th rowSpan={3} className="px-1 py-1">{t('Conduct')}</th>
+                                <th rowSpan={3} className="px-1 py-1">{t('Remark')}</th>
+                              </tr>
+                              <tr className="bg-slate-50">
+                                {subjects.map((subject) => <th key={subject} colSpan={3} className="px-1 py-1">
+                                  {t(subject)}<span className="block font-normal">{t('Total (100%)')} · {t('Semester')}</span>
+                                </th>)}
+                                {[0, 1, 2].map((group) => <th key={`summary-sem-${group}`} colSpan={3} className="px-1 py-1">{t('Semester')}</th>)}
+                              </tr>
+                              <tr className="bg-slate-50">
+                                {subjects.flatMap((subject) => [
+                                  <th key={`${subject}-1`} className="px-1 py-1">{t('1')}</th>,
+                                  <th key={`${subject}-2`} className="px-1 py-1">{t('2')}</th>,
+                                  <th key={`${subject}-av`} className="px-1 py-1">{t('Av.')}</th>,
+                                ])}
+                                {[0, 1, 2].flatMap((group) => [
+                                  <th key={`summary-${group}-1`} className="px-1 py-1">{t('1')}</th>,
+                                  <th key={`summary-${group}-2`} className="px-1 py-1">{t('2')}</th>,
+                                  <th key={`summary-${group}-av`} className="px-1 py-1">{t('Av.')}</th>,
+                                ])}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <tr>
+                                <td className="px-1 py-2">{cardIndex + 1}</td>
+                                <td className="px-1 py-2 text-left font-semibold">{card.student.name}</td>
+                                <td className="px-1 py-2">{card.student.sex ? t(card.student.sex) : blankField}</td>
+                                <td className="px-1 py-2">{card.student.age ?? blankField}</td>
+                                {subjects.flatMap((subject) => [
+                                  <td key={`${subject}-sem1`} className={`px-1 py-2 ${isFailingMark(getTermMark(1, subject)) ? 'font-bold text-red-700' : ''}`}>{displayMark(getTermMark(1, subject))}</td>,
+                                  <td key={`${subject}-sem2`} className={`px-1 py-2 ${isFailingMark(getTermMark(2, subject)) ? 'font-bold text-red-700' : ''}`}>{displayMark(getTermMark(2, subject))}</td>,
+                                  <td key={`${subject}-annual`} className={`px-1 py-2 ${isFailingMark(getAnnualMark(subject)) ? 'font-bold text-red-700' : ''}`}>{displayMark(getAnnualMark(subject))}</td>,
+                                ])}
+                                <td className="px-1 py-2">{displayMark(getSummaryMark(1, 'total'))}</td>
+                                <td className="px-1 py-2">{displayMark(getSummaryMark(2, 'total'))}</td>
+                                <td className="px-1 py-2">{displayMark(getAnnualSummary('total'))}</td>
+                                <td className="px-1 py-2">{displayMark(getSummaryMark(1, 'average'))}</td>
+                                <td className="px-1 py-2">{displayMark(getSummaryMark(2, 'average'))}</td>
+                                <td className="px-1 py-2">{displayMark(getAnnualSummary('average'))}</td>
+                                <td className="px-1 py-2">{displayMark(card.gpa)}</td>
+                                <td className="px-1 py-2">{displayMark(getSummaryMark(1, 'rank'))}</td>
+                                <td className="px-1 py-2">{displayMark(getSummaryMark(2, 'rank'))}</td>
+                                <td className="px-1 py-2">{displayMark(getAnnualSummary('rank'))}</td>
+                                <td className="px-1 py-2">{card.conduct || blankField}</td>
+                                <td className="px-1 py-2">{remark ? t(remark) : blankField}</td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                        <footer className="report-card-footer mt-4 space-y-2 text-[10px]">
+                          <p><strong>የት/ቤቱ አስተያየት / School&apos;s Remark:</strong> {card.schoolRemark || '________________________________________'}</p>
+                          <p><strong>የክፍል ኃላፊ መምህር ስም / Name of Home Room Teacher:</strong> {homeroomTeacherName || '________________'} &nbsp; Sign: ________ &nbsp; Date: ________</p>
+                          <p><strong>የወላጅ ወይም የአሳዳጊ ስምና ፊርማ / Name &amp; Sign of Parent or Guardian:</strong> __________________</p>
+                          <div className="grid grid-cols-4 gap-3 pt-2">
+                            <p className="border-t border-black pt-1">{t('Unit Leader Signature')}</p>
+                            <p className="border-t border-black pt-1">{t('Registrar Signature')}</p>
+                            <div className="border-t border-black pt-1">
+                              <p><strong>የር/መምሩ ስም / Director&apos;s Name:</strong></p>
+                              <p className="mt-1">{directorName || '________________'}</p>
+                              {signaturePath && <img src={signaturePath} alt={t('Director signature')} className="mt-1 h-7 max-w-28 object-contain" />}
+                            </div>
+                            <div className="flex items-start justify-between gap-2 border-t border-black pt-1">
+                              <strong>የት/ቤቱ ማህተም / School Seal</strong>
+                              {stampPath
+                                ? <img src={stampPath} alt={t('Official school stamp')} className="h-10 w-10 object-contain" />
+                                : <span className="report-card-blank-box mt-1" />}
+                            </div>
+                          </div>
+                        </footer>
+                      </article>
+                    })}
+                  </div>}
+          </div>
+        </div>
       </div>}
     </section>
   )

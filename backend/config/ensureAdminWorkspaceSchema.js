@@ -1,4 +1,5 @@
 import { pool } from './db.js'
+import { evaluatePromotion } from '../../shared/promotionRules.js'
 
 async function ensureColumn(table, column, definition) {
   const [rows] = await pool.execute(
@@ -44,6 +45,24 @@ async function ensureForeignKey(table, constraint, ddl) {
   if (!rows.length) await pool.query(ddl)
 }
 
+async function ensureIndex(table, indexName, columns) {
+  const [indexes] = await pool.execute(
+    `SELECT index_name AS indexName,
+            GROUP_CONCAT(column_name ORDER BY seq_in_index SEPARATOR ',') AS indexColumns
+     FROM information_schema.statistics
+     WHERE table_schema = DATABASE() AND table_name = ?
+     GROUP BY index_name`,
+    [table]
+  )
+  const existing = indexes.find((index) => index.indexName === indexName)
+  const desiredSignature = columns.join(',')
+  if (existing?.indexColumns === desiredSignature) return
+  if (existing) throw new Error(`Index "${indexName}" on "${table}" has an unexpected definition.`)
+  await pool.query(
+    `ALTER TABLE \`${table}\` ADD INDEX \`${indexName}\` (${columns.map((column) => `\`${column}\``).join(', ')})`
+  )
+}
+
 async function ensureSchoolScopedUniqueIndex(table, indexName, columns, legacyColumns) {
   const [indexes] = await pool.execute(
     `SELECT index_name AS indexName, non_unique AS nonUnique,
@@ -56,6 +75,9 @@ async function ensureSchoolScopedUniqueIndex(table, indexName, columns, legacyCo
   const legacySignature = legacyColumns.join(',')
   for (const index of indexes) {
     if (Number(index.nonUnique) === 0 && index.indexColumns === legacySignature) {
+      if (table === 'school_grade_curriculum') {
+        await ensureIndex(table, 'idx_school_grade_curriculum_school', ['school_id'])
+      }
       await pool.query(`ALTER TABLE \`${table}\` DROP INDEX \`${index.indexName}\``)
     }
   }
@@ -139,18 +161,26 @@ async function backfillApprovedStudentTermSummaries() {
   const [incompleteAnnualGroups] = await pool.execute(
     `SELECT DISTINCT summary.school_id AS schoolId,
             summary.academic_year_id AS academicYearId,
-            summary.grade_level AS gradeLevel
+            summary.grade_level AS gradeLevel,
+            section.stream AS stream
      FROM approved_student_term_summaries summary
      JOIN academic_terms term ON term.id = summary.term_id
        AND term.school_id = summary.school_id
+     JOIN school_sections section ON section.id = summary.section_id
+       AND section.school_id = summary.school_id
      WHERE LOWER(REPLACE(term.name, ' ', '')) IN ('semester2', 'term2', 'semister2')
        AND summary.annual_average_100 IS NULL
+       AND (summary.grade_level NOT IN ('Grade 11', 'Grade 12') OR section.stream IS NOT NULL)
        AND EXISTS (
          SELECT 1 FROM approved_student_term_summaries firstTerm
          JOIN academic_terms firstSemester ON firstSemester.id = firstTerm.term_id
+         JOIN school_sections firstSection ON firstSection.id = firstTerm.section_id
+           AND firstSection.school_id = firstTerm.school_id
          WHERE firstTerm.school_id = summary.school_id
            AND firstTerm.academic_year_id = summary.academic_year_id
            AND firstTerm.grade_level = summary.grade_level
+           AND (summary.grade_level NOT IN ('Grade 11', 'Grade 12')
+             OR firstSection.stream <=> section.stream)
            AND LOWER(REPLACE(firstSemester.name, ' ', '')) IN ('semester1', 'term1', 'semister1')
        )`
   )
@@ -164,12 +194,17 @@ async function backfillApprovedStudentTermSummaries() {
     const semester2 = terms.find((term) => normalizeSemesterName(term.name) === 'semester 2')
     if (!semester1 || !semester2) continue
     const [summaries] = await pool.execute(
-      `SELECT student_id AS studentId, term_id AS termId, average_100 AS average,
-              section_name AS sectionName
-       FROM approved_student_term_summaries
-       WHERE school_id = ? AND academic_year_id = ? AND grade_level = ?
-         AND term_id IN (?, ?)`,
-      [group.schoolId, group.academicYearId, group.gradeLevel, semester1.id, semester2.id]
+      `SELECT summary.student_id AS studentId, summary.term_id AS termId,
+              summary.section_id AS sectionId, summary.average_100 AS average,
+              summary.section_name AS sectionName
+       FROM approved_student_term_summaries summary
+       JOIN school_sections section ON section.id = summary.section_id
+         AND section.school_id = summary.school_id
+       WHERE summary.school_id = ? AND summary.academic_year_id = ?
+         AND summary.grade_level = ? AND summary.term_id IN (?, ?)
+         AND section.stream <=> ?`,
+      [group.schoolId, group.academicYearId, group.gradeLevel, semester1.id, semester2.id,
+        group.stream]
     )
     const annualByStudent = new Map()
     for (const summary of summaries) {
@@ -178,14 +213,56 @@ async function backfillApprovedStudentTermSummaries() {
       else {
         item.semester2 = Number(summary.average)
         item.sectionName = summary.sectionName
+        item.sectionId = Number(summary.sectionId)
       }
       annualByStudent.set(Number(summary.studentId), item)
+    }
+    const studentIds = [...annualByStudent.keys()]
+    const studentPlaceholders = studentIds.map(() => '?').join(', ')
+    const [scoreRows] = studentIds.length
+      ? await pool.execute(
+        `SELECT grade.student_id AS studentId, grade.term_id AS termId,
+                assignment.subject, grade.total_100 AS total
+         FROM student_grades grade
+         JOIN teacher_class_assignments assignment
+           ON assignment.id = grade.assignment_id AND assignment.school_id = grade.school_id
+         JOIN school_sections section
+           ON section.id = assignment.section_id AND section.school_id = assignment.school_id
+         JOIN approved_student_term_summaries scoreSummary
+           ON scoreSummary.school_id = grade.school_id
+           AND scoreSummary.student_id = grade.student_id
+           AND scoreSummary.academic_year_id = grade.academic_year_id
+           AND scoreSummary.term_id = grade.term_id
+           AND scoreSummary.section_id = assignment.section_id
+         WHERE grade.school_id = ? AND grade.academic_year_id = ?
+           AND grade.term_id IN (?, ?) AND section.grade_level = ?
+           AND section.stream <=> ? AND grade.student_id IN (${studentPlaceholders})`,
+        [group.schoolId, group.academicYearId, semester1.id, semester2.id,
+          group.gradeLevel, group.stream, ...studentIds]
+      )
+      : [[]]
+    const marksByStudent = new Map()
+    for (const row of scoreRows) {
+      const subjectsByName = marksByStudent.get(Number(row.studentId)) || new Map()
+      const marks = subjectsByName.get(row.subject) || {}
+      if (Number(row.termId) === Number(semester1.id)) marks.semester1 = Number(row.total)
+      else marks.semester2 = Number(row.total)
+      subjectsByName.set(row.subject, marks)
+      marksByStudent.set(Number(row.studentId), subjectsByName)
     }
     const bySection = new Map()
     for (const [studentId, item] of annualByStudent) {
       if (!Number.isFinite(item.semester1) || !Number.isFinite(item.semester2)) continue
+      const annualMarks = [...(marksByStudent.get(studentId)?.values() || [])]
+        .filter((marks) => Number.isFinite(marks.semester1) && Number.isFinite(marks.semester2))
+        .map((marks) => roundedAverage([marks.semester1, marks.semester2]))
+      const decision = evaluatePromotion(annualMarks)
       const sectionAverages = bySection.get(item.sectionName) || []
-      sectionAverages.push({ studentId, average: roundedAverage([item.semester1, item.semester2]) })
+      sectionAverages.push({
+        studentId,
+        average: decision.average ?? roundedAverage([item.semester1, item.semester2]),
+        promotionStatus: decision.promotionStatus,
+      })
       bySection.set(item.sectionName, sectionAverages)
     }
     for (const [sectionName, sectionAverages] of bySection) {
@@ -198,11 +275,12 @@ async function backfillApprovedStudentTermSummaries() {
         previousAverage = item.average
         await pool.execute(
           `UPDATE approved_student_term_summaries
-           SET annual_average_100 = ?, annual_rank = ?, promotion_status = ?
+           SET annual_average_100 = ?, annual_rank = ?,
+               promotion_status = COALESCE(?, promotion_status)
            WHERE school_id = ? AND student_id = ? AND academic_year_id = ?
-             AND term_id = ? AND section_name = ?`,
-          [item.average, previousRank, item.average >= 60 ? 'Promoted' : 'Retained',
-            group.schoolId, item.studentId, group.academicYearId, semester2.id, sectionName]
+             AND term_id = ? AND section_id = ?`,
+          [item.average, previousRank, item.promotionStatus,
+            group.schoolId, item.studentId, group.academicYearId, semester2.id, item.sectionId]
         )
       }
     }
@@ -237,15 +315,18 @@ export async function ensureAdminWorkspaceSchema() {
   await ensureColumn('users', 'section', 'VARCHAR(30) NULL')
   await ensureColumn('users', 'department', 'VARCHAR(100) NULL')
   await ensureColumn('users', 'subjects', 'TEXT NULL')
+  await ensureColumn('users', 'previous_role', "ENUM('Teacher','Registrar') NULL")
   await ensureColumn('users', 'student_number', 'VARCHAR(50) NULL')
   await pool.execute("UPDATE users SET must_change_password = FALSE WHERE role = 'Super Admin'")
+  await pool.execute("UPDATE users SET role = 'Principal' WHERE role = 'Headmaster'")
   await pool.query(`ALTER TABLE users MODIFY role ENUM(
     'Super Admin',
     'School Admin',
     'Registrar',
-    'Headmaster',
+    'Principal',
     'Vice Principal',
     'Supervisor',
+    'Unit Leader',
     'Teacher',
     'Student'
   ) NOT NULL`)
@@ -336,6 +417,7 @@ export async function ensureAdminWorkspaceSchema() {
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     actor_id INT NULL,
     actor_role VARCHAR(50) NULL,
+    ip_address VARCHAR(45) NULL,
     action VARCHAR(120) NULL,
     module VARCHAR(60) NULL,
     details JSON NULL,
@@ -344,6 +426,7 @@ export async function ensureAdminWorkspaceSchema() {
   )`)
   await ensureColumn('activity_logs', 'actor_id', 'INT NULL')
   await ensureColumn('activity_logs', 'actor_role', 'VARCHAR(50) NULL')
+  await ensureColumn('activity_logs', 'ip_address', 'VARCHAR(45) NULL')
   await ensureColumn('activity_logs', 'action', 'VARCHAR(120) NULL')
   await ensureColumn('activity_logs', 'module', 'VARCHAR(60) NULL')
   await ensureColumn('activity_logs', 'details', 'JSON NULL')
@@ -404,11 +487,12 @@ export async function ensureAdminWorkspaceSchema() {
     id INT AUTO_INCREMENT PRIMARY KEY,
     grade_level ENUM('Grade 9', 'Grade 10', 'Grade 11', 'Grade 12') NOT NULL,
     section_name VARCHAR(30) NOT NULL,
+    stream VARCHAR(30) NULL,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     school_id INT NOT NULL DEFAULT 1,
     academic_year_id INT NULL,
     academic_term_id INT NULL,
-    UNIQUE KEY uq_school_period_grade_section (school_id, academic_year_id, academic_term_id, grade_level, section_name),
+    UNIQUE KEY uq_school_period_grade_section (school_id, academic_year_id, academic_term_id, grade_level, section_name, stream),
     CONSTRAINT fk_school_section_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE RESTRICT,
     CONSTRAINT fk_school_section_term FOREIGN KEY (academic_term_id) REFERENCES academic_terms(id) ON DELETE RESTRICT
   )`)
@@ -419,6 +503,18 @@ export async function ensureAdminWorkspaceSchema() {
   await ensureColumn('school_sections', 'school_id', 'INT NOT NULL DEFAULT 1')
   await ensureColumn('school_sections', 'academic_year_id', 'INT NULL')
   await ensureColumn('school_sections', 'academic_term_id', 'INT NULL')
+  await ensureColumn('school_sections', 'stream', 'VARCHAR(30) NULL')
+  const [sectionStreamColumn] = await pool.execute(
+    `SELECT data_type AS dataType, character_maximum_length AS maxLength, is_nullable AS isNullable
+     FROM information_schema.columns
+     WHERE table_schema = DATABASE() AND table_name = 'school_sections' AND column_name = 'stream'
+     LIMIT 1`
+  )
+  if (sectionStreamColumn[0]?.dataType !== 'varchar'
+    || Number(sectionStreamColumn[0]?.maxLength) !== 30
+    || sectionStreamColumn[0]?.isNullable !== 'YES') {
+    await pool.query('ALTER TABLE school_sections MODIFY COLUMN stream VARCHAR(30) NULL')
+  }
   await pool.query(`CREATE TABLE IF NOT EXISTS teacher_class_assignments (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     teacher_id INT NOT NULL,
@@ -480,13 +576,21 @@ export async function ensureAdminWorkspaceSchema() {
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     school_id INT NOT NULL,
     grade_level ENUM('Grade 9', 'Grade 10', 'Grade 11', 'Grade 12') NOT NULL,
+    stream VARCHAR(30) NOT NULL DEFAULT 'General',
     subject_id INT NOT NULL,
     weekly_periods INT NOT NULL DEFAULT 4,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE KEY uq_school_grade_curriculum_subject (school_id, grade_level, subject_id),
+    UNIQUE KEY uq_school_grade_curriculum_subject (school_id, grade_level, stream, subject_id),
     CONSTRAINT fk_grade_curriculum_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
     CONSTRAINT fk_grade_curriculum_subject FOREIGN KEY (subject_id) REFERENCES school_subjects(id) ON DELETE CASCADE
   )`)
+  await ensureColumn('school_grade_curriculum', 'stream', "VARCHAR(30) NOT NULL DEFAULT 'General'")
+  await ensureSchoolScopedUniqueIndex(
+    'school_grade_curriculum',
+    'uq_school_grade_curriculum_subject',
+    ['school_id', 'grade_level', 'stream', 'subject_id'],
+    ['school_id', 'grade_level', 'subject_id']
+  )
   await pool.query(`CREATE TABLE IF NOT EXISTS school_academic_settings (
     school_id INT PRIMARY KEY,
     max_weekly_periods INT NOT NULL DEFAULT 24,
@@ -554,13 +658,47 @@ export async function ensureAdminWorkspaceSchema() {
      JOIN school_sections section ON section.id = assignment.section_id
        AND section.school_id = assignment.school_id
      JOIN school_subjects subject ON subject.school_id = assignment.school_id
-       AND subject.name = TRIM(assignment.subject)`
+       AND subject.name = TRIM(assignment.subject)
+     JOIN school_grade_curriculum registered ON registered.school_id = assignment.school_id
+       AND registered.grade_level = section.grade_level
+       AND registered.subject_id = subject.id
+       AND (
+         registered.stream = 'General'
+         OR section.grade_level IN ('Grade 11', 'Grade 12')
+           AND registered.stream = section.stream
+       )`
   )
   await pool.query(
     `INSERT IGNORE INTO school_grade_curriculum
-       (school_id, grade_level, subject_id, weekly_periods)
-     SELECT DISTINCT assignment.school_id, assignment.grade_level, assignment.subject_id, 4
-     FROM teacher_subject_assignments assignment`
+       (school_id, grade_level, stream, subject_id, weekly_periods)
+     SELECT DISTINCT assignment.school_id, section.grade_level,
+            CASE WHEN section.grade_level IN ('Grade 11', 'Grade 12')
+              THEN section.stream ELSE 'General' END,
+            assignment.subject_id, COALESCE(common.weekly_periods, 4)
+     FROM (
+       SELECT school_id, section_id, subject_id FROM teacher_subject_assignments
+       UNION
+       SELECT school_id, section_id, subject_id FROM section_subject_teachers
+     ) assignment
+     JOIN school_sections section ON section.id = assignment.section_id
+       AND section.school_id = assignment.school_id
+     LEFT JOIN school_grade_curriculum common ON common.school_id = assignment.school_id
+       AND common.grade_level = section.grade_level
+       AND common.subject_id = assignment.subject_id AND common.stream = 'General'
+     WHERE (
+       section.grade_level IN ('Grade 9', 'Grade 10')
+       OR section.stream IN ('Natural Science', 'Social Science')
+     )
+       AND (
+         common.subject_id IS NOT NULL
+         OR section.grade_level IN ('Grade 11', 'Grade 12') AND EXISTS (
+         SELECT 1 FROM school_grade_curriculum scoped
+         WHERE scoped.school_id = assignment.school_id
+           AND scoped.grade_level = section.grade_level
+           AND scoped.subject_id = assignment.subject_id
+           AND scoped.stream = section.stream
+         )
+       )`
   )
   await pool.query(
     `INSERT IGNORE INTO school_academic_settings (school_id)
@@ -576,12 +714,56 @@ export async function ensureAdminWorkspaceSchema() {
      JOIN school_sections section ON section.id = assignment.section_id
        AND section.school_id = assignment.school_id
      JOIN academic_years year ON year.school_id = assignment.school_id AND year.is_active = TRUE
-     LEFT JOIN school_grade_curriculum curriculum
+     JOIN school_grade_curriculum curriculum
        ON curriculum.school_id = assignment.school_id
        AND curriculum.grade_level = section.grade_level
        AND curriculum.subject_id = assignment.subject_id
+       AND curriculum.stream = CASE
+         WHEN section.grade_level IN ('Grade 11', 'Grade 12') THEN section.stream
+         ELSE 'General'
+       END
+     WHERE section.grade_level IN ('Grade 9', 'Grade 10')
+        OR section.stream IN ('Natural Science', 'Social Science')
      GROUP BY assignment.school_id, COALESCE(section.academic_year_id, year.id),
               assignment.section_id, assignment.subject_id, curriculum.weekly_periods`
+  )
+  await pool.query(
+    `DELETE assignment
+     FROM section_subject_teachers assignment
+     JOIN school_sections section ON section.id = assignment.section_id
+       AND section.school_id = assignment.school_id
+     JOIN school_grade_curriculum common ON common.school_id = assignment.school_id
+       AND common.grade_level = section.grade_level
+       AND common.subject_id = assignment.subject_id AND common.stream = 'General'
+     WHERE section.grade_level IN ('Grade 11', 'Grade 12')
+       AND NOT EXISTS (
+         SELECT 1 FROM school_grade_curriculum scoped
+         WHERE scoped.school_id = assignment.school_id
+           AND scoped.grade_level = section.grade_level
+           AND scoped.subject_id = assignment.subject_id
+           AND scoped.stream = section.stream
+       )`
+  )
+  await pool.query(
+    `DELETE assignment
+     FROM teacher_subject_assignments assignment
+     JOIN school_sections section ON section.id = assignment.section_id
+       AND section.school_id = assignment.school_id
+     JOIN school_grade_curriculum common ON common.school_id = assignment.school_id
+       AND common.grade_level = section.grade_level
+       AND common.subject_id = assignment.subject_id AND common.stream = 'General'
+     WHERE section.grade_level IN ('Grade 11', 'Grade 12')
+       AND NOT EXISTS (
+         SELECT 1 FROM school_grade_curriculum scoped
+         WHERE scoped.school_id = assignment.school_id
+           AND scoped.grade_level = section.grade_level
+           AND scoped.subject_id = assignment.subject_id
+           AND scoped.stream = section.stream
+       )`
+  )
+  await pool.query(
+    `DELETE FROM school_grade_curriculum
+     WHERE grade_level IN ('Grade 11', 'Grade 12') AND stream = 'General'`
   )
   await pool.query(`CREATE TABLE IF NOT EXISTS school_settings (
     setting_key VARCHAR(60) PRIMARY KEY,
@@ -612,8 +794,36 @@ export async function ensureAdminWorkspaceSchema() {
   }
   await ensureColumn('school_settings', 'school_id', 'INT NOT NULL DEFAULT 1')
   await ensureSchoolScopedUniqueIndex('academic_years', 'uq_academic_year_school_name', ['school_id', 'name'], ['name'])
-  await ensureSchoolScopedUniqueIndex('school_sections', 'uq_school_period_grade_section', ['school_id', 'academic_year_id', 'academic_term_id', 'grade_level', 'section_name'], ['grade_level', 'section_name'])
-  await ensureSchoolScopedUniqueIndex('school_sections', 'uq_school_period_grade_section', ['school_id', 'academic_year_id', 'academic_term_id', 'grade_level', 'section_name'], ['school_id', 'grade_level', 'section_name'])
+  await ensureSchoolScopedUniqueIndex(
+    'school_sections',
+    'uq_school_period_grade_section',
+    ['school_id', 'academic_year_id', 'academic_term_id', 'grade_level', 'section_name', 'stream'],
+    ['school_id', 'academic_year_id', 'academic_term_id', 'grade_level', 'section_name']
+  )
+  await ensureSchoolScopedUniqueIndex(
+    'school_sections',
+    'uq_school_period_grade_section',
+    ['school_id', 'academic_year_id', 'academic_term_id', 'grade_level', 'section_name', 'stream'],
+    ['grade_level', 'section_name']
+  )
+  await ensureSchoolScopedUniqueIndex(
+    'school_sections',
+    'uq_school_period_grade_section',
+    ['school_id', 'academic_year_id', 'academic_term_id', 'grade_level', 'section_name', 'stream'],
+    ['school_id', 'grade_level', 'section_name']
+  )
+  await pool.query(
+    `UPDATE school_sections
+     SET stream = 'General'
+     WHERE grade_level IN ('Grade 9', 'Grade 10')
+       AND (stream IS NULL OR stream <> 'General')`
+  )
+  await pool.query(
+    `UPDATE school_sections
+     SET stream = NULL
+     WHERE grade_level IN ('Grade 11', 'Grade 12')
+       AND (stream IS NULL OR stream NOT IN ('Natural Science', 'Social Science'))`
+  )
   await ensureForeignKey(
     'academic_terms',
     'fk_term_year',
@@ -938,7 +1148,7 @@ export async function ensureAdminWorkspaceSchema() {
     school_id INT NOT NULL,
     academic_year_id INT NOT NULL,
     term_id INT NOT NULL,
-    status ENUM('awaiting_principal_approval', 'approved', 'published') NOT NULL DEFAULT 'awaiting_principal_approval',
+    status ENUM('SUBMITTED_TO_REGISTRAR', 'awaiting_principal_approval', 'approved', 'published') NOT NULL DEFAULT 'SUBMITTED_TO_REGISTRAR',
     submitted_by INT NOT NULL,
     submitted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     published_by INT NULL,
@@ -959,7 +1169,7 @@ export async function ensureAdminWorkspaceSchema() {
     school_id INT NOT NULL,
     academic_year_id INT NOT NULL,
     term_id INT NOT NULL,
-    status ENUM('submitted_to_homeroom') NOT NULL DEFAULT 'submitted_to_homeroom',
+    status ENUM('DRAFT', 'SUBMITTED_TO_UNIT_LEADER', 'RETURNED_TO_TEACHER', 'SUBMITTED_TO_REGISTRAR') NOT NULL DEFAULT 'DRAFT',
     submitted_by INT NOT NULL,
     submitted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE KEY uq_teacher_subject_submission_period (assignment_id, academic_year_id, term_id),
@@ -971,9 +1181,17 @@ export async function ensureAdminWorkspaceSchema() {
     CONSTRAINT fk_teacher_subject_submission_term FOREIGN KEY (term_id) REFERENCES academic_terms(id) ON DELETE CASCADE,
     CONSTRAINT fk_teacher_subject_submission_teacher FOREIGN KEY (submitted_by) REFERENCES users(id) ON DELETE RESTRICT
   )`)
-  await pool.query("ALTER TABLE section_result_submissions MODIFY status ENUM('submitted', 'awaiting_principal_approval', 'approved', 'published') NOT NULL DEFAULT 'awaiting_principal_approval'")
+  await pool.query("ALTER TABLE teacher_subject_result_submissions MODIFY status ENUM('submitted_to_homeroom', 'DRAFT', 'SUBMITTED_TO_UNIT_LEADER', 'RETURNED_TO_TEACHER', 'SUBMITTED_TO_REGISTRAR') NOT NULL DEFAULT 'DRAFT'")
+  await pool.query("UPDATE teacher_subject_result_submissions SET status = 'SUBMITTED_TO_UNIT_LEADER' WHERE status = 'submitted_to_homeroom'")
+  await pool.query("ALTER TABLE teacher_subject_result_submissions MODIFY status ENUM('DRAFT', 'SUBMITTED_TO_UNIT_LEADER', 'RETURNED_TO_TEACHER', 'SUBMITTED_TO_REGISTRAR') NOT NULL DEFAULT 'DRAFT'")
+  await pool.query("ALTER TABLE section_result_submissions MODIFY status ENUM('submitted', 'awaiting_principal_approval', 'SUBMITTED_TO_REGISTRAR', 'approved', 'published') NOT NULL DEFAULT 'SUBMITTED_TO_REGISTRAR'")
   await pool.query("UPDATE section_result_submissions SET status = 'awaiting_principal_approval' WHERE status = 'submitted'")
-  await pool.query("ALTER TABLE section_result_submissions MODIFY status ENUM('awaiting_principal_approval', 'approved', 'published') NOT NULL DEFAULT 'awaiting_principal_approval'")
+  await pool.query(
+    `UPDATE section_result_submissions
+     SET status = 'SUBMITTED_TO_REGISTRAR'
+     WHERE status = 'awaiting_principal_approval'`
+  )
+  await pool.query("ALTER TABLE section_result_submissions MODIFY status ENUM('SUBMITTED_TO_REGISTRAR', 'awaiting_principal_approval', 'approved', 'published') NOT NULL DEFAULT 'SUBMITTED_TO_REGISTRAR'")
   await ensureColumn('section_result_submissions', 'approved_by', 'INT NULL')
   await ensureColumn('section_result_submissions', 'approved_at', 'TIMESTAMP NULL')
   await ensureColumn('section_result_submissions', 'approval_stamp_path', 'VARCHAR(500) NULL')
@@ -1040,7 +1258,7 @@ export async function ensureAdminWorkspaceSchema() {
     school_name VARCHAR(150) NOT NULL,
     stamp_path VARCHAR(500) NULL,
     signature_path VARCHAR(500) NULL,
-    principal_name VARCHAR(150) NOT NULL,
+    principal_name VARCHAR(150) NULL,
     approved_by INT NOT NULL,
     approved_at DATETIME NOT NULL,
     source_submission_id BIGINT NOT NULL,
@@ -1053,6 +1271,9 @@ export async function ensureAdminWorkspaceSchema() {
   await ensureColumn('permanent_academic_records', 'homeroom_teacher_name', 'VARCHAR(150) NULL')
   await ensureColumn('permanent_academic_records', 'approved_by', 'INT NULL')
   await ensureColumn('permanent_academic_records', 'approved_at', 'DATETIME NULL')
+  await pool.query('ALTER TABLE permanent_academic_records MODIFY principal_name VARCHAR(150) NULL')
+  await pool.query('ALTER TABLE permanent_academic_records MODIFY approved_by INT NULL')
+  await pool.query('ALTER TABLE permanent_academic_records MODIFY approved_at DATETIME NULL')
   await pool.query(
     `UPDATE permanent_academic_records archived
      JOIN section_result_submissions submission

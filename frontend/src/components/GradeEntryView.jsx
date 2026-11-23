@@ -7,10 +7,27 @@ import { useTranslation } from '../i18n/I18nContext.jsx'
 
 const authConfig = () => ({ headers: { Authorization: `Bearer ${readSessionToken()}` } })
 
-export default function GradeEntryView({ initialAssignmentId, readOnly = false }) {
+function getClassSectionName(gradeLevel, sectionName) {
+  const gradeNumber = String(gradeLevel).match(/\d+/)?.[0]
+  return gradeNumber
+    ? String(sectionName || '')
+      .trim()
+      .replace(new RegExp(`^Grade\\s*${gradeNumber}\\s*[·.-]?\\s*`, 'i'), '')
+      .replace(new RegExp(`^${gradeNumber}\\s*`, 'i'), '')
+    : sectionName
+}
+
+export default function GradeEntryView({
+  initialAssignmentId,
+  readOnly = false,
+  workspaceTitle,
+  submissionTarget = 'Unit Leader',
+}) {
   const { t } = useTranslation()
   const [classes, setClasses] = useState([])
   const [selectedId, setSelectedId] = useState(initialAssignmentId ? String(initialAssignmentId) : '')
+  const [selectedGrade, setSelectedGrade] = useState('')
+  const [selectedSection, setSelectedSection] = useState('')
   const [period, setPeriod] = useState(null)
   const [classInfo, setClassInfo] = useState(null)
   const [students, setStudents] = useState([])
@@ -52,6 +69,22 @@ export default function GradeEntryView({ initialAssignmentId, readOnly = false }
     })
     return () => { active = false }
   }, [])
+
+  useEffect(() => {
+    if (!classes.length) {
+      setSelectedGrade('')
+      setSelectedSection('')
+      return
+    }
+    const selected = classes.find((item) => String(item.id) === selectedId)
+    const nextGrade = selected?.gradeLevel || selectedGrade || classes[0].gradeLevel
+    const gradeClasses = classes.filter((item) => item.gradeLevel === nextGrade)
+    const nextSection = gradeClasses.some((item) => item.sectionName === selectedSection)
+      ? selectedSection
+      : gradeClasses[0]?.sectionName || ''
+    setSelectedGrade(nextGrade)
+    setSelectedSection(nextSection)
+  }, [classes])
 
   useEffect(() => {
     if (!selectedId) {
@@ -221,13 +254,13 @@ export default function GradeEntryView({ initialAssignmentId, readOnly = false }
     }
   }
 
-  const submitGradesToHomeroom = async () => {
+  const submitGradesToUnitLeader = async () => {
     if (!selectedId || classInfo?.locked || !students.length) return
     if (students.some((student) => student.assessment40 === '' || student.final60 === '')) {
       toast.error(t('Enter both score components for every active student before submitting grades.'))
       return
     }
-    if (!window.confirm(t('Submit these subject grades to the homeroom teacher? You will no longer be able to edit them.'))) return
+    if (!window.confirm(t('Submit these grades to the assigned Unit Leader?'))) return
     setSubjectSubmitting(true)
     try {
       await axios.put(`/api/teacher/classes/${selectedId}/grades`, {
@@ -247,27 +280,71 @@ export default function GradeEntryView({ initialAssignmentId, readOnly = false }
         final60: student.final60 ?? '',
       })))
       setEditingRows({})
-      toast.success(t('Subject grades submitted to the homeroom teacher.'))
+      toast.success(t('Grades submitted to the assigned Unit Leader.'))
     } catch (requestError) {
-      toast.error(t(requestError.response?.data?.message || 'Unable to submit grades to the homeroom teacher.'))
+      toast.error(t(requestError.response?.data?.message || 'Unable to submit grades to the Unit Leader.'))
     } finally {
       setSubjectSubmitting(false)
     }
   }
 
+  const gradeOptions = [...new Set(classes.map((item) => item.gradeLevel))].filter(Boolean)
+  const sectionOptions = [...new Set(classes
+    .filter((item) => item.gradeLevel === selectedGrade)
+    .map((item) => item.sectionName))].filter(Boolean)
+  const subjectName = classes.find((item) => item.subject)?.subject
+    || classInfo?.subject
+    || ''
+
+  const chooseGrade = (grade) => {
+    const nextSections = classes.filter((item) => item.gradeLevel === grade)
+    const nextSection = nextSections[0]?.sectionName || ''
+    setSelectedGrade(grade)
+    setSelectedSection(nextSection)
+    setSelectedId(String(nextSections[0]?.id || ''))
+  }
+
+  const chooseSection = (sectionName) => {
+    const match = classes.find((item) => (
+      item.gradeLevel === selectedGrade && item.sectionName === sectionName
+    ))
+    setSelectedSection(sectionName)
+    setSelectedId(String(match?.id || ''))
+  }
+
   return (
     <section className="space-y-5" aria-labelledby="grade-entry-heading">
       <header className="flex flex-wrap items-end justify-between gap-4">
-        <div><p className="text-sm font-semibold text-primary-700">{t('Teacher workspace')}</p><h1 id="grade-entry-heading" className="mt-1 text-2xl font-bold text-slate-900">{t(readOnly ? 'Student Roster' : 'Grade Entry')}</h1><p className="mt-1 text-sm text-slate-500">{period ? `${t(period.semester)} · ${period.academicYear}` : t('No active academic semester')}</p>{classInfo && <p className="mt-1 text-sm text-slate-600">{t('Homeroom Teacher')}: {classInfo.homeroomTeacherName || t('Unassigned')}</p>}</div>
-        <label className="block min-w-56 text-sm font-medium text-slate-700">{t('Assigned class')}
-          <select value={selectedId} onChange={(event) => setSelectedId(event.target.value)} disabled={loadingClasses || !classes.length || saving || subjectSubmitting || Boolean(rowBusy) || Object.keys(editingRows).length > 0} className="mt-1 h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100">
-            {!classes.length && <option value="">{t('No assigned classes')}</option>}
-            {classes?.map((item) => <option key={item.id} value={item.id}>{t(item.gradeLevel)} · {t(item.sectionName)} · {t(item.subject)}</option>)}
-          </select>
-        </label>
+        <div>
+          <p className="text-sm font-semibold text-primary-700">{t(submissionTarget === 'Registrar' ? 'Unit Leader workspace' : 'Teacher workspace')}</p>
+          <h1 id="grade-entry-heading" className="mt-1 text-2xl font-bold text-slate-900">{t(workspaceTitle || (readOnly ? 'Student Roster' : 'Grade Entry'))}</h1>
+          <p className="mt-1 text-sm text-slate-500">{period ? `${t(period.semester)} · ${period.academicYear}` : t('No active academic semester')}</p>
+          {subjectName && <p className="mt-1 text-sm font-semibold text-slate-700">{t('Subject')}: {t(subjectName)}</p>}
+          {classInfo && <p className="mt-1 text-sm text-slate-600">{t('Unit Leader')}: {classInfo.unitLeaderName || t('Unassigned')}</p>}
+        </div>
+        <div className="flex flex-wrap gap-3">
+          <label className="block min-w-40 text-sm font-medium text-slate-700">
+            {t('Grade')}
+            <select value={selectedGrade} onChange={(event) => chooseGrade(event.target.value)} disabled={loadingClasses || !classes.length || saving || subjectSubmitting || Boolean(rowBusy)} className="mt-1 h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm">
+              {!gradeOptions.length && <option value="">{t('No grades assigned')}</option>}
+              {gradeOptions.map((grade) => <option key={grade} value={grade}>{t(grade)}</option>)}
+            </select>
+          </label>
+          <label className="block min-w-40 text-sm font-medium text-slate-700">
+            {t('Class (Section)')}
+            <select value={selectedSection} onChange={(event) => chooseSection(event.target.value)} disabled={loadingClasses || !sectionOptions.length || saving || subjectSubmitting || Boolean(rowBusy)} className="mt-1 h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm">
+              {!sectionOptions.length && <option value="">{t('No classes assigned')}</option>}
+              {sectionOptions.map((section) => <option key={section} value={section}>{t(getClassSectionName(selectedGrade, section))}</option>)}
+            </select>
+          </label>
+        </div>
       </header>
-      {classInfo && <p className="text-sm font-semibold text-slate-700">{t(classInfo.gradeLevel)} · {t(classInfo.sectionName)} · {t(classInfo.subject)}</p>}
-      {classInfo?.locked && <p role="status" className="rounded-md border border-warning-200 bg-warning-50 p-3 text-sm text-warning-800">{t(classInfo.subjectSubmissionStatus ? 'These subject grades have been submitted to the homeroom teacher and are locked.' : 'These results have been submitted to the Registrar and are locked.')}</p>}
+      {classInfo && <p className="text-sm font-semibold text-slate-700">{t(classInfo.gradeLevel)} · {t(getClassSectionName(classInfo.gradeLevel, classInfo.sectionName))} · {t(classInfo.subject)}</p>}
+      {classInfo?.locked
+        ? <p role="status" className="rounded-md border border-danger-200 bg-danger-50 p-3 text-sm text-danger-800">{t('These results have been submitted to the Registrar and are locked.')}</p>
+        : classInfo?.subjectSubmissionStatus
+          ? <p role="status" className="rounded-md border border-warning-200 bg-warning-50 p-3 text-sm text-warning-800">{t('The grades have been submitted to the Unit Leader. You may correct and resubmit until the Unit Leader submits to the Registrar.')}</p>
+          : null}
       {loadingClasses || loadingStudents ? <p role="status" className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-500">{t('Loading class roster…')}</p>
         : selectedId && !loadError ? <form noValidate onSubmit={saveGrades} className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-panel">
           <div className="overflow-x-auto"><table className="w-full min-w-[700px] text-left text-sm">
@@ -280,7 +357,7 @@ export default function GradeEntryView({ initialAssignmentId, readOnly = false }
                 const isEditing = Boolean(editingRows[studentKey])
                 return <tr key={student.id}>
                   <td className="px-4 py-3"><span className="block font-semibold text-slate-900">{student.name}</span><span className="text-xs text-slate-500">{t('ID {id}', { id: student.id })}</span></td>
-                  <td className="px-4 py-3">{student.gradeLevel} · {student.section}</td>
+                  <td className="px-4 py-3">{t(student.gradeLevel)} · {t(getClassSectionName(student.gradeLevel, student.section))}</td>
                   {!readOnly && <>
                     <td className="px-4 py-3"><input ref={(element) => { const key = `${student.id}:assessment40`; if (element) gradeInputRefs.current.set(key, element); else gradeInputRefs.current.delete(key) }} aria-label={`${student.name} assessment score out of 40`} type="number" min="0" max="40" step="0.5" value={student.assessment40} disabled={classInfo?.locked || !isEditing || saving || subjectSubmitting || Boolean(rowBusy)} onFocus={(event) => event.target.select()} onKeyDown={(event) => handleGradeKeyDown(event, student, 'assessment40', studentIndex)} onChange={(event) => updateScore(student.id, 'assessment40', event.target.value)} className="h-9 w-28 appearance-none rounded-md border border-slate-300 px-2 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none disabled:bg-slate-100" /></td>
                     <td className="px-4 py-3"><input ref={(element) => { const key = `${student.id}:final60`; if (element) gradeInputRefs.current.set(key, element); else gradeInputRefs.current.delete(key) }} aria-label={`${student.name} final exam score out of 60`} type="number" min="0" max="60" step="0.5" value={student.final60} disabled={classInfo?.locked || !isEditing || saving || subjectSubmitting || Boolean(rowBusy)} onFocus={(event) => event.target.select()} onKeyDown={(event) => handleGradeKeyDown(event, student, 'final60', studentIndex)} onChange={(event) => updateScore(student.id, 'final60', event.target.value)} className="h-9 w-28 appearance-none rounded-md border border-slate-300 px-2 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none disabled:bg-slate-100" /></td>
@@ -302,7 +379,7 @@ export default function GradeEntryView({ initialAssignmentId, readOnly = false }
               {!students?.length && <tr><td colSpan={readOnly ? 2 : 6} className="px-4 py-10 text-center text-slate-500">{t('No active students are enrolled in this assigned class.')}</td></tr>}
             </tbody>
           </table></div>
-          {!readOnly && <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 p-4"><p className="text-xs text-slate-500">{t(period ? 'Total updates as scores are entered. Rows need both scores to save.' : 'An active academic year and semester are required before grades can be saved.')}</p><div className="flex flex-wrap gap-2"><button type="submit" disabled={classInfo?.locked || saving || subjectSubmitting || Boolean(rowBusy) || !students.length || !period} className="rounded-md bg-primary-800 px-4 py-2 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">{saving ? t('Saving…') : t('Save grades')}</button><button type="button" onClick={submitGradesToHomeroom} disabled={classInfo?.locked || saving || subjectSubmitting || Boolean(rowBusy) || !students.length || !period || students.some((student) => student.assessment40 === '' || student.final60 === '')} className="inline-flex items-center gap-2 rounded-md border border-primary-300 bg-white px-4 py-2 text-sm font-bold text-primary-800 hover:bg-primary-50 disabled:cursor-not-allowed disabled:opacity-50"><Send className="h-4 w-4" />{subjectSubmitting ? t('Submitting…') : t('Submit Grades to Homeroom Teacher')}</button></div></div>}
+          {!readOnly && <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 p-4"><p className="text-xs text-slate-500">{t(period ? 'Total updates as scores are entered. Rows need both scores to save.' : 'An active academic year and semester are required before grades can be saved.')}</p><div className="flex flex-wrap gap-2"><button type="submit" disabled={classInfo?.locked || saving || subjectSubmitting || Boolean(rowBusy) || !students.length || !period} className="rounded-md bg-primary-800 px-4 py-2 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">{saving ? t('Saving…') : t('Save grades')}</button><button type="button" onClick={submitGradesToUnitLeader} disabled={classInfo?.locked || saving || subjectSubmitting || Boolean(rowBusy) || !students.length || !period || students.some((student) => student.assessment40 === '' || student.final60 === '')} className="inline-flex items-center gap-2 rounded-md border border-primary-300 bg-white px-4 py-2 text-sm font-bold text-primary-800 hover:bg-primary-50 disabled:cursor-not-allowed disabled:opacity-50"><Send className="h-4 w-4" />{subjectSubmitting ? t('Submitting…') : t('Submit Grades to Unit Leader')}</button></div></div>}
         </form> : !loadError && !loadingClasses && <p className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">{t('No classes have been assigned to your account.')}</p>}
     </section>
   )

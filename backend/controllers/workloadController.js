@@ -19,7 +19,7 @@ async function getActivePeriod(executor, schoolId) {
      JOIN academic_terms term ON term.academic_year_id = year.id AND term.school_id = year.school_id
      WHERE year.school_id = ? AND year.is_active = TRUE AND term.is_current = TRUE
      ORDER BY year.start_date DESC, term.start_date DESC LIMIT 1`,
-    [schoolId]
+    [period.academicYearId, schoolId]
   )
   return period
 }
@@ -69,12 +69,29 @@ export async function getVicePrincipalWorkload(req, res, next) {
     const [teachers] = await pool.execute(
       `SELECT profile.id, account.full_name AS name, account.email,
               profile.woreda_employee_id AS woredaEmployeeId,
-              profile.specialization, profile.qualification_degree AS qualificationDegree
+              profile.specialization, profile.qualification_degree AS qualificationDegree,
+              COALESCE(
+                (SELECT DISTINCT subject.name
+                 FROM section_subject_teachers assignment
+                 JOIN school_subjects subject ON subject.id = assignment.subject_id
+                   AND subject.school_id = assignment.school_id
+                 WHERE assignment.teacher_id = profile.id
+                   AND assignment.school_id = profile.school_id
+                   AND assignment.academic_year_id = ?
+                 LIMIT 1),
+                (SELECT DISTINCT legacy.subject
+                 FROM teacher_class_assignments legacy
+                 WHERE legacy.teacher_id = profile.id
+                   AND legacy.school_id = profile.school_id
+                 LIMIT 1),
+                NULLIF(profile.specialization, ''),
+                account.department
+              ) AS singleSubject
        FROM teachers profile
        JOIN users account ON account.id = profile.id AND account.school_id = profile.school_id
-       WHERE profile.school_id = ? AND account.role = 'Teacher' AND account.is_active = TRUE
+       WHERE profile.school_id = ? AND account.role IN ('Teacher', 'Unit Leader') AND account.is_active = TRUE
        ORDER BY account.full_name, profile.id`,
-      [schoolId]
+      [period.academicYearId, schoolId]
     )
     const teacherId = req.query.teacherId
     let assignments = []
@@ -163,16 +180,43 @@ export async function saveVicePrincipalWorkload(req, res, next) {
       return res.status(409).json({ message: 'Configure an active academic year and semester before assigning teacher workloads.' })
     }
     const [[teacher]] = await connection.execute(
-      `SELECT profile.id FROM teachers profile
+      `SELECT profile.id, account.full_name AS name, account.role FROM teachers profile
        JOIN users account ON account.id = profile.id AND account.school_id = profile.school_id
        WHERE profile.id = ? AND profile.school_id = ?
-         AND account.role = 'Teacher' AND account.is_active = TRUE
+         AND account.role IN ('Teacher', 'Unit Leader') AND account.is_active = TRUE
        FOR UPDATE`,
       [teacherId, schoolId]
     )
     if (!teacher) {
       await connection.rollback()
       return res.status(404).json({ message: 'Active teacher not found in your school.' })
+    }
+    if (normalized.length) {
+      const [existingSubjects] = await connection.execute(
+        `SELECT DISTINCT subject.name AS subjectName
+         FROM section_subject_teachers assignment
+         JOIN school_subjects subject ON subject.id = assignment.subject_id
+           AND subject.school_id = assignment.school_id
+         WHERE assignment.teacher_id = ? AND assignment.school_id = ?
+           AND assignment.academic_year_id = ?
+         UNION
+         SELECT DISTINCT assignment.subject AS subjectName
+         FROM teacher_class_assignments assignment
+         WHERE assignment.teacher_id = ? AND assignment.school_id = ?`,
+        [teacherId, schoolId, period.academicYearId, teacherId, schoolId]
+      )
+      const assignedSubjects = [...new Set(existingSubjects
+        .map((item) => String(item.subjectName || '').trim())
+        .filter(Boolean))]
+      const requestedSubjects = [...new Set(normalized.map((item) => item.subject.trim()))]
+      if (assignedSubjects.some((subject) => (
+        !requestedSubjects.some((requested) => requested.toLowerCase() === subject.toLowerCase())
+      )) || requestedSubjects.length > 1) {
+        await connection.rollback()
+        return res.status(409).json({
+          message: 'A teacher can only be assigned one subject across different classes and grades. Remove their existing subject assignments first before changing their subject.',
+        })
+      }
     }
     const sectionIds = [...new Set([
       ...normalized.map((item) => item.sectionId),
@@ -197,6 +241,18 @@ export async function saveVicePrincipalWorkload(req, res, next) {
     if (normalized.some((item) => !grades.has(sectionById.get(item.sectionId)?.gradeLevel))) {
       await connection.rollback()
       return res.status(400).json({ message: 'Subject assignments must use a supported Grade 9–12 section.' })
+    }
+    if (teacher.role === 'Unit Leader') {
+      const projectedClassCount = new Set([
+        ...normalized.map((item) => Number(item.sectionId)),
+        ...(homeroomSectionId === null ? [] : [Number(homeroomSectionId)]),
+      ]).size
+      if (projectedClassCount > 3) {
+        await connection.rollback()
+        return res.status(409).json({
+          message: 'A Unit Leader can have at most 3 classes or grades. Remove the extra assignments first.',
+        })
+      }
     }
     if (homeroomSectionId !== null) {
       const [[occupied]] = await connection.execute(
@@ -302,14 +358,16 @@ export async function saveVicePrincipalWorkload(req, res, next) {
     await connection.execute(
       `UPDATE users
        SET subjects = ?
-       WHERE id = ? AND school_id = ? AND role = 'Teacher'`,
+       WHERE id = ? AND school_id = ? AND role IN ('Teacher', 'Unit Leader')`,
       [[...new Set(normalized.map((item) => item.subject))].join(', ') || null, teacherId, schoolId]
     )
     await connection.execute(
-      `INSERT INTO activity_logs (actor_id, actor_role, action, module, details)
-       VALUES (?, ?, 'teacher.workload.updated', 'workload', ?)`,
-      [req.user.id, req.user.role, JSON.stringify({
+      `INSERT INTO activity_logs (actor_id, actor_role, ip_address, action, module, details)
+       VALUES (?, ?, ?, 'teacher.workload.updated', 'workload', ?)`,
+      [req.user.id, req.user.role, req.ip, JSON.stringify({
         teacherId: Number(teacherId),
+        targetName: teacher.name,
+        targetRole: teacher.role,
         subjectAssignmentCount: normalized.length,
         homeroomSectionId: homeroomSectionId === null ? null : Number(homeroomSectionId),
       })]

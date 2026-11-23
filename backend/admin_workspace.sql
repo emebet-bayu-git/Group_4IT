@@ -137,12 +137,79 @@ CREATE TABLE IF NOT EXISTS school_sections (
   school_id INT NOT NULL DEFAULT 1,
   academic_year_id INT NULL,
   academic_term_id INT NULL,
-  UNIQUE KEY uq_school_period_grade_section (school_id, academic_year_id, academic_term_id, grade_level, section_name),
+  stream VARCHAR(30) NULL,
+  UNIQUE KEY uq_school_period_grade_section (school_id, academic_year_id, academic_term_id, grade_level, section_name, stream),
   CONSTRAINT fk_school_section_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE RESTRICT,
   CONSTRAINT fk_school_section_term FOREIGN KEY (academic_term_id) REFERENCES academic_terms(id) ON DELETE RESTRICT
 );
 
+CALL add_column_if_missing('school_sections', 'stream', 'VARCHAR(30) NULL');
 CALL add_column_if_missing('school_sections', 'homeroom_teacher_id', 'INT NULL');
+
+SET @section_stream_data_type = (
+  SELECT data_type
+  FROM information_schema.columns
+  WHERE table_schema = DATABASE() AND table_name = 'school_sections'
+    AND column_name = 'stream'
+  LIMIT 1
+);
+SET @section_stream_max_length = (
+  SELECT character_maximum_length
+  FROM information_schema.columns
+  WHERE table_schema = DATABASE() AND table_name = 'school_sections'
+    AND column_name = 'stream'
+  LIMIT 1
+);
+SET @section_stream_nullable = (
+  SELECT is_nullable
+  FROM information_schema.columns
+  WHERE table_schema = DATABASE() AND table_name = 'school_sections'
+    AND column_name = 'stream'
+  LIMIT 1
+);
+SET @modify_section_stream_sql = IF(
+  @section_stream_data_type <> 'varchar'
+    OR @section_stream_max_length <> 30
+    OR @section_stream_nullable <> 'YES',
+  'ALTER TABLE school_sections MODIFY COLUMN stream VARCHAR(30) NULL',
+  'SELECT 1'
+);
+PREPARE modify_section_stream_statement FROM @modify_section_stream_sql;
+EXECUTE modify_section_stream_statement;
+DEALLOCATE PREPARE modify_section_stream_statement;
+
+SET @section_index_columns = (
+  SELECT GROUP_CONCAT(column_name ORDER BY seq_in_index SEPARATOR ',')
+  FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'school_sections'
+    AND index_name = 'uq_school_period_grade_section' AND non_unique = 0
+  GROUP BY index_name
+);
+SET @drop_legacy_section_index_sql = IF(
+  @section_index_columns IS NOT NULL
+    AND @section_index_columns <> 'school_id,academic_year_id,academic_term_id,grade_level,section_name,stream',
+  'ALTER TABLE school_sections DROP INDEX uq_school_period_grade_section',
+  'SELECT 1'
+);
+PREPARE drop_legacy_section_index_statement FROM @drop_legacy_section_index_sql;
+EXECUTE drop_legacy_section_index_statement;
+DEALLOCATE PREPARE drop_legacy_section_index_statement;
+SET @add_section_stream_index_sql = IF(
+  @section_index_columns IS NULL OR @section_index_columns <> 'school_id,academic_year_id,academic_term_id,grade_level,section_name,stream',
+  'ALTER TABLE school_sections ADD UNIQUE KEY uq_school_period_grade_section (school_id, academic_year_id, academic_term_id, grade_level, section_name, stream)',
+  'SELECT 1'
+);
+PREPARE add_section_stream_index_statement FROM @add_section_stream_index_sql;
+EXECUTE add_section_stream_index_statement;
+DEALLOCATE PREPARE add_section_stream_index_statement;
+UPDATE school_sections
+SET stream = 'General'
+WHERE grade_level IN ('Grade 9', 'Grade 10')
+  AND (stream IS NULL OR stream <> 'General');
+UPDATE school_sections
+SET stream = NULL
+WHERE grade_level IN ('Grade 11', 'Grade 12')
+  AND (stream IS NULL OR stream NOT IN ('Natural Science', 'Social Science'));
 
 SET @homeroom_teacher_fk_exists = (
   SELECT COUNT(*)
@@ -202,13 +269,65 @@ CREATE TABLE IF NOT EXISTS school_grade_curriculum (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   school_id INT NOT NULL,
   grade_level ENUM('Grade 9', 'Grade 10', 'Grade 11', 'Grade 12') NOT NULL,
+  stream VARCHAR(30) NOT NULL DEFAULT 'General',
   subject_id INT NOT NULL,
   weekly_periods INT NOT NULL DEFAULT 4,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE KEY uq_school_grade_curriculum_subject (school_id, grade_level, subject_id),
+  UNIQUE KEY uq_school_grade_curriculum_subject (school_id, grade_level, stream, subject_id),
   CONSTRAINT fk_grade_curriculum_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
   CONSTRAINT fk_grade_curriculum_subject FOREIGN KEY (subject_id) REFERENCES school_subjects(id) ON DELETE CASCADE
 );
+
+CALL add_column_if_missing('school_grade_curriculum', 'stream', 'VARCHAR(30) NOT NULL DEFAULT ''General''');
+SET @grade_curriculum_index_columns = (
+  SELECT GROUP_CONCAT(column_name ORDER BY seq_in_index SEPARATOR ',')
+  FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'school_grade_curriculum'
+    AND index_name = 'uq_school_grade_curriculum_subject' AND non_unique = 0
+  GROUP BY index_name
+);
+SET @grade_curriculum_school_index_exists = (
+  SELECT COUNT(*)
+  FROM information_schema.statistics
+  WHERE table_schema = DATABASE() AND table_name = 'school_grade_curriculum'
+    AND index_name = 'idx_school_grade_curriculum_school'
+);
+SET @add_grade_curriculum_school_index_sql = IF(
+  @grade_curriculum_index_columns = 'school_id,grade_level,subject_id'
+    AND @grade_curriculum_school_index_exists = 0,
+  'ALTER TABLE school_grade_curriculum ADD INDEX idx_school_grade_curriculum_school (school_id)',
+  'SELECT 1'
+);
+PREPARE add_grade_curriculum_school_index_statement FROM @add_grade_curriculum_school_index_sql;
+EXECUTE add_grade_curriculum_school_index_statement;
+DEALLOCATE PREPARE add_grade_curriculum_school_index_statement;
+SET @drop_legacy_curriculum_index_sql = IF(
+  @grade_curriculum_index_columns = 'school_id,grade_level,subject_id',
+  'ALTER TABLE school_grade_curriculum DROP INDEX uq_school_grade_curriculum_subject',
+  'SELECT 1'
+);
+PREPARE drop_legacy_curriculum_index_statement FROM @drop_legacy_curriculum_index_sql;
+EXECUTE drop_legacy_curriculum_index_statement;
+DEALLOCATE PREPARE drop_legacy_curriculum_index_statement;
+SET @grade_curriculum_stream_index_exists = (
+  SELECT COUNT(*)
+  FROM (
+    SELECT index_name, GROUP_CONCAT(column_name ORDER BY seq_in_index SEPARATOR ',') AS index_columns
+    FROM information_schema.statistics
+    WHERE table_schema = DATABASE() AND table_name = 'school_grade_curriculum'
+      AND non_unique = 0
+    GROUP BY index_name
+  ) curriculum_indexes
+  WHERE index_columns = 'school_id,grade_level,stream,subject_id'
+);
+SET @add_stream_curriculum_index_sql = IF(
+  @grade_curriculum_stream_index_exists = 0,
+  'ALTER TABLE school_grade_curriculum ADD UNIQUE KEY uq_school_grade_curriculum_subject (school_id, grade_level, stream, subject_id)',
+  'SELECT 1'
+);
+PREPARE add_stream_curriculum_index_statement FROM @add_stream_curriculum_index_sql;
+EXECUTE add_stream_curriculum_index_statement;
+DEALLOCATE PREPARE add_stream_curriculum_index_statement;
 
 CREATE TABLE IF NOT EXISTS school_academic_settings (
   school_id INT PRIMARY KEY,
@@ -239,9 +358,36 @@ ALTER TABLE section_subject_teachers MODIFY COLUMN teacher_id INT NULL;
 INSERT IGNORE INTO school_academic_settings (school_id)
 SELECT id FROM schools;
 
-INSERT IGNORE INTO school_grade_curriculum (school_id, grade_level, subject_id, weekly_periods)
-SELECT DISTINCT school_id, grade_level, subject_id, 4
-FROM teacher_subject_assignments;
+INSERT IGNORE INTO school_grade_curriculum
+  (school_id, grade_level, stream, subject_id, weekly_periods)
+SELECT DISTINCT assignment.school_id, section.grade_level,
+       CASE WHEN section.grade_level IN ('Grade 11', 'Grade 12')
+         THEN section.stream ELSE 'General' END,
+       assignment.subject_id, COALESCE(common.weekly_periods, 4)
+FROM (
+  SELECT school_id, section_id, subject_id FROM teacher_subject_assignments
+  UNION
+  SELECT school_id, section_id, subject_id FROM section_subject_teachers
+) assignment
+JOIN school_sections section ON section.id = assignment.section_id
+  AND section.school_id = assignment.school_id
+LEFT JOIN school_grade_curriculum common ON common.school_id = assignment.school_id
+  AND common.grade_level = section.grade_level
+  AND common.subject_id = assignment.subject_id AND common.stream = 'General'
+WHERE (
+  section.grade_level IN ('Grade 9', 'Grade 10')
+  OR section.stream IN ('Natural Science', 'Social Science')
+)
+  AND (
+    common.subject_id IS NOT NULL
+    OR section.grade_level IN ('Grade 11', 'Grade 12') AND EXISTS (
+     SELECT 1 FROM school_grade_curriculum scoped
+     WHERE scoped.school_id = assignment.school_id
+       AND scoped.grade_level = section.grade_level
+       AND scoped.subject_id = assignment.subject_id
+       AND scoped.stream = section.stream
+    )
+  );
 
 INSERT IGNORE INTO section_subject_teachers
   (school_id, academic_year_id, section_id, subject_id, teacher_id, weekly_periods)
@@ -252,12 +398,53 @@ FROM teacher_subject_assignments assignment
 JOIN school_sections section ON section.id = assignment.section_id
   AND section.school_id = assignment.school_id
 JOIN academic_years year ON year.school_id = assignment.school_id AND year.is_active = TRUE
-LEFT JOIN school_grade_curriculum curriculum
+JOIN school_grade_curriculum curriculum
   ON curriculum.school_id = assignment.school_id
   AND curriculum.grade_level = section.grade_level
   AND curriculum.subject_id = assignment.subject_id
+  AND curriculum.stream = CASE
+    WHEN section.grade_level IN ('Grade 11', 'Grade 12') THEN section.stream
+    ELSE 'General'
+  END
+WHERE section.grade_level IN ('Grade 9', 'Grade 10')
+   OR section.stream IN ('Natural Science', 'Social Science')
 GROUP BY assignment.school_id, COALESCE(section.academic_year_id, year.id),
          assignment.section_id, assignment.subject_id, curriculum.weekly_periods;
+
+DELETE assignment
+FROM section_subject_teachers assignment
+JOIN school_sections section ON section.id = assignment.section_id
+  AND section.school_id = assignment.school_id
+JOIN school_grade_curriculum common ON common.school_id = assignment.school_id
+  AND common.grade_level = section.grade_level
+  AND common.subject_id = assignment.subject_id AND common.stream = 'General'
+WHERE section.grade_level IN ('Grade 11', 'Grade 12')
+  AND NOT EXISTS (
+    SELECT 1 FROM school_grade_curriculum scoped
+    WHERE scoped.school_id = assignment.school_id
+      AND scoped.grade_level = section.grade_level
+      AND scoped.subject_id = assignment.subject_id
+      AND scoped.stream = section.stream
+  );
+
+DELETE assignment
+FROM teacher_subject_assignments assignment
+JOIN school_sections section ON section.id = assignment.section_id
+  AND section.school_id = assignment.school_id
+JOIN school_grade_curriculum common ON common.school_id = assignment.school_id
+  AND common.grade_level = section.grade_level
+  AND common.subject_id = assignment.subject_id AND common.stream = 'General'
+WHERE section.grade_level IN ('Grade 11', 'Grade 12')
+  AND NOT EXISTS (
+    SELECT 1 FROM school_grade_curriculum scoped
+    WHERE scoped.school_id = assignment.school_id
+      AND scoped.grade_level = section.grade_level
+      AND scoped.subject_id = assignment.subject_id
+      AND scoped.stream = section.stream
+  );
+
+DELETE FROM school_grade_curriculum
+WHERE grade_level IN ('Grade 11', 'Grade 12') AND stream = 'General';
 
 CREATE TABLE IF NOT EXISTS section_result_submissions (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -265,7 +452,7 @@ CREATE TABLE IF NOT EXISTS section_result_submissions (
   school_id INT NOT NULL,
   academic_year_id INT NOT NULL,
   term_id INT NOT NULL,
-  status ENUM('awaiting_principal_approval', 'approved', 'published') NOT NULL DEFAULT 'awaiting_principal_approval',
+  status ENUM('SUBMITTED_TO_REGISTRAR', 'awaiting_principal_approval', 'approved', 'published') NOT NULL DEFAULT 'SUBMITTED_TO_REGISTRAR',
   submitted_by INT NOT NULL,
   submitted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   published_by INT NULL,

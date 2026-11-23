@@ -5,7 +5,7 @@ import { getStaffProfile, updateStaffProfile } from '../controllers/profileContr
 import { authenticateUser, authorizeRoles } from '../middleware/authMiddleware.js'
 
 const router = Router()
-const staffRoles = ['Super Admin', 'School Admin', 'Registrar', 'Headmaster', 'Vice Principal', 'Supervisor', 'Teacher']
+const staffRoles = ['Super Admin', 'School Admin', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader', 'Teacher']
 const profilePhotoUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1 },

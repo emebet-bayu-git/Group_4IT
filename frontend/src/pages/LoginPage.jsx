@@ -3,7 +3,7 @@ import { ArrowLeft, Eye, EyeOff, GraduationCap, LoaderCircle, LockKeyhole } from
 import { toast } from 'react-hot-toast'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 
-const validRoles = ['Super Admin', 'School Admin', 'Registrar', 'Teacher', 'Student', 'Headmaster', 'Vice Principal', 'Supervisor']
+const validRoles = ['Super Admin', 'School Admin', 'Registrar', 'Teacher', 'Student', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader']
 
 export function readSessionToken() {
   return localStorage.getItem('sims_auth_token') || sessionStorage.getItem('sims_auth_token')
@@ -139,7 +139,12 @@ export default function LoginPage({ onLogin, onBack }) {
         mustChangePassword: Boolean(result.mustChangePassword),
       })
     } catch (requestError) {
-      toast.error(t(requestError.response?.data?.message || requestError.message || 'Unable to sign in. Check your details and try again.'))
+      const errorMessage = requestError.response?.status === 502
+        ? 'The sign-in service is temporarily unavailable. Please try again shortly.'
+        : !requestError.response
+          ? 'Unable to connect to the sign-in service. Please check that the website and API servers are running.'
+        : requestError.response?.data?.message || requestError.message || 'Unable to sign in. Check your details and try again.'
+      toast.error(t(errorMessage))
     } finally {
       setLoading(false)
     }

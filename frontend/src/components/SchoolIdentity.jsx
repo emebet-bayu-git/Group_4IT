@@ -9,7 +9,12 @@ export function useSchoolProfile() {
     let active = true
     axios.get('/api/school-profile')
       .then(({ data }) => { if (active) setSchool(data) })
-      .catch((error) => console.error('Unable to load public school information:', error.message))
+      .catch((error) => console.error('Unable to load public school information:', {
+        status: error.response?.status,
+        response: error.response?.data,
+        message: error.message,
+        code: error.code,
+      }))
     return () => { active = false }
   }, [])
   return school

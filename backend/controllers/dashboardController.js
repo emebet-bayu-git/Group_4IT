@@ -224,7 +224,6 @@ export async function getRegistrarSectionAllocation(req, res, next) {
        LEFT JOIN students student ON student.section_id = section.id
          AND student.school_id = section.school_id
          AND student.status = 'Active'
-         AND ${confirmedEnrollmentSql}
          AND (student.enrollment_year_id = ?
            OR (student.enrollment_year_id IS NULL AND student.academic_year = ?))
        WHERE section.school_id = ? AND section.grade_level = ? AND section.is_active = TRUE
@@ -449,7 +448,6 @@ export async function previewRegistrarSections(req, res, next) {
       `SELECT section_id AS sectionId, COUNT(*) AS assigned,
               SUM(gender = 'Female') AS femaleCount, SUM(gender = 'Male') AS maleCount
        FROM students WHERE school_id = ? AND status = 'Active'
-         AND ${confirmedEnrollmentSql}
          AND (enrollment_year_id = ?
            OR (enrollment_year_id IS NULL AND academic_year = ?))
          AND section_id IS NOT NULL
@@ -572,7 +570,7 @@ export async function transferRegistrarStudent(req, res, next) {
     }
     const [[count]] = await connection.execute(
       `SELECT COUNT(*) AS total FROM students WHERE school_id = ? AND section_id = ?
-       AND status = 'Active' AND ${confirmedEnrollmentSql} AND enrollment_year_id = ?`,
+       AND status = 'Active' AND enrollment_year_id = ?`,
       [schoolId, section.id, period.academicYearId]
     )
     if (Number(count.total) >= Number(capacity)) {
@@ -660,7 +658,6 @@ export async function assignRegistrarSections(req, res, next) {
               SUM(gender = 'Female') AS femaleCount, SUM(gender = 'Male') AS maleCount
        FROM students
        WHERE school_id = ? AND status = 'Active'
-         AND ${confirmedEnrollmentSql}
          AND (enrollment_year_id = ?
            OR (enrollment_year_id IS NULL AND academic_year = ?))
          AND section_id IS NOT NULL
@@ -704,8 +701,7 @@ export async function assignRegistrarSections(req, res, next) {
       const [[count]] = await connection.execute(
         `SELECT COUNT(*) AS total FROM students
          WHERE school_id = ? AND status = 'Active' AND section_id = ?
-           AND (enrollment_year_id = ? OR (enrollment_year_id IS NULL AND academic_year = ?))
-           AND ${confirmedEnrollmentSql}`,
+           AND (enrollment_year_id = ? OR (enrollment_year_id IS NULL AND academic_year = ?))`,
         [schoolId, targetSection.id, period.academicYearId, period.academicYear]
       )
       if (Number(count.total) + selectedStudents.length > capacity) {

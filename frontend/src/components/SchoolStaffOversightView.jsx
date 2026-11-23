@@ -12,9 +12,10 @@ const inputClass = 'mt-1 h-10 w-full rounded-md border border-slate-300 bg-white
 const staffRoles = [
   { value: 'Teacher', label: 'Teacher' },
   { value: 'Registrar', label: 'Registrar' },
-  { value: 'Headmaster', label: 'Principal (እርዕሰ መምህር)' },
+  { value: 'Principal', label: 'Principal (እርዕሰ መምህር)' },
   { value: 'Vice Principal', label: 'Vice Principal (ምክትል እርዕሰ መምህር)' },
   { value: 'Supervisor', label: 'Supervisor' },
+  { value: 'Unit Leader', label: 'Unit Leader' },
 ]
 const roleLabel = (role, t) => t(role)
 

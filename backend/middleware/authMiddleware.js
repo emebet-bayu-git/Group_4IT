@@ -72,7 +72,7 @@ export function authorizeRoles(...allowedRoles) {
 
 export function requireAdmin(req, res, next) {
   return authenticateUser(req, res, () => {
-    if (!['Super Admin', 'School Admin', 'Registrar', 'Headmaster', 'Vice Principal', 'Supervisor', 'Teacher'].includes(req.user.role)) {
+    if (!['Super Admin', 'School Admin', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader', 'Teacher'].includes(req.user.role)) {
       return res.status(403).json({ message: 'Administrator access required.' })
     }
     return next()

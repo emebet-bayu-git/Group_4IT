@@ -6,6 +6,7 @@ import Button from './ui/Button.jsx'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { SchoolAddress, SchoolMark, useSchoolProfile } from './SchoolIdentity.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import { isFailingMark } from '../../../shared/promotionRules.js'
 
 const authConfig = () => ({ headers: { Authorization: 'Bearer ' + readSessionToken() } })
 
@@ -62,10 +63,10 @@ export default function ReportCardView({ onBack }) {
     return () => { active = false }
   }, [t])
 
-  if (loading) return <p role="status" className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">{t('Loading approved semester results…')}</p>
+  if (loading) return <p role="status" className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">{t('Loading published semester results…')}</p>
   if (!report) return <section className="space-y-4 rounded-lg border border-slate-200 bg-white p-6 shadow-panel">
     <Button variant="secondary" onClick={onBack}><ArrowLeft className="h-4 w-4" />{t('Back to portal')}</Button>
-    <p className="text-sm text-slate-600">{t('No principal-approved semester results are available yet.')}</p>
+    <p className="text-sm text-slate-600">{t('No published semester results are available yet.')}</p>
   </section>
 
   const { student, academicYear, semesters = [], annualReport } = report
@@ -90,8 +91,9 @@ export default function ReportCardView({ onBack }) {
           <div className="border-b border-r border-slate-300 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Grade')}</dt><dd className="mt-1 font-bold">{t(annualReport.gradeLevel || semesters[1]?.gradeLevel || student.gradeLevel)}</dd></div>
           <div className="border-b border-slate-300 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Yearly Average')}</dt><dd className="mt-1 font-bold">{Number(annualReport.annualAverage).toFixed(2)}%</dd></div>
           <div className="border-r border-slate-300 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Final yearly rank')}</dt><dd className="mt-1 font-bold">{annualReport.sectionRank ?? '—'}</dd></div>
-          <div className="border-r border-slate-300 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Promotion status')}</dt><dd className="mt-1 font-bold">{t(annualReport.promotionStatus)}</dd></div>
-          <div className="col-span-2 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Class / Section')}</dt><dd className="mt-1 font-bold">{t(annualReport.sectionName || semesters[1]?.sectionName || '—')}</dd></div>
+          <div className="border-r border-slate-300 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Promotion status')}</dt><dd className="mt-1 font-bold">{t(annualReport.promotionStatus || '—')}</dd></div>
+          <div className="border-r border-slate-300 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Failed subjects')}</dt><dd className="mt-1 font-bold">{annualReport.promotionStatus ? annualReport.failedSubjectCount : '—'}</dd></div>
+          <div className="col-span-2 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Class / Section')}</dt><dd className="mt-1 font-bold">{t(annualReport.sectionName || semesters[1]?.sectionName || '—')}{annualReport.stream ? ` · ${t(annualReport.stream)}` : ''}</dd></div>
         </dl>
         <div className="mt-6 overflow-x-auto">
           <table className="w-full min-w-[560px] border-collapse border border-slate-400 text-sm">
@@ -103,9 +105,9 @@ export default function ReportCardView({ onBack }) {
             </tr></thead>
             <tbody>{annualReport.subjects.map((subject) => <tr key={subject.name}>
               <td className="border border-slate-300 px-3 py-2.5 font-semibold">{t(subject.name)}</td>
-              <td className="border border-slate-300 px-3 py-2.5 text-center">{subject.semester1Total === null ? '—' : Number(subject.semester1Total).toFixed(2)}</td>
-              <td className="border border-slate-300 px-3 py-2.5 text-center">{subject.semester2Total === null ? '—' : Number(subject.semester2Total).toFixed(2)}</td>
-              <td className="border border-slate-300 px-3 py-2.5 text-center font-bold">{Number(subject.yearlyAverage).toFixed(2)}</td>
+              <td className={`border border-slate-300 px-3 py-2.5 text-center ${isFailingMark(subject.semester1Total) ? 'font-bold text-red-700' : ''}`}>{subject.semester1Total === null ? '—' : Number(subject.semester1Total).toFixed(2)}</td>
+              <td className={`border border-slate-300 px-3 py-2.5 text-center ${isFailingMark(subject.semester2Total) ? 'font-bold text-red-700' : ''}`}>{subject.semester2Total === null ? '—' : Number(subject.semester2Total).toFixed(2)}</td>
+              <td className={`border border-slate-300 px-3 py-2.5 text-center font-bold ${isFailingMark(subject.yearlyAverage) ? 'text-red-700' : ''}`}>{subject.yearlyAverage === null ? '—' : Number(subject.yearlyAverage).toFixed(2)}</td>
             </tr>)}</tbody>
           </table>
         </div>
@@ -119,18 +121,18 @@ export default function ReportCardView({ onBack }) {
       </article>}
 
       <section className="report-online-only mt-6 space-y-4" aria-label={t('Approved semester result summaries')}>
-        {!annualReport && <p className="rounded-lg border border-primary-200 bg-primary-50 p-4 text-sm text-primary-900">{t('Semester results are for online viewing. The printable Annual Report Card is available after both semesters are approved.')}</p>}
+        {!annualReport && <p className="rounded-lg border border-primary-200 bg-primary-50 p-4 text-sm text-primary-900">{t('Semester results are for online viewing. The printable Annual Report Card is available after both semesters are archived.')}</p>}
         <h2 className="font-bold text-slate-900">{t('Approved semester result summaries')}</h2>
         {semesters.map((semester) => (
           <article key={semester.semester} className="rounded-lg border border-slate-200 bg-white p-5 shadow-panel">
             <header className="flex flex-wrap items-start justify-between gap-3">
-              <div><h3 className="font-bold text-slate-900">{t(semester.semester)} · {academicYear}</h3><p className="mt-1 text-sm text-slate-500">{t(semester.gradeLevel)} · {t(semester.sectionName)}</p></div>
-              <div className="text-right text-sm"><p>{t('Average')}: <strong>{Number(semester.average).toFixed(2)}%</strong></p><p>{t('Section rank')}: <strong>{semester.sectionRank}</strong></p></div>
+              <div><h3 className="font-bold text-slate-900">{t(semester.semester)} · {academicYear}</h3><p className="mt-1 text-sm text-slate-500">{t(semester.gradeLevel)} · {t(semester.sectionName)}{semester.stream ? ` · ${t(semester.stream)}` : ''}</p></div>
+              <div className="text-right text-sm"><p>{t('Average')}: <strong>{Number(semester.average).toFixed(2)}%</strong></p><p>{t('Section rank')}: <strong>{semester.sectionRank}</strong></p><p>{t('Failed subjects')}: <strong>{semester.promotionStatus ? semester.failedSubjectCount : '—'}</strong></p><p>{t('Promotion status')}: <strong>{t(semester.promotionStatus || '—')}</strong></p></div>
             </header>
             <div className="mt-4 overflow-x-auto">
               <table className="w-full min-w-[400px] text-sm">
                 <thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-3 py-2 text-left">{t('Subject')}</th><th className="px-3 py-2 text-right">{t('Total / 100')}</th></tr></thead>
-                <tbody className="divide-y divide-slate-100">{semester.results.map((result) => <tr key={result.assignmentId}><td className="px-3 py-2 font-medium">{t(result.subject)}</td><td className="px-3 py-2 text-right font-semibold">{Number(result.total100).toFixed(2)}</td></tr>)}</tbody>
+                <tbody className="divide-y divide-slate-100">{semester.results.map((result) => <tr key={result.assignmentId}><td className="px-3 py-2 font-medium">{t(result.subject)}</td><td className={`px-3 py-2 text-right font-semibold ${isFailingMark(result.total100) ? 'text-red-700' : ''}`}>{Number(result.total100).toFixed(2)}</td></tr>)}</tbody>
               </table>
             </div>
           </article>

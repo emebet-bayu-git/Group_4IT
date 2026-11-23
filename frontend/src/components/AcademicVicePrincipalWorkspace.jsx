@@ -1,14 +1,24 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import axios from 'axios'
-import { BookOpen, CalendarDays, ChevronDown, GraduationCap, ListPlus, Save, Trash2, Users } from 'lucide-react'
+import { BookOpen, CalendarDays, GraduationCap, LoaderCircle, Trash2, Users } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import { toastApiError } from '../utils/toast.jsx'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 
 const grades = ['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12']
+const streams = ['Natural Science', 'Social Science']
+const requiresStream = (gradeLevel) => gradeLevel === 'Grade 11' || gradeLevel === 'Grade 12'
+const normalizeStream = (value) => {
+  const normalized = String(value || '').trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ')
+  if (normalized === 'natural science') return 'Natural Science'
+  if (normalized === 'social science') return 'Social Science'
+  return ''
+}
+const isLegacySectionStream = (stream) => !streams.includes(String(stream || '').trim())
 const inputClass = 'mt-1 h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100'
 const authConfig = () => ({ headers: { Authorization: `Bearer ${readSessionToken()}` } })
+const normalizeSectionName = (value) => String(value || '').trim().replace(/^section\s+/i, '').toUpperCase()
 
 function MetricCard({ label, value, icon: Icon }) {
   return <article className="rounded-lg border border-slate-200 bg-white p-4 shadow-panel">
@@ -24,13 +34,39 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview' }) {
   const [sectionId, setSectionId] = useState('')
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState('')
-  const [showAllTeachers, setShowAllTeachers] = useState(false)
-  const [showSubjectAssignments, setShowSubjectAssignments] = useState(false)
+  const [workloadAcademicYearId, setWorkloadAcademicYearId] = useState('')
+  const [workloadSemester, setWorkloadSemester] = useState('all')
+  const [workloadGrade, setWorkloadGrade] = useState('')
+  const [workloadSection, setWorkloadSection] = useState('')
+  const [workloadSubject, setWorkloadSubject] = useState('')
+  const [workloadStatus, setWorkloadStatus] = useState('')
+  const [curriculumStream, setCurriculumStream] = useState('General')
+  const [sectionStream, setSectionStream] = useState('')
   const [curriculumForm, setCurriculumForm] = useState({
     subjectName: '', department: '', weeklyPeriods: '4',
   })
+  const isSubjectRegister = view === 'subject-register'
+  const isSubjectAssignments = view === 'subject-assignments'
+  const isWorkload = view === 'teacher-workloads' || view === 'teacher-assignments'
 
-  const load = async (nextGrade = grade, nextSectionId = sectionId) => {
+  const load = async (
+    nextGrade = grade,
+    nextSectionId = sectionId,
+    selectFirstSection = true,
+    academicYearId = '',
+    termId = '',
+    streamValue = '',
+  ) => {
+    const requestStream = requiresStream(nextGrade)
+      ? normalizeStream(streamValue) || normalizeStream(sectionStream) || streams[0]
+      : 'General'
+    const requestSectionName = workspace?.sections.find(
+      (section) => String(section.id) === String(nextSectionId),
+    )?.sectionName
+    const includeAssignmentCurriculum = isSubjectAssignments && Boolean(nextGrade)
+    if (isSubjectAssignments && requiresStream(nextGrade) && !normalizeStream(sectionStream)) {
+      setSectionStream(requestStream)
+    }
     setLoading(true)
     try {
       const { data } = await axios.get('/api/vice-principal/academic-workspace', {
@@ -38,33 +74,110 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview' }) {
         params: {
           ...(nextGrade ? { grade: nextGrade } : {}),
           ...(nextSectionId ? { sectionId: nextSectionId } : {}),
+          ...(isSubjectAssignments && requestSectionName ? { section: requestSectionName } : {}),
+          ...(isWorkload && academicYearId ? { academicYearId } : {}),
+          ...(isWorkload ? { termId: termId || 'all' } : {}),
+          ...((isSubjectRegister && (!requiresStream(nextGrade) || streams.includes(streamValue))
+            || includeAssignmentCurriculum)
+            ? {
+              includeCurriculum: 'true',
+              stream: requestStream,
+            }
+            : {}),
         },
       })
       setWorkspace(data)
+      if (isSubjectAssignments && requiresStream(nextGrade)) {
+        setSectionStream(requestStream)
+      } else if (isSubjectAssignments && nextSectionId) {
+        const selected = data.sections.find((section) => String(section.id) === String(nextSectionId))
+        if (selected) setSectionStream(selected.stream || '')
+      }
+      if (isWorkload && !workloadAcademicYearId && data.activeAcademicYearId) {
+        setWorkloadAcademicYearId(String(data.activeAcademicYearId))
+      }
       const sectionExists = data.sections.some((section) => String(section.id) === String(nextSectionId))
-      if (!sectionExists) {
-        const firstSection = data.sections.find((section) => section.gradeLevel === nextGrade) || data.sections[0]
+      if (!sectionExists && selectFirstSection) {
+        const gradeSections = data.sections.filter((section) => section.gradeLevel === nextGrade)
+        const firstSection = requiresStream(nextGrade)
+          ? gradeSections.find((section) => normalizeStream(section.stream) === requestStream)
+            || gradeSections.find((section) => isLegacySectionStream(section.stream))
+            || null
+          : gradeSections[0] || (!nextGrade ? data.sections[0] : null)
         setSectionId(firstSection ? String(firstSection.id) : '')
         if (firstSection) setGrade(firstSection.gradeLevel)
+        if (!firstSection && isSubjectAssignments && requiresStream(nextGrade)) {
+          setSectionStream(requestStream)
+        }
       }
     } catch (error) {
+      console.error('Unable to load the academic director workspace:', {
+        status: error.response?.status,
+        response: error.response?.data,
+        message: error.message,
+        code: error.code,
+      })
       toast.error(t(error.response?.data?.message || 'Unable to load the academic director workspace.'))
     } finally {
       setLoading(false)
     }
   }
 
-  useEffect(() => { load('', '') }, [])
   useEffect(() => {
-    if (sectionId && workspace) load(grade, sectionId)
+    if (isSubjectRegister) return
+    if (isWorkload) load('', '', false, workloadAcademicYearId, workloadSemester)
+    else if (sectionId) {
+      const selected = workspace?.sections.find((section) => String(section.id) === String(sectionId))
+      load(grade, sectionId, true, '', '', isSubjectAssignments ? selected?.stream || sectionStream : '')
+    }
+    else if (isSubjectAssignments) load(grade, '', true, '', '', sectionStream)
+    else load('', '')
+  }, [view, workloadAcademicYearId, workloadSemester])
+  useEffect(() => {
+    if (isSubjectRegister) load(grade, '', false, '', '', curriculumStream)
+  }, [isSubjectRegister, grade, curriculumStream])
+  useEffect(() => {
+    if (!isWorkload && !isSubjectRegister && sectionId && workspace) {
+      const selected = workspace.sections.find((section) => String(section.id) === String(sectionId))
+      load(grade, sectionId, true, '', '', isSubjectAssignments ? selected?.stream || sectionStream : '')
+    }
   }, [sectionId])
 
   const sections = workspace?.sections || []
-  const gradeSections = sections.filter((section) => section.gradeLevel === grade)
+  const allGradeSections = sections.filter((section) => section.gradeLevel === grade)
+  const gradeSections = requiresStream(grade) && streams.includes(sectionStream)
+    ? allGradeSections.filter((section) => (
+      section.stream === sectionStream
+      || isLegacySectionStream(section.stream) && !allGradeSections.some((candidate) => (
+        candidate.sectionName === section.sectionName && candidate.stream === sectionStream
+      ))
+    ))
+    : allGradeSections
+  const sectionChoices = workspace?.sectionChoices || []
+  const virtualSectionChoices = sectionChoices.filter((name) => (
+    !gradeSections.some((section) => section.sectionName.toUpperCase() === name)
+  ))
   const selectedSection = sections.find((section) => String(section.id) === sectionId)
+  const assignmentContextLabel = selectedSection
+    ? `${t(selectedSection.gradeLevel)}${requiresStream(selectedSection.gradeLevel)
+      ? ` · ${t(normalizeStream(selectedSection.stream) || normalizeStream(sectionStream) || streams[0])}`
+      : ''} · ${t(selectedSection.sectionName)}`
+    : `${t(grade)}${requiresStream(grade) ? ` · ${t(normalizeStream(sectionStream) || streams[0])}` : ''}`
   const subjectSlots = workspace?.subjectSlots || []
+  const curriculumSubjects = workspace?.curriculumSubjects || []
   const teachers = workspace?.teachers || []
   const stats = workspace?.stats || {}
+  const selectedAcademicYear = (workspace?.academicYears || []).find(
+    (year) => String(year.id) === String(workloadAcademicYearId),
+  )
+  const workloadSectionChoices = [...new Set([
+    ...Array.from({ length: 26 }, (_, index) => String.fromCharCode(65 + index)),
+    ...(workspace?.loads || [])
+      .map((item) => String(item.sectionName || '').trim())
+    .filter((name) => name && !/^[A-Z]$/.test(normalizeSectionName(name))),
+  ])]
+  const workloadSubjectChoices = [...new Set((workspace?.loads || []).map((item) => item.subject))]
+    .filter(Boolean)
   const sectionLoads = useMemo(() => {
     const grouped = new Map()
     for (const loadItem of workspace?.loads || []) {
@@ -74,34 +187,200 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview' }) {
     }
     return grouped
   }, [workspace?.loads])
+  const filteredWorkloadRows = useMemo(() => {
+    const maxPeriods = Number(workspace?.maxWeeklyPeriods) || 24
+    const hasAssignmentFilter = Boolean(workloadGrade || workloadSection || workloadSubject)
+    return teachers.map((teacher) => {
+      const items = sectionLoads.get(Number(teacher.id)) || []
+      const matchingItems = items.filter((item) => (
+        (!workloadGrade || item.gradeLevel === workloadGrade)
+        && (!workloadSection || normalizeSectionName(item.sectionName) === normalizeSectionName(workloadSection))
+        && (!workloadSubject || item.subject === workloadSubject)
+      ))
+      const totalLoad = items.reduce((total, item) => total + Number(item.weeklyPeriods || 0), 0)
+      const filteredLoad = matchingItems.reduce((total, item) => total + Number(item.weeklyPeriods || 0), 0)
+      const matchesStatus = !workloadStatus
+        || (workloadStatus === 'under' ? totalLoad < maxPeriods : totalLoad >= maxPeriods)
+      return {
+        teacher,
+        items: hasAssignmentFilter ? matchingItems : items,
+        filteredLoad: hasAssignmentFilter ? filteredLoad : totalLoad,
+        totalLoad,
+        matchesStatus,
+      }
+    }).filter((row) => (
+      row.matchesStatus
+      && (!hasAssignmentFilter || row.items.length > 0)
+    ))
+  }, [
+    teachers,
+    sectionLoads,
+    workspace?.maxWeeklyPeriods,
+    workloadGrade,
+    workloadSection,
+    workloadSubject,
+    workloadStatus,
+  ])
+  const filteredWorkloadPeriodTotal = filteredWorkloadRows.reduce(
+    (total, row) => total + row.filteredLoad,
+    0,
+  )
+  const resetWorkloadFilters = () => {
+    setWorkloadAcademicYearId(String(workspace?.activeAcademicYearId || ''))
+    setWorkloadSemester('all')
+    setWorkloadGrade('')
+    setWorkloadSection('')
+    setWorkloadSubject('')
+    setWorkloadStatus('')
+  }
 
   const refresh = () => load(grade, sectionId)
-  const assignSubject = async (slot, teacherId) => {
-    const key = `subject-${slot.subjectId}`
-    setBusy(key)
+  const selectSection = async (value) => {
+    if (!value) {
+      setSectionId('')
+      const nextStream = requiresStream(grade)
+        ? normalizeStream(sectionStream) || streams[0]
+        : 'General'
+      setSectionStream(nextStream)
+      await load(grade, '', false, '', '', nextStream)
+      return
+    }
+    if (!value.startsWith('new:')) {
+      const selected = sections.find((section) => String(section.id) === String(value))
+      setSectionId(value)
+      setSectionStream(requiresStream(grade)
+        ? normalizeStream(selected?.stream) || normalizeStream(sectionStream) || streams[0]
+        : selected?.stream || 'General')
+      return
+    }
+    if (requiresStream(grade) && !streams.includes(sectionStream)) {
+      toast.error(t('Select a stream before creating a Grade 11 or Grade 12 section.'))
+      return
+    }
+    setBusy('section')
     try {
-      await axios.put(
-        `/api/vice-principal/sections/${sectionId}/subjects/${slot.subjectId}`,
-        { teacherId: teacherId || null },
-        authConfig(),
-      )
-      const assignedTeacher = teachers.find((teacher) => String(teacher.id) === String(teacherId))
+      const { data } = await axios.post('/api/vice-principal/sections', {
+        gradeLevel: grade,
+        sectionName: value.slice(4),
+        stream: requiresStream(grade) ? sectionStream : 'General',
+      }, authConfig())
+      if (!data?.section?.id) throw new Error(t('The section could not be saved.'))
       setWorkspace((current) => current && ({
         ...current,
-        subjectSlots: current.subjectSlots.map((subject) => (
-          Number(subject.subjectId) === Number(slot.subjectId)
-            ? {
-              ...subject,
-              teacherId: teacherId || null,
-              teacherName: assignedTeacher?.name || null,
-            }
-            : subject
-        )),
+        sections: current.sections.some((section) => Number(section.id) === Number(data.section.id))
+          ? current.sections
+          : [...current.sections, data.section],
       }))
+      setSectionId(String(data.section.id))
+      setSectionStream(data.section.stream || '')
+      if (data.created) toast.success(t('Section added to the active academic year.'))
+    } catch (error) {
+      toastApiError(error, 'Unable to save the selected section.', t)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const saveSectionStream = async (value) => {
+    const stream = normalizeStream(value)
+    if (!stream) return
+    if (!sectionId) {
+      setSectionStream(stream)
+      await load(grade, '', false, '', '', stream)
+      return
+    }
+    const currentSection = sections.find((section) => String(section.id) === String(sectionId))
+    if (currentSection && streams.includes(currentSection.stream)) {
+      if (currentSection.stream === stream) return
+      const sibling = sections.find((section) => (
+        section.gradeLevel === grade
+        && section.sectionName === currentSection.sectionName
+        && section.stream === stream
+      ))
+      setSectionStream(stream)
+      setSectionId(sibling ? String(sibling.id) : '')
+      if (!sibling) await load(grade, '', false, '', '', stream)
+      return
+    }
+    setBusy('section-stream')
+    try {
+      const { data } = await axios.put(`/api/vice-principal/sections/${sectionId}/stream`, { stream }, authConfig())
+      setSectionStream(stream)
+      setSectionId(String(data.sectionId || sectionId))
+      await load(grade, String(data.sectionId || sectionId), false, '', '', stream)
+      toast.success(t('Section stream saved.'))
+    } catch (error) {
+      toastApiError(error, 'Unable to save the section stream.', t)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const assignSubject = async (slot, teacherId) => {
+    setBusy(`subject-${slot.subjectId}`)
+    try {
+      const { data } = await axios.put(
+        `/api/vice-principal/sections/${sectionId}/subjects/${slot.subjectId}`,
+        {
+          teacherId: teacherId || null,
+          stream: requiresStream(grade) ? normalizeStream(sectionStream) || streams[0] : sectionStream,
+        },
+        authConfig(),
+      )
+      if (data.sectionId && String(data.sectionId) !== sectionId) {
+        setSectionId(String(data.sectionId))
+      }
       toast.success(t(teacherId ? 'Subject teacher assigned.' : 'Subject assignment removed.'))
-      await load(grade, sectionId)
+      const assignedSectionId = String(data.sectionId || sectionId)
+      setSectionStream(data.stream || sectionStream)
+      await load(grade, assignedSectionId, true, '', '', data.stream || sectionStream)
     } catch (error) {
       toastApiError(error, 'Unable to save the subject teacher assignment.', t)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const saveCurriculumSubject = async (event) => {
+    event.preventDefault()
+    if (requiresStream(grade) && !streams.includes(curriculumStream)) {
+      toast.error(t('Select a stream before registering or viewing Grade 11 or Grade 12 subjects.'))
+      return
+    }
+    setBusy('curriculum')
+    try {
+      await axios.post('/api/vice-principal/curriculum', {
+        gradeLevel: grade,
+        stream: requiresStream(grade) ? curriculumStream : 'General',
+        subjectName: curriculumForm.subjectName,
+        department: curriculumForm.department,
+        weeklyPeriods: Number(curriculumForm.weeklyPeriods),
+      }, authConfig())
+      toast.success(t('Curriculum subject saved.'))
+      setCurriculumForm({ subjectName: '', department: '', weeklyPeriods: '4' })
+      await load(grade, '', false, '', '', curriculumStream)
+    } catch (error) {
+      toastApiError(error, 'Unable to save the curriculum subject.', t)
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const deleteCurriculumSubject = async (subject) => {
+    if (!window.confirm(t('Delete this curriculum subject?'))) return
+    setBusy(`curriculum-delete-${subject.subjectId}`)
+    try {
+      await axios.delete(`/api/vice-principal/curriculum/${subject.subjectId}`, {
+        ...authConfig(),
+        data: {
+          gradeLevel: grade,
+          stream: requiresStream(grade) ? curriculumStream : 'General',
+        },
+      })
+      toast.success(t('Curriculum subject deleted.'))
+      await load(grade, '', false, '', '', curriculumStream)
+    } catch (error) {
+      toastApiError(error, 'Unable to delete the curriculum subject.', t)
     } finally {
       setBusy('')
     }
@@ -124,86 +403,92 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview' }) {
     }
   }
 
-  const saveCurriculumSubject = async (event) => {
-    event.preventDefault()
-    setBusy('curriculum')
-    try {
-      await axios.post('/api/vice-principal/curriculum', {
-        gradeLevel: grade,
-        subjectName: curriculumForm.subjectName,
-        department: curriculumForm.department,
-        weeklyPeriods: Number(curriculumForm.weeklyPeriods),
-      }, authConfig())
-      toast.success(t('Curriculum subject saved.'))
-      setCurriculumForm({ subjectName: '', department: '', weeklyPeriods: '4' })
-      await load(grade, sectionId)
-    } catch (error) {
-      toastApiError(error, 'Unable to save the curriculum subject.', t)
-    } finally {
-      setBusy('')
-    }
-  }
-
-  const initializeCurriculum = async () => {
-    setBusy('curriculum-init')
-    try {
-      await axios.post('/api/vice-principal/curriculum/initialize', {}, authConfig())
-      toast.success(t('Default curriculum subjects initialized.'))
-      await load(grade, sectionId)
-    } catch (error) {
-      toast.error(t(error.response?.data?.message || 'Unable to initialize the default curriculum.'))
-    } finally {
-      setBusy('')
-    }
-  }
-
-  const matchesSubjectDepartment = (teacher, slot) => {
-    const specialization = String(teacher.specialization || '').toLowerCase().trim()
-    const subject = String(slot.name || '').toLowerCase().trim()
-    const department = String(slot.department || '').toLowerCase().trim()
-    if (!specialization) return false
-    return specialization.includes(subject) || subject.includes(specialization)
-      || department && (specialization.includes(department) || department.includes(specialization))
-  }
-
-  const getTeacherOptions = (slot) => {
-    const matchingTeachers = teachers.filter((teacher) => matchesSubjectDepartment(teacher, slot))
-    const eligible = matchingTeachers.length ? matchingTeachers : teachers
-    const assignedTeacher = teachers.find((teacher) => Number(teacher.id) === Number(slot.teacherId))
-    return assignedTeacher && !eligible.some((teacher) => Number(teacher.id) === Number(assignedTeacher.id))
-      ? [...eligible, assignedTeacher]
-      : eligible
-  }
-
   const isOverview = view === 'overview'
-  const isWorkload = view === 'teacher-workloads'
   const isHomeroom = view === 'homeroom-management'
   const title = isOverview ? 'Academic Overview'
-    : isWorkload ? 'Teacher Workload & Schedule Overview'
+    : isWorkload ? (view === 'teacher-assignments' ? 'View Teacher Assignments' : 'Teacher Workload & Schedule Overview')
       : isHomeroom ? 'Homeroom Teacher Management'
-        : 'Teacher Section & Subject Assignment'
+        : isSubjectRegister ? 'Subject Register'
+        : isSubjectAssignments ? 'Subject Assignment'
+        : 'View Teacher Assignments'
 
   return (
-    <section className="space-y-5" aria-labelledby="academic-vp-heading">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="text-sm font-semibold text-primary-700">{t('Academic Vice Principal Workspace')}</p>
-          <h1 id="academic-vp-heading" className="mt-1 text-2xl font-bold text-slate-900">{t(title)}</h1>
-          <p className="mt-1 text-sm text-slate-500">{workspace?.academicYear
-            ? `${workspace.academicYear}${workspace.semester ? ` · ${t(workspace.semester)}` : ''}`
-            : t('Loading active academic year…')}</p>
+    <section className="mx-auto max-w-[1600px] space-y-6" aria-labelledby="academic-vp-heading">
+      <header className="flex flex-col gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:p-6">
+        <div className="flex items-center gap-4">
+          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-primary-50 text-primary-800">
+            <GraduationCap className="h-6 w-6" aria-hidden="true" />
+          </div>
+          <div>
+            <p className="text-xs font-bold uppercase tracking-[0.12em] text-primary-700">{t('Academic Vice Principal Workspace')}</p>
+            <h1 id="academic-vp-heading" className="mt-1 text-xl font-bold text-slate-900 sm:text-2xl">{t(title)}</h1>
+          </div>
         </div>
-        {!isOverview && !isWorkload && <label className="w-full max-w-[220px] text-sm font-medium text-slate-700">{t('Grade Level')}
-          <select value={grade} onChange={(event) => {
-            setGrade(event.target.value)
-            const first = sections.find((section) => section.gradeLevel === event.target.value)
-            setSectionId(first ? String(first.id) : '')
-            setShowSubjectAssignments(false)
-          }} className={inputClass}>
-            {grades.map((item) => <option key={item} value={item}>{t(item)}</option>)}
-          </select>
-        </label>}
+        <div className="inline-flex w-fit items-center gap-2 rounded-full bg-slate-50 px-3 py-2 text-sm font-medium text-slate-600 ring-1 ring-inset ring-slate-200">
+          <CalendarDays className="h-4 w-4 text-primary-700" aria-hidden="true" />
+          <span>{workspace?.academicYear
+            ? `${workspace.academicYear}${workspace.semester ? ` · ${t(workspace.semester)}` : ''}`
+            : t('Loading active academic year…')}</span>
+        </div>
       </header>
+
+      {loading && workspace && <p role="status" className="inline-flex items-center gap-2 text-sm font-medium text-primary-700">
+        <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />{t('Refreshing…')}
+      </p>}
+
+      {!isOverview && !isWorkload && <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+        <div className={isSubjectRegister && !requiresStream(grade) ? 'max-w-xl' : 'grid gap-4 sm:grid-cols-2 lg:grid-cols-3'}>
+          <label className="block text-sm font-semibold text-slate-700">
+            <span className="mb-1.5 flex items-center gap-2"><GraduationCap className="h-4 w-4 text-primary-700" aria-hidden="true" />{t('Grade Level')}</span>
+            <select value={grade} disabled={loading || busy === 'section' || isSubjectRegister && busy === 'curriculum'} onChange={(event) => {
+              const nextGrade = event.target.value
+              setGrade(nextGrade)
+              if (isSubjectRegister) {
+                setCurriculumStream(requiresStream(nextGrade) ? '' : 'General')
+                return
+              }
+              const nextGradeSections = sections.filter((section) => section.gradeLevel === nextGrade)
+              const nextStream = requiresStream(nextGrade)
+                ? normalizeStream(nextGradeSections.find((section) => normalizeStream(section.stream))?.stream)
+                  || normalizeStream(sectionStream)
+                  || streams[0]
+                : 'General'
+              const first = requiresStream(nextGrade)
+                ? nextGradeSections.find((section) => normalizeStream(section.stream) === nextStream)
+                  || nextGradeSections.find((section) => isLegacySectionStream(section.stream))
+                  || null
+                : nextGradeSections[0] || null
+              setSectionId(first ? String(first.id) : '')
+              setSectionStream(nextStream)
+              load(nextGrade, first ? String(first.id) : '', false, '', '', nextStream)
+            }} className={`${inputClass} h-12 rounded-xl transition focus:border-primary-500 focus:ring-4 focus:ring-primary-100 disabled:cursor-not-allowed disabled:bg-slate-50`}>
+              {grades.map((item) => <option key={item} value={item}>{t(item)}</option>)}
+            </select>
+          </label>
+          {isSubjectRegister && requiresStream(grade) && <label className="block text-sm font-semibold text-slate-700">
+            <span className="mb-1.5 flex items-center gap-2"><BookOpen className="h-4 w-4 text-primary-700" aria-hidden="true" />{t('Stream')}</span>
+            <select required value={curriculumStream} disabled={loading || busy === 'curriculum'} onChange={(event) => setCurriculumStream(event.target.value)} className={`${inputClass} h-12 rounded-xl transition focus:border-primary-500 focus:ring-4 focus:ring-primary-100 disabled:cursor-not-allowed disabled:bg-slate-50`}>
+              <option value="">{t('Select a stream')}</option>
+              {streams.map((stream) => <option key={stream} value={stream}>{t(stream)}</option>)}
+            </select>
+          </label>}
+          {isSubjectAssignments && requiresStream(grade) && <label className="block text-sm font-semibold text-slate-700">
+            <span className="mb-1.5 flex items-center gap-2"><BookOpen className="h-4 w-4 text-primary-700" aria-hidden="true" />{t('Stream')}</span>
+            <select required value={sectionStream} disabled={loading || busy === 'section' || busy === 'section-stream'} onChange={(event) => saveSectionStream(event.target.value)} className={`${inputClass} h-12 rounded-xl transition focus:border-primary-500 focus:ring-4 focus:ring-primary-100 disabled:cursor-not-allowed disabled:bg-slate-50`}>
+              <option value="">{t('Select a stream')}</option>
+              {streams.map((stream) => <option key={stream} value={stream}>{t(stream)}</option>)}
+            </select>
+          </label>}
+          {!isSubjectRegister && <label className="block text-sm font-semibold text-slate-700">
+            <span className="mb-1.5 flex items-center gap-2"><Users className="h-4 w-4 text-primary-700" aria-hidden="true" />{t('Section')}</span>
+            <select value={sectionId} disabled={loading || busy === 'section'} onChange={(event) => selectSection(event.target.value)} className={`${inputClass} h-12 rounded-xl transition focus:border-primary-500 focus:ring-4 focus:ring-primary-100 disabled:cursor-not-allowed disabled:bg-slate-50`}>
+              <option value="">{t('Select a section')}</option>
+              {gradeSections.map((section) => <option key={section.id} value={section.id}>{t(section.sectionName)}</option>)}
+              {virtualSectionChoices.map((name) => <option key={`new-${name}`} value={`new:${name}`}>{name}</option>)}
+            </select>
+          </label>}
+        </div>
+      </div>}
 
       {loading && !workspace
         ? <p role="status" className="rounded-lg border border-slate-200 bg-white p-5 text-sm text-slate-500">{t('Loading the academic director workspace…')}</p>
@@ -212,149 +497,298 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview' }) {
             <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
               <MetricCard label={t('Total Sections')} value={stats.totalSections || 0} icon={GraduationCap} />
               <MetricCard label={t('Unassigned Subject Slots')} value={stats.unassignedSubjectSlots || 0} icon={BookOpen} />
-              <MetricCard label={t('Teachers Near Period Limit')} value={stats.teachersNearPeriodLimit || 0} icon={Users} />
+              <MetricCard label={t('Teachers Near Workload Target')} value={stats.teachersNearPeriodLimit || 0} icon={Users} />
               <MetricCard label={t('Sections Without Homeroom Teachers')} value={stats.sectionsWithoutHomeroomTeachers || 0} icon={CalendarDays} />
             </div>
-            <div className="rounded-lg border border-slate-200 bg-white shadow-panel">
-              <div className="border-b border-slate-200 px-4 py-3"><h2 className="font-bold text-slate-900">{t('Section overview')}</h2></div>
-              <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-left text-sm">
-                <thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-4 py-3">{t('Grade Level')}</th><th className="px-4 py-3">{t('Section')}</th><th className="px-4 py-3">{t('Homeroom Teacher')}</th></tr></thead>
-                <tbody className="divide-y divide-slate-100">{sections.map((section) => <tr key={section.id}>
-                  <td className="px-4 py-3">{t(section.gradeLevel)}</td><td className="px-4 py-3">{t(section.sectionName)}</td>
-                  <td className="px-4 py-3">{section.homeroomTeacherName || t('Unassigned')}</td>
-                </tr>)}
-                  {!sections.length && <tr><td colSpan="3" className="px-4 py-8 text-center text-slate-500">{t('No active sections are configured for the current academic year.')}</td></tr>}
-                </tbody>
-              </table></div>
-            </div>
           </div>
-          : <div className="space-y-4">
-            {!isWorkload && <label className="block max-w-sm text-sm font-medium text-slate-700">{t('Section')}
-              <select value={sectionId} onChange={(event) => {
-                setSectionId(event.target.value)
-                setShowSubjectAssignments(false)
-              }} className={inputClass}>
-                <option value="">{t('Select a section')}</option>
-                {gradeSections.map((section) => <option key={section.id} value={section.id}>{t(section.sectionName)}</option>)}
-              </select>
-            </label>}
-            {!selectedSection && !isWorkload
-              ? <p className="rounded-lg border border-slate-200 bg-white p-5 text-sm text-slate-600">{t('No active sections are configured for this grade in the current academic year.')}</p>
+          : <div className="space-y-5">
+            {!selectedSection && !isWorkload && !isSubjectRegister && !isSubjectAssignments
+              ? <div className="rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 px-5 py-8 text-center">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-white text-primary-700 shadow-sm"><Users className="h-5 w-5" aria-hidden="true" /></div>
+                <p className="mt-3 font-semibold text-slate-800">{t('Select a section')}</p>
+                <p className="mx-auto mt-1 max-w-lg text-sm leading-6 text-slate-600">{t('Select a section to manage assignments. New A–Z sections are saved to the database when selected.')}</p>
+              </div>
               : <>
-                {(isHomeroom || !isWorkload) && <article className="rounded-lg border border-primary-100 bg-white p-5 shadow-panel">
-                  <div className="flex flex-wrap items-start justify-between gap-4">
-                    <div><p className="text-xs font-semibold uppercase tracking-wide text-primary-700">{t('Homeroom Teacher')}</p>
-                      <h2 className="mt-1 text-lg font-bold text-slate-900">{t(selectedSection.gradeLevel)} · {t(selectedSection.sectionName)}</h2>
-                      <p className="mt-1 text-sm text-slate-600">{t('A teacher may be assigned as homeroom teacher for only one section per academic year.')}</p>
+                {!isWorkload && !isSubjectAssignments && !isSubjectRegister && <article className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+                  <div className="border-b border-slate-100 bg-gradient-to-r from-primary-50/80 to-white px-5 py-5 sm:px-6">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div className="flex items-start gap-3">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-primary-800 shadow-sm ring-1 ring-primary-100">
+                          <Users className="h-5 w-5" aria-hidden="true" />
+                        </div>
+                        <div>
+                          <p className="text-xs font-bold uppercase tracking-[0.1em] text-primary-700">{t('Homeroom Teacher')}</p>
+                          <h2 className="mt-1 text-lg font-bold text-slate-900">{t(selectedSection.gradeLevel)} · {t(selectedSection.sectionName)}</h2>
+                          <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">{t('Teachers may be assigned as homeroom teacher to multiple sections across grades.')}</p>
+                        </div>
+                      </div>
+                      <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold ${selectedSection.homeroomTeacherId ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                        <span className={`h-1.5 w-1.5 rounded-full ${selectedSection.homeroomTeacherId ? 'bg-emerald-600' : 'bg-amber-600'}`} />
+                        {t(selectedSection.homeroomTeacherId ? 'Assigned' : 'Not assigned')}
+                      </span>
                     </div>
-                    <label className="inline-flex items-center gap-2 text-sm text-slate-700">
-                      <input type="checkbox" checked={showAllTeachers} onChange={(event) => setShowAllTeachers(event.target.checked)} />
-                      {t('Show all eligible teachers')}
-                    </label>
                   </div>
-                  <div className="mt-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
-                    <label className="block text-sm font-medium text-slate-700">{t('Assign Homeroom Teacher')}
-                      <select disabled={busy === 'homeroom'} value={selectedSection.homeroomTeacherId || ''} onChange={(event) => assignHomeroom(event.target.value)} className={inputClass}>
+                  <div className="grid gap-4 p-5 sm:p-6 lg:grid-cols-[minmax(0,1fr)_minmax(220px,0.65fr)]">
+                    <label className="block text-sm font-semibold text-slate-700">{t('Assign Homeroom Teacher')}
+                      <select disabled={busy === 'homeroom' || loading} value={selectedSection.homeroomTeacherId || ''} onChange={(event) => assignHomeroom(event.target.value)} className={`${inputClass} h-12 rounded-xl transition focus:border-primary-500 focus:ring-4 focus:ring-primary-100 disabled:cursor-not-allowed disabled:bg-slate-50`}>
                         <option value="">{t('No homeroom teacher assigned')}</option>
-                        {(workspace?.homeroomCandidates || [])
-                          .filter((teacher) => showAllTeachers || teacher.teachesSection || Number(teacher.id) === Number(selectedSection.homeroomTeacherId))
-                          .map((teacher) => <option key={teacher.id} value={teacher.id}>
-                            {teacher.name}{teacher.specialization ? ` (${teacher.specialization})` : ''}{teacher.teachesSection ? ` · ${t('Teaching this section')}` : ''}
-                          </option>)}
+                        {(workspace?.homeroomCandidates || []).map((teacher) => <option key={teacher.id} value={teacher.id}>
+                          {teacher.name}{teacher.specialization ? ` (${teacher.specialization})` : ''}
+                        </option>)}
                       </select>
                     </label>
-                    <p className="self-end pb-2 text-sm text-slate-600">{selectedSection.homeroomTeacherName || t('No homeroom teacher assigned')}</p>
-                  </div>
-                </article>}
-
-                {!isWorkload && !isHomeroom && <button
-                  type="button"
-                  aria-expanded={showSubjectAssignments}
-                  aria-controls="curriculum-subject-assignments"
-                  onClick={() => setShowSubjectAssignments((current) => !current)}
-                  className="inline-flex h-10 items-center gap-2 rounded-md bg-primary-800 px-4 text-sm font-semibold text-white hover:bg-primary-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2"
-                >
-                  {t(showSubjectAssignments ? 'Hide Subject Assignments' : 'Load Subject Assignments')}
-                  <ChevronDown className={`h-4 w-4 transition-transform duration-200 ${showSubjectAssignments ? 'rotate-180' : ''}`} />
-                </button>}
-
-                {!isWorkload && !isHomeroom && <div
-                  id="curriculum-subject-assignments"
-                  aria-hidden={!showSubjectAssignments}
-                  className={`grid transition-[grid-template-rows,opacity] duration-300 ease-in-out ${showSubjectAssignments ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}
-                >
-                  <div inert={!showSubjectAssignments} className="min-h-0 overflow-hidden">
-                    <article className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-panel">
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-4"><div><h2 className="font-bold text-slate-900">{t('Curriculum subject assignments')}</h2>
-                    <p className="mt-1 text-sm text-slate-500">{t('Teacher weekly loads include assignments across every section in the active academic year. Maximum: {limit} periods.', { limit: workspace?.maxWeeklyPeriods || 24 })}</p>
-                    <p className="mt-1 text-xs text-slate-500">{t('Default subjects use 4 periods per week; adjust them to match your school curriculum.')}</p>
-                  </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button type="button" disabled={busy !== ''} onClick={initializeCurriculum} className="inline-flex h-9 items-center gap-2 rounded-md border border-primary-200 px-3 text-sm font-semibold text-primary-800 disabled:opacity-50"><ListPlus className="h-4 w-4" />{t(busy === 'curriculum-init' ? 'Initializing…' : 'Initialize Grades 9–12 subjects')}</button>
+                    <div className="flex min-h-[76px] items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
+                      <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${selectedSection.homeroomTeacherName ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-500'}`}>
+                        <Users className="h-5 w-5" aria-hidden="true" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{t('Current homeroom teacher')}</p>
+                        <p className="mt-1 truncate text-sm font-semibold text-slate-900">
+                          {busy === 'homeroom' ? t('Saving…') : selectedSection.homeroomTeacherName || t('No homeroom teacher assigned')}
+                        </p>
+                      </div>
                     </div>
                   </div>
-                  <form onSubmit={saveCurriculumSubject} className="grid gap-3 border-b border-slate-200 p-4 sm:grid-cols-4">
-                    <label className="text-sm font-medium text-slate-700">{t('Add curriculum subject')}<input required maxLength={100} value={curriculumForm.subjectName} onChange={(event) => setCurriculumForm((current) => ({ ...current, subjectName: event.target.value }))} className={inputClass} /></label>
-                    <label className="text-sm font-medium text-slate-700">{t('Department / Specialization')}<input maxLength={100} value={curriculumForm.department} onChange={(event) => setCurriculumForm((current) => ({ ...current, department: event.target.value }))} className={inputClass} /></label>
-                    <label className="text-sm font-medium text-slate-700">{t('Weekly Periods')}<input required type="number" min="1" max="40" value={curriculumForm.weeklyPeriods} onChange={(event) => setCurriculumForm((current) => ({ ...current, weeklyPeriods: event.target.value }))} className={inputClass} /></label>
-                    <button disabled={busy === 'curriculum'} className="mt-6 inline-flex h-10 items-center justify-center gap-2 rounded-md bg-primary-800 px-3 text-sm font-semibold text-white disabled:opacity-50"><Save className="h-4 w-4" />{t(busy === 'curriculum' ? 'Saving…' : 'Save Curriculum')}</button>
-                  </form>
-                  <div id="curriculum-subject-details" className="overflow-x-auto"><table className="w-full min-w-[760px] text-left text-sm">
-                    <thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-4 py-3">{t('Subject')}</th><th className="px-4 py-3">{t('Weekly Periods')}</th><th className="px-4 py-3">{t('Teacher')}</th><th className="px-4 py-3">{t('Assignment')}</th></tr></thead>
-                    <tbody className="divide-y divide-slate-100">{subjectSlots.map((slot) => {
-                      const options = getTeacherOptions(slot)
-                      return <React.Fragment key={slot.subjectId}>
-                        <tr>
-                          <td className="px-4 py-3 font-semibold text-slate-900">{t(slot.name)}</td>
-                          <td className="px-4 py-3 tabular-nums">{slot.weeklyPeriods}</td>
-                          <td className="px-4 py-3">
-                            <div className="flex items-center gap-2">
-                              <select disabled={busy === `subject-${slot.subjectId}`} value={slot.teacherId || ''} onChange={(event) => assignSubject(slot, event.target.value)} className="h-10 min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 text-sm">
-                                <option value="">{t('Unassigned')}</option>
-                                {options.map((teacher) => <option key={teacher.id} value={teacher.id}>
-                                  {teacher.name}{teacher.specialization ? ` (${teacher.specialization})` : ''} - {teacher.currentPeriods}/{workspace?.maxWeeklyPeriods || 24} {t('periods')}
-                                </option>)}
-                              </select>
-                              {slot.teacherId && <button type="button" disabled={busy === `subject-${slot.subjectId}`} onClick={() => assignSubject(slot, '')} aria-label={`${t('Clear assignment for')} ${t(slot.name)}`} title={t('Clear assignment')} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-rose-200 text-rose-700 hover:bg-rose-50 disabled:opacity-50"><Trash2 className="h-4 w-4" /></button>}
-                            </div>
-                          </td>
-                          <td className="px-4 py-3">
-                            <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${slot.teacherName ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
-                              {slot.teacherName || t('Unassigned')}
-                            </span>
-                          </td>
-                        </tr>
-                        {slot.department && <tr>
-                          <td colSpan="4" className="px-4 pb-3 pt-0 text-xs text-slate-500">{t(slot.department)}</td>
-                        </tr>}
-                      </React.Fragment>
-                    })}
-                      {!subjectSlots.length && <tr><td colSpan="4" className="px-4 py-8 text-center text-slate-500">{t('No curriculum subjects are configured for this grade. Add a subject below to create its curriculum slot.')}</td></tr>}
-                    </tbody>
-                  </table>                  </div>
-                  <p className="border-t border-slate-100 px-4 py-3 text-xs text-slate-500">{t('Teacher changes save automatically when selected. Clearing an assignment frees the teacher’s periods immediately.')}</p>
-                    </article>
-                  </div>
-                </div>}
-
-                {isWorkload && <article className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-panel">
-                  <div className="border-b border-slate-200 px-4 py-4"><h2 className="font-bold text-slate-900">{t('Weekly teacher workload')}</h2><p className="mt-1 text-sm text-slate-500">{t('Teachers near the maximum are highlighted. School limit: {limit} periods/week.', { limit: workspace?.maxWeeklyPeriods || 24 })}</p></div>
-                  <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left text-sm">
-                    <thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-4 py-3">{t('Teacher')}</th><th className="px-4 py-3">{t('Weekly Load')}</th><th className="px-4 py-3">{t('Assigned Sections & Subjects')}</th></tr></thead>
-                    <tbody className="divide-y divide-slate-100">{teachers.map((teacher) => {
-                      const periods = Number(teacher.currentPeriods)
-                      const near = periods >= (workspace?.maxWeeklyPeriods || 24) * 0.8
-                      const items = sectionLoads.get(Number(teacher.id)) || []
-                      return <tr key={teacher.id} className={near ? 'bg-amber-50/60' : ''}>
-                        <td className="px-4 py-3"><p className="font-semibold text-slate-900">{teacher.name}</p><p className="text-xs text-slate-500">{teacher.specialization || t('No specialization recorded')}</p></td>
-                        <td className={`px-4 py-3 font-bold tabular-nums ${near ? 'text-amber-800' : 'text-slate-700'}`}>{periods}/{workspace?.maxWeeklyPeriods || 24} {t('periods')}</td>
-                        <td className="px-4 py-3">{items.length ? items.map((item, index) => <span key={`${item.sectionName}-${item.subject}-${index}`} className="mr-2 inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs text-slate-700">{t(item.gradeLevel)} · {t(item.sectionName)} · {t(item.subject)} ({item.weeklyPeriods})</span>) : <span className="text-slate-500">{t('No subject assignments')}</span>}</td>
-                      </tr>
-                    })}
-                      {!teachers.length && <tr><td colSpan="3" className="px-4 py-8 text-center text-slate-500">{t('No active teachers are registered.')}</td></tr>}
-                    </tbody>
-                  </table></div>
                 </article>}
+
+                {isSubjectAssignments && <article className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+                  <div className="flex flex-col gap-3 border-b border-slate-200 bg-slate-50/70 px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+                    <div className="flex items-center gap-3">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary-50 text-primary-800">
+                        <BookOpen className="h-5 w-5" aria-hidden="true" />
+                      </div>
+                      <div>
+                        <h2 className="font-bold text-slate-900">{t('Curriculum subject assignments')}</h2>
+                        <p className="mt-1 text-sm text-slate-600">{t('Teacher changes save automatically when selected.')}</p>
+                      </div>
+                    </div>
+                    <span className="inline-flex w-fit items-center rounded-full bg-primary-50 px-3 py-1.5 text-xs font-semibold text-primary-800">
+                      {assignmentContextLabel}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[760px] text-left text-sm">
+                      <thead className="bg-white text-xs uppercase tracking-wide text-slate-500">
+                        <tr>
+                          <th className="px-5 py-3">{t('Subject')}</th>
+                          <th className="px-5 py-3">{t('Weekly Periods')}</th>
+                          <th className="px-5 py-3">{t('Teacher')}</th>
+                          <th className="px-5 py-3">{t('Assignment')}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {subjectSlots.map((slot) => (
+                          <tr key={slot.subjectId} className="transition-colors hover:bg-slate-50/80">
+                            <td className="px-5 py-4 font-semibold text-slate-900">{t(slot.name)}</td>
+                            <td className="px-5 py-4 tabular-nums text-slate-600">{slot.weeklyPeriods}</td>
+                            <td className="px-5 py-4">
+                              <select
+                                aria-label={`${t('Assign teacher')} ${t(slot.name)}`}
+                                disabled={!selectedSection || loading || busy === `subject-${slot.subjectId}`}
+                                value={slot.teacherId || ''}
+                                onChange={(event) => assignSubject(slot, event.target.value)}
+                                className="h-10 w-full min-w-[280px] rounded-xl border border-slate-300 bg-white px-3 text-sm outline-none transition focus:border-primary-500 focus:ring-4 focus:ring-primary-100 disabled:cursor-not-allowed disabled:bg-slate-50"
+                              >
+                                <option value="">{t('Unassigned')}</option>
+                                {teachers.map((teacher) => (
+                                  <option key={teacher.id} value={teacher.id}>
+                                    {teacher.name} · {t(teacher.singleSubject || teacher.specialization || 'No subject assigned')}{teacher.specialization ? ` (${teacher.specialization})` : ''} · {teacher.currentPeriods} {t('periods')}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                            <td className="px-5 py-4">
+                              <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${slot.teacherName ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
+                                {slot.teacherName || t('Unassigned')}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                        {!subjectSlots.length && <tr>
+                          <td colSpan="4" className="px-5 py-10 text-center text-slate-500">
+                            {t('No curriculum subjects are configured for this grade.')}
+                          </td>
+                        </tr>}
+                      </tbody>
+                    </table>
+                  </div>
+                </article>}
+
+                {isSubjectRegister && <>
+                  <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+                    <div className="mb-5">
+                      <h2 className="font-bold text-slate-900">{t('Register curriculum subject')}</h2>
+                      <p className="mt-1 text-sm text-slate-600">{t('Add a subject to the selected grade curriculum.')}</p>
+                    </div>
+                    <form onSubmit={saveCurriculumSubject} className="grid gap-4 sm:grid-cols-2 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1.25fr)_minmax(130px,0.7fr)_auto] xl:items-end">
+                      <label className="block text-sm font-semibold text-slate-700">
+                        {t('Subject Name')}
+                        <input required maxLength={100} value={curriculumForm.subjectName} onChange={(event) => setCurriculumForm((current) => ({ ...current, subjectName: event.target.value }))} className={`${inputClass} h-11 rounded-xl`} />
+                      </label>
+                      <label className="block text-sm font-semibold text-slate-700">
+                        {t('Department / Specialization')}
+                        <input maxLength={100} value={curriculumForm.department} onChange={(event) => setCurriculumForm((current) => ({ ...current, department: event.target.value }))} className={`${inputClass} h-11 rounded-xl`} />
+                      </label>
+                      <label className="block text-sm font-semibold text-slate-700">
+                        {t('Weekly Periods')}
+                        <input required type="number" min="1" max="40" value={curriculumForm.weeklyPeriods} onChange={(event) => setCurriculumForm((current) => ({ ...current, weeklyPeriods: event.target.value }))} className={`${inputClass} h-11 rounded-xl`} />
+                      </label>
+                      <button disabled={busy === 'curriculum' || loading || requiresStream(grade) && !streams.includes(curriculumStream)} className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-primary-800 px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-primary-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50">
+                        {busy === 'curriculum' ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <BookOpen className="h-4 w-4" />}
+                        {t(busy === 'curriculum' ? 'Saving…' : 'Register Subject')}
+                      </button>
+                    </form>
+                  </article>
+
+                  <article className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+                    <div className="border-b border-slate-200 bg-slate-50/70 px-5 py-4 sm:px-6">
+                      <h2 className="font-bold text-slate-900">{t('Registered curriculum subjects')}</h2>
+                      <p className="mt-1 text-sm text-slate-600">{t(grade)}{requiresStream(grade) && streams.includes(curriculumStream) ? ` · ${t(curriculumStream)}` : ''} · {curriculumSubjects.length} {t('subjects')}</p>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full min-w-[840px] text-left text-sm">
+                        <thead className="bg-white text-xs uppercase tracking-wide text-slate-500">
+                          <tr>
+                            <th className="px-5 py-3">{t('Subject')}</th>
+                            <th className="px-5 py-3">{t('Department / Specialization')}</th>
+                            <th className="px-5 py-3">{t('Stream')}</th>
+                            <th className="px-5 py-3">{t('Weekly Periods')}</th>
+                            <th className="px-5 py-3 text-right">{t('Actions')}</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {curriculumSubjects.map((subject) => (
+                            <tr key={subject.subjectId} className="transition-colors hover:bg-slate-50/80">
+                              <td className="px-5 py-4 font-semibold text-slate-900">{t(subject.name)}</td>
+                              <td className="px-5 py-4 text-slate-600">{subject.department || '—'}</td>
+                              <td className="px-5 py-4">
+                                <span className="inline-flex rounded-full bg-primary-50 px-2.5 py-1 text-xs font-medium text-primary-800">
+                                  {requiresStream(grade) ? t(subject.stream) : '—'}
+                                </span>
+                              </td>
+                              <td className="px-5 py-4 tabular-nums text-slate-600">{subject.weeklyPeriods}</td>
+                              <td className="px-5 py-4 text-right">
+                                <button
+                                  type="button"
+                                  disabled={loading || busy === 'curriculum' || busy.startsWith('curriculum-delete-')}
+                                  onClick={() => deleteCurriculumSubject(subject)}
+                                  aria-label={`${t('Delete')} ${t(subject.name)}`}
+                                  title={t('Delete')}
+                                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-rose-200 text-rose-700 transition hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                  {busy === `curriculum-delete-${subject.subjectId}`
+                                    ? <LoaderCircle className="h-4 w-4 animate-spin" />
+                                    : <Trash2 className="h-4 w-4" aria-hidden="true" />}
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                          {!curriculumSubjects.length && <tr>
+                            <td colSpan="5" className="px-5 py-10 text-center text-slate-500">
+                              {requiresStream(grade) && !streams.includes(curriculumStream)
+                                ? t('Select a stream before registering or viewing Grade 11 or Grade 12 subjects.')
+                                : t('No curriculum subjects are configured for this grade.')}
+                            </td>
+                          </tr>}
+                        </tbody>
+                      </table>
+                    </div>
+                  </article>
+                </>}
+
+                {isWorkload && <>
+                  <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+                    <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="font-bold text-slate-900">{t('Filter teacher assignments')}</h2>
+                        <p className="mt-1 text-sm text-slate-500">{t('Filter by academic period, teacher, and assigned class.')}</p>
+                      </div>
+                      <button type="button" onClick={resetWorkloadFilters} className="inline-flex h-10 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2">
+                        {t('Reset Filters')}
+                      </button>
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6">
+                      <label className="block text-xs font-semibold text-slate-600">
+                        {t('Academic Year')}
+                        <select value={workloadAcademicYearId || workspace?.activeAcademicYearId || ''} onChange={(event) => {
+                          setWorkloadAcademicYearId(event.target.value)
+                          setWorkloadSemester('all')
+                        }} className={inputClass}>
+                          {(workspace?.academicYears || []).map((year) => <option key={year.id} value={year.id}>
+                            {year.name}{year.isActive ? ` (${t('Active')})` : ''}
+                          </option>)}
+                        </select>
+                      </label>
+                      <label className="block text-xs font-semibold text-slate-600">
+                        {t('Semester')}
+                        <select value={workloadSemester} onChange={(event) => setWorkloadSemester(event.target.value)} className={inputClass}>
+                          <option value="all">{t('All Semesters')}</option>
+                          {(selectedAcademicYear?.terms || []).map((term) => <option key={term.id} value={term.id}>{t(term.name)}</option>)}
+                        </select>
+                      </label>
+                      <label className="block text-xs font-semibold text-slate-600">
+                        {t('Grade Level')}
+                        <select value={workloadGrade} onChange={(event) => setWorkloadGrade(event.target.value)} className={inputClass}>
+                          <option value="">{t('All Grades')}</option>
+                          {grades.map((item) => <option key={item} value={item}>{t(item)}</option>)}
+                        </select>
+                      </label>
+                      <label className="block text-xs font-semibold text-slate-600">
+                        {t('Section')}
+                        <select value={workloadSection} onChange={(event) => setWorkloadSection(event.target.value)} className={inputClass}>
+                          <option value="">{t('All Sections')}</option>
+                          {workloadSectionChoices.map((name) => <option key={name} value={name}>{t('Section {name}', { name: t(name) })}</option>)}
+                        </select>
+                      </label>
+                      <label className="block text-xs font-semibold text-slate-600">
+                        {t('Subject')}
+                        <select value={workloadSubject} onChange={(event) => setWorkloadSubject(event.target.value)} className={inputClass}>
+                          <option value="">{t('All Subjects')}</option>
+                          {workloadSubjectChoices.map((subject) => <option key={subject} value={subject}>{t(subject)}</option>)}
+                        </select>
+                      </label>
+                      <label className="block text-xs font-semibold text-slate-600">
+                        {t('Workload Status')}
+                        <select value={workloadStatus} onChange={(event) => setWorkloadStatus(event.target.value)} className={inputClass}>
+                          <option value="">{t('All')}</option>
+                          <option value="under">{t('Under Target (< {limit} periods)', { limit: workspace?.maxWeeklyPeriods || 24 })}</option>
+                          <option value="over">{t('At / Over Target (≥ {limit} periods)', { limit: workspace?.maxWeeklyPeriods || 24 })}</option>
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+                  <article className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+                    <div className="border-b border-slate-200 px-4 py-4 sm:px-5">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <h2 className="font-bold text-slate-900">{t('Weekly teacher workload')}</h2>
+                          <p className="mt-1 text-sm text-slate-500">{t('The workload target is advisory and does not block assignments: {limit} periods per week.', { limit: workspace?.maxWeeklyPeriods || 24 })}</p>
+                        </div>
+                        <p className="rounded-full bg-primary-50 px-3 py-1.5 text-xs font-semibold text-primary-800">
+                          {t('Showing {teachers} teachers · Total {periods} periods', { teachers: filteredWorkloadRows.length, periods: filteredWorkloadPeriodTotal })}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-left text-sm">
+                      <thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-4 py-3">{t('Teacher')}</th><th className="px-4 py-3">{t('Weekly Load')}</th><th className="px-4 py-3">{t('Assigned Sections & Subjects')}</th></tr></thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredWorkloadRows.map(({ teacher, items, filteredLoad, totalLoad }) => {
+                          const target = Number(workspace?.maxWeeklyPeriods) || 24
+                          const atOrOverTarget = totalLoad >= target
+                          return <tr key={teacher.id} className={atOrOverTarget ? 'bg-amber-50/60' : ''}>
+                            <td className="px-4 py-3"><p className="font-semibold text-slate-900">{teacher.name}</p>{teacher.singleSubject && <p className="mt-1 text-xs font-semibold text-primary-700">{t('Subject')}: {t(teacher.singleSubject)}</p>}<p className="text-xs text-slate-500">{teacher.specialization || t('No specialization recorded')}</p></td>
+                            <td className={`px-4 py-3 font-bold tabular-nums ${atOrOverTarget ? 'text-amber-800' : 'text-slate-700'}`}>{filteredLoad} / {totalLoad} {t('periods')}</td>
+                            <td className="px-4 py-3">{items.length ? items.map((item, index) => <span key={`${item.sectionName}-${item.subject}-${index}`} className="mr-2 mb-1 inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs text-slate-700">{t(item.gradeLevel)} · {t(item.sectionName)} · {t(item.subject)} ({item.weeklyPeriods})</span>) : <span className="text-slate-500">{t('No subject assignments')}</span>}</td>
+                          </tr>
+                        })}
+                        {!filteredWorkloadRows.length && <tr><td colSpan="3" className="px-4 py-10 text-center">
+                          <p className="font-semibold text-slate-700">{t(teachers.length ? 'No assignments match the selected filters.' : 'No active teachers are registered.')}</p>
+                          <p className="mt-1 text-sm text-slate-500">{t('Try changing or resetting the filters.')}</p>
+                        </td></tr>}
+                      </tbody>
+                    </table></div>
+                  </article>
+                </>}
               </>}
           </div>}
     </section>

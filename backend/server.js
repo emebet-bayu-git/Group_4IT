@@ -29,7 +29,14 @@ app.get('/api/health', async (_req, res) => {
   } catch (error) {
     console.error('Health check could not reach the database:', error.message)
   }
-  res.json({ ok: true, status: 'healthy', database })
+  const ready = database === 'connected' && authenticationReady && workspaceReady
+  res.json({
+    ok: ready,
+    status: ready ? 'ready' : 'degraded',
+    database,
+    authenticationReady,
+    workspaceReady,
+  })
 })
 app.use('/api', (_req, res, next) => {
   if (authenticationReady && (_req.path.startsWith('/auth') || workspaceReady)) return next()
@@ -51,7 +58,7 @@ app.use((error, _req, res, _next) => {
   if (error instanceof multer.MulterError) return res.status(400).json({ message: error.message })
   if (error.status === 400) return res.status(400).json({ message: error.message })
   if (error.code === 'ER_BAD_FIELD_ERROR' || error.code === 'ER_NO_SUCH_TABLE') {
-    console.error('A database query failed because a required SIMS table or field is unavailable:', error.message)
+    console.error('A database query failed because a required SIMS table or field is unavailable:', error)
     return res.status(503).json({
       message: 'A required service is temporarily unavailable. Please try again later.',
     })
@@ -69,7 +76,7 @@ async function initializeDatabase() {
   try {
     await ensureAuthenticationSchema()
   } catch (error) {
-    console.error('Unable to prepare the SIMS authentication schema:', error.message)
+    console.error('Unable to prepare the SIMS authentication schema; authenticated API routes will remain unavailable:', error)
     return
   }
 
@@ -78,19 +85,21 @@ async function initializeDatabase() {
     workspaceReady = true
     console.log('SIMS admin workspace schema is ready.')
   } catch (error) {
-    console.error('Unable to prepare the SIMS admin workspace schema:', error.message)
+    console.error('Unable to prepare the SIMS admin workspace schema; workspace API routes will remain unavailable:', error)
   }
 
   if (workspaceReady) {
     try {
       await ensureLocalDefaultAdmin()
     } catch (error) {
-      console.error('Unable to initialize the local default administrator:', error.message)
+      console.error('Unable to initialize the local default administrator:', error)
     }
   }
   authenticationReady = true
-  authenticationReady = true
   console.log('SIMS authentication schema is ready.')
+  if (!workspaceReady) {
+    console.error('SIMS workspace readiness is false; check the schema initialization error above.')
+  }
 }
 
 initializeDatabase()

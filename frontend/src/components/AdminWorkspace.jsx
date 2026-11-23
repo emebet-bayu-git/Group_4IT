@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import axios from 'axios'
 import { toast } from 'react-hot-toast'
+import { Building2, GraduationCap, School, Users } from 'lucide-react'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 
@@ -19,25 +20,13 @@ const blankTerm = { academicYearId: '', name: '', startDate: '', endDate: '', is
 const blankSection = { gradeLevel: 'Grade 9', sectionName: '', isActive: true }
 const blankSchool = { school_id: '', school_name: '', school_code: '', region: '', zone: '', wereda: '', contact: '', contact_details: '', stamp_path: '', logo_path: '' }
 const blankRegisteredSchool = { name: '', code: '', region: '', zone: '', wereda: '', contactDetails: '', stamp: null, logo: null, stampPath: '', logoPath: '' }
-const registrationRoles = [
-  { role: 'School Admin', label: 'School Admin' },
-  { role: 'Registrar', label: 'Registrar' },
-]
 const blankUser = { name: '', email: '', role: 'School Admin', schoolId: '' }
-const userFilters = [
-  { label: 'All', role: null },
-  { label: 'School Admins', role: 'School Admin' },
-  { label: 'Teachers', role: 'Teacher' },
-  { label: 'Registrars', role: 'Registrar' },
-  { label: 'Students', role: 'Student' },
-  { label: 'Headmasters', role: 'Headmaster' },
-  { label: 'Vice Principals', role: 'Vice Principal' },
-  { label: 'Supervisors', role: 'Supervisor' },
-]
 const workspaceTitles = {
+  overview: 'System Overview',
   schools: 'Register School',
   'role-assign': 'Role Assign',
   'all-users': 'Register School Admin',
+  'view-users': 'View Users',
   'audit-logs': 'System Security & Audit Logs',
   infrastructure: 'Database & Infrastructure Setup',
   'system-access': 'System Enable/Disable',
@@ -77,8 +66,8 @@ export default function AdminWorkspace({ activeTask }) {
   const { t } = useTranslation()
   const [access, setAccess] = useState(null)
   const [users, setUsers] = useState([])
-  const [userFilter, setUserFilter] = useState('School Admins')
   const [schools, setSchools] = useState([])
+  const [systemOverview, setSystemOverview] = useState([])
   const [activityLogs, setActivityLogs] = useState([])
   const [newSchool, setNewSchool] = useState(blankRegisteredSchool)
   const [editingSchoolId, setEditingSchoolId] = useState(null)
@@ -123,15 +112,11 @@ export default function AdminWorkspace({ activeTask }) {
       setAccess(accessData)
       const granted = new Set(accessData.isSuperAdmin ? capabilities : accessData.permissions || [])
       const tasks = []
+      if (section === 'overview' && accessData.isSuperAdmin) {
+        tasks.push(request('get', '/system-overview').then(({ data }) => setSystemOverview(data)))
+      }
       if (section === 'schools' && accessData.isSuperAdmin) {
         tasks.push(request('get', '/schools').then(({ data }) => setSchools(data)))
-      }
-      if (section === 'all-users' && granted.has('users')) {
-        tasks.push((accessData.isSuperAdmin && section === 'all-users'
-          ? axios.get('/api/system-admin/school-admins', { headers: { Authorization: `Bearer ${readSessionToken()}` } })
-          : request('get', '/users')).then(({ data }) => {
-            setUsers(data.filter((user) => !accessData.isSuperAdmin || user.role === 'School Admin'))
-          }))
       }
       if (section === 'system-access' && accessData.isSuperAdmin) {
         tasks.push(axios.get('/api/system-admin/status', { headers: { Authorization: `Bearer ${readSessionToken()}` } }).then(({ data }) => {
@@ -142,6 +127,9 @@ export default function AdminWorkspace({ activeTask }) {
       }
       if (section === 'all-users') {
         tasks.push(request('get', '/schools').then(({ data }) => setSchools(data)))
+      }
+      if (section === 'view-users' && accessData.isSuperAdmin) {
+        tasks.push(request('get', '/school-admins').then(({ data }) => setUsers(data)))
       }
       if (section === 'audit-logs' && accessData.isSuperAdmin) {
         tasks.push(request('get', '/activity-logs').then(({ data }) => setActivityLogs(data)))
@@ -184,21 +172,16 @@ export default function AdminWorkspace({ activeTask }) {
     return () => window.clearInterval(timer)
   }, [activeTask])
   const permitted = useMemo(() => new Set(access?.isSuperAdmin ? capabilities : access?.permissions || []), [access])
+  const overviewTotals = useMemo(() => systemOverview.reduce((totals, school) => ({
+    activeSchools: totals.activeSchools + Number(school.status === 'active'),
+    totalRegisteredStudents: totals.totalRegisteredStudents + Number(school.totalRegisteredStudents || 0),
+    totalActiveTeachers: totals.totalActiveTeachers + Number(school.totalActiveTeachers || 0),
+  }), { activeSchools: 0, totalRegisteredStudents: 0, totalActiveTeachers: 0 }), [systemOverview])
   const isSuperAdmin = access?.isSuperAdmin === true
   const isSchoolAdmin = access?.role === 'School Admin'
   const canManageSetup = (permitted.has('setup') || isSchoolAdmin) && ['academic-infrastructure', 'school-profile'].includes(activeTask)
   const canRegisterUsers = permitted.has('users') && activeTask === 'all-users'
     || isSchoolAdmin && activeTask === 'staff-registration'
-  const visibleRegistrationRoles = isSuperAdmin
-    ? registrationRoles.filter(({ role }) => role === 'School Admin')
-    : isSchoolAdmin
-      ? registrationRoles.filter(({ role }) => role === 'Registrar')
-      : registrationRoles
-  const visibleUserFilters = isSuperAdmin
-    ? userFilters.filter(({ label }) => ['All', 'School Admins'].includes(label))
-    : isSchoolAdmin
-      ? userFilters.filter(({ label }) => ['All', 'Teachers', 'Registrars', 'Students', 'Headmasters', 'Vice Principals', 'Supervisors'].includes(label))
-      : userFilters
 
   useEffect(() => {
     if (isSchoolAdmin && canRegisterUsers && registrationRole !== 'Registrar') {
@@ -218,6 +201,10 @@ export default function AdminWorkspace({ activeTask }) {
       setError(message)
       toast.error(t(message))
     } finally { setBusy(false) }
+  }
+  const clearActivityLogs = () => {
+    if (!window.confirm(t('Clear all activity logs? This cannot be undone. The clear action itself will be retained in the audit log.'))) return
+    doAction(() => request('delete', '/activity-logs'), 'Activity logs cleared.')
   }
 
   const updateSetup = (key, value) => setSetup((current) => ({ ...current, [key]: value }))
@@ -311,7 +298,53 @@ export default function AdminWorkspace({ activeTask }) {
       </div>
       {verificationCode && <p className="rounded-md border border-primary-200 bg-primary-50 p-3 text-sm text-primary-900">{t('Transcript verification code')}: <strong className="select-all font-mono">{verificationCode}</strong></p>}
       {!access && !error && <p role="status" className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">{t('Loading workspace…')}</p>}
-      {!isSuperAdmin && ['schools', 'all-users', 'audit-logs', 'infrastructure'].includes(activeTask) && <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">{t('This system-level workspace is available to Super Admins only.')}</p>}
+      {!isSuperAdmin && ['schools', 'all-users', 'view-users', 'audit-logs', 'infrastructure'].includes(activeTask) && <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">{t('This system-level workspace is available to Super Admins only.')}</p>}
+
+      {isSuperAdmin && activeTask === 'overview' && <>
+        <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label={t('System metrics')}>
+          {[
+            { label: 'Total schools', value: systemOverview.length, icon: Building2, accent: 'bg-primary-50 text-primary-700' },
+            { label: 'Active schools', value: overviewTotals.activeSchools, icon: School, accent: 'bg-success-50 text-success-700' },
+            { label: 'Total Registered Students', value: overviewTotals.totalRegisteredStudents, icon: Users, accent: 'bg-warning-50 text-warning-700' },
+            { label: 'Total Active Teachers', value: overviewTotals.totalActiveTeachers, icon: GraduationCap, accent: 'bg-danger-50 text-danger-700' },
+          ].map(({ label, value, icon: Icon, accent }) => <article key={label} className="rounded-lg border border-slate-200 bg-white p-5 shadow-panel">
+            <div className={`grid h-10 w-10 place-items-center rounded-md ${accent}`}><Icon className="h-5 w-5" /></div>
+            <p className="mt-4 text-sm font-medium text-slate-500">{t(label)}</p>
+            <p className="mt-1 text-2xl font-bold text-slate-900">{loading ? '—' : Number(value).toLocaleString()}</p>
+          </article>)}
+        </section>
+        <SectionTitle title="School status and users by school" description="Review each school's status, School Admin assignment, and user and academic totals.">
+          <div className="w-full overflow-x-auto">
+            <table className="min-w-[1050px] w-full text-left text-sm">
+              <thead className="border-b bg-slate-50 text-xs uppercase text-slate-500">
+                <tr>
+                  <th className="p-3">{t('School')}</th>
+                  <th className="p-3">{t('Status')}</th>
+                  <th className="p-3">{t('School Admin')}</th>
+                  <th className="p-3">{t('Total users')}</th>
+                  <th className="p-3">{t('Total Registered Students')}</th>
+                  <th className="p-3">{t('Total Active Teachers')}</th>
+                  <th className="p-3">{t('Active Classes / Sections')}</th>
+                  <th className="p-3">{t('Current semester')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {systemOverview.map((school) => <tr key={school.id}>
+                  <td className="p-3"><strong className="block text-slate-800">{school.name}</strong><span className="text-xs text-slate-500">{school.code}</span></td>
+                  <td className="p-3"><span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${school.status === 'active' ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{t(school.status === 'active' ? 'Active' : 'Inactive')}</span></td>
+                  <td className="p-3">{school.schoolAdmins || t('No School Admin assigned')}</td>
+                  <td className="p-3 font-semibold">{Number(school.totalUsers || 0).toLocaleString()}</td>
+                  <td className="p-3">{Number(school.totalRegisteredStudents || 0).toLocaleString()}</td>
+                  <td className="p-3">{Number(school.totalActiveTeachers || 0).toLocaleString()}</td>
+                  <td className="p-3">{Number(school.totalActiveSections || 0).toLocaleString()}</td>
+                  <td className="p-3">{school.semester ? t(school.semester) : t('Not configured')}{school.academicYear && <span className="mt-1 block text-xs text-slate-500">{school.academicYear}</span>}</td>
+                </tr>)}
+              </tbody>
+            </table>
+            {!systemOverview.length && !loading && <p className="p-3 text-sm text-slate-500">{t('No schools have been registered yet.')}</p>}
+          </div>
+        </SectionTitle>
+      </>}
 
       {isSuperAdmin && activeTask === 'schools' && <>
         <SectionTitle title="Register a school" description="Add an institution and its official contact and identity information.">
@@ -353,90 +386,61 @@ export default function AdminWorkspace({ activeTask }) {
         </SectionTitle>
       </>}
 
-      {canRegisterUsers && <SectionTitle title={isSuperAdmin ? 'Register School Admin' : isSchoolAdmin ? activeTask === 'staff-registration' ? 'Register School Staff' : 'User accounts' : 'User accounts'} description={isSuperAdmin ? 'Manage School Admin accounts and review their assigned schools. Only School Admin users are shown here.' : isSchoolAdmin ? activeTask === 'staff-registration' ? '' : 'Manage accounts for your assigned school.' : 'Activate accounts, manage roles, reset passwords, and clear login lockouts.'}>
-        {['all-users', 'staff-registration'].includes(activeTask) && <div className="w-full space-y-5">
-          {activeTask === 'all-users' && <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-4" role="tablist" aria-label={t('Choose user type to register')}>
-            {visibleRegistrationRoles.map(({ role: itemRole }) => <button
-              key={itemRole}
-              id={`register-tab-${itemRole.replaceAll(' ', '-')}`}
-              type="button"
-              role="tab"
-              aria-selected={registrationRole === itemRole}
-              aria-controls="user-registration-form"
-              onClick={() => {
-                setRegistrationRole(itemRole)
-                setNewUser((current) => ({ ...current, role: itemRole }))
-              }}
-              className={`rounded-md border px-3 py-2 text-sm font-semibold transition ${registrationRole === itemRole ? 'border-primary-800 bg-primary-800 text-white' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}`}
-            >{t('Register {role}', { role: t(itemRole) })}</button>)}
-          </div>}
-          <form id={activeTask === 'all-users' ? 'user-registration-form' : undefined} role={activeTask === 'all-users' ? 'tabpanel' : undefined} aria-labelledby={activeTask === 'all-users' ? `register-tab-${registrationRole.replaceAll(' ', '-')}` : undefined} onSubmit={registerUser} className="space-y-4 rounded-md bg-slate-50 p-4">
-            <h3 className="font-semibold text-slate-900">{t('Register {role}', { role: t(registrationRole) })}</h3>
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              <Field label={registrationRole === 'Student' ? 'Student name' : 'Name'} required maxLength={100} autoComplete="name" value={newUser.name} onChange={(event) => setNewUser({ ...newUser, name: event.target.value })} />
-              <Field label="Email" type="email" required maxLength={100} autoComplete="email" value={newUser.email} onChange={(event) => setNewUser({ ...newUser, email: event.target.value })} />
-              {isSchoolAdmin
-                ? <p className="self-end rounded-md bg-white p-3 text-sm text-slate-600">{t('New accounts will be assigned to your school.')}</p>
-                  : <label className="block text-sm font-medium text-slate-700">{t(registrationRole === 'School Admin' ? 'Assigned School ID' : 'Assigned School')}<select required value={newUser.schoolId} onChange={(event) => setNewUser({ ...newUser, schoolId: event.target.value })} className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"><option value="">{t('Select an active school')}</option>{schools.filter((school) => school.status === 'active').map((school) => <option key={school.id} value={school.id}>{registrationRole === 'School Admin' ? `${school.id} — ${school.name}` : school.name}</option>)}</select></label>}
-            </div>
-            <button disabled={busy || (!isSchoolAdmin && !schools.some((school) => school.status === 'active'))} className="rounded-md bg-primary-800 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{busy ? t('Registering…') : t('Register {role}', { role: t(registrationRole) })}</button>
-          </form>
-          {activeTask !== 'staff-registration' && <div className="flex flex-wrap gap-2 border-t border-slate-200 pt-4" role="group" aria-label={t('Filter users by role')}>
-            {!isSuperAdmin && visibleUserFilters.map(({ label }) => <button key={label} type="button" onClick={() => setUserFilter(label)} aria-pressed={userFilter === label} className={`rounded-full border px-3 py-1.5 text-sm font-semibold transition ${userFilter === label ? 'border-primary-800 bg-primary-800 text-white' : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'}`}>{t(label)}</button>)}
-          </div>}
-        </div>}
-        {activeTask !== 'staff-registration' && <div className="w-full overflow-x-auto">
+      {canRegisterUsers && <SectionTitle
+        title={isSuperAdmin ? 'Register School Admin' : isSchoolAdmin ? 'Register School Staff' : 'User accounts'}
+        description={isSuperAdmin
+          ? 'Create a new School Admin account and assign it to an active school.'
+          : isSchoolAdmin ? '' : 'Activate accounts, manage roles, reset passwords, and clear login lockouts.'}
+      >
+        <form onSubmit={registerUser} className="w-full space-y-4 rounded-md bg-slate-50 p-4">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <Field label={registrationRole === 'Student' ? 'Student name' : 'Name'} required maxLength={100} autoComplete="name" value={newUser.name} onChange={(event) => setNewUser({ ...newUser, name: event.target.value })} />
+            <Field label="Email" type="email" required maxLength={100} autoComplete="email" value={newUser.email} onChange={(event) => setNewUser({ ...newUser, email: event.target.value })} />
+            {isSchoolAdmin
+              ? <p className="self-end rounded-md bg-white p-3 text-sm text-slate-600">{t('New accounts will be assigned to your school.')}</p>
+              : <label className="block text-sm font-medium text-slate-700">{t(registrationRole === 'School Admin' ? 'Assigned School ID' : 'Assigned School')}<select required value={newUser.schoolId} onChange={(event) => setNewUser({ ...newUser, schoolId: event.target.value })} className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"><option value="">{t('Select an active school')}</option>{schools.filter((school) => school.status === 'active').map((school) => <option key={school.id} value={school.id}>{registrationRole === 'School Admin' ? `${school.id} — ${school.name}` : school.name}</option>)}</select></label>}
+          </div>
+          <button disabled={busy || (!isSchoolAdmin && !schools.some((school) => school.status === 'active'))} className="rounded-md bg-primary-800 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{busy ? t('Registering…') : t('Register {role}', { role: t(registrationRole) })}</button>
+        </form>
+      </SectionTitle>}
+
+      {isSuperAdmin && activeTask === 'view-users' && <SectionTitle title="View Users" description="Manage School Admin accounts, account status, and login credentials.">
+        <div className="w-full overflow-x-auto">
           <table className="min-w-[850px] w-full text-left text-sm">
-            <thead className="border-b bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="p-3">{t('User')}</th><th className="p-3">{t('Role')}</th>{isSuperAdmin && <th className="p-3">{t('Assigned schools')}</th>}<th className="p-3">{t('Status / lock')}</th><th className="p-3">{t('Actions')}</th></tr></thead>
-            <tbody className="divide-y divide-slate-100">{users.filter((user) => user.role === 'School Admin' || !isSuperAdmin).filter((user) => {
-              const filter = visibleUserFilters.find(({ label }) => label === userFilter)
-              return !filter?.role || user.role === filter.role
-            }).map((user) => {
+            <thead className="border-b bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="p-3">{t('User')}</th><th className="p-3">{t('Role')}</th><th className="p-3">{t('Assigned schools')}</th><th className="p-3">{t('Status / lock')}</th><th className="p-3">{t('Actions')}</th></tr></thead>
+            <tbody className="divide-y divide-slate-100">{users.map((user) => {
               const protectedDefaultAdmin = isProtectedDefaultAdmin(user)
-              return (
-                <tr key={user.id}>
-                  <td className="p-3"><strong className="block text-slate-800">{user.name}</strong><span className="text-xs text-slate-500">ID {user.id} · {user.email}</span></td>
-                  <td className="p-3">{t(user.role)}</td>
-                  {isSuperAdmin && <td className="p-3">{Array.isArray(user.assignedSchools) && user.assignedSchools.length
-                    ? <ul className="space-y-2">{user.assignedSchools.map((school) => {
-                      const location = [school.region, school.zone, school.woreda].filter(Boolean).join(' | ')
-                      return (
-                        <li key={school.id} className="text-slate-700">
-                          <span className="block font-semibold">{school.name}{school.code ? ` (${school.code})` : ''}</span>
-                          {location && <span className="mt-0.5 block text-xs text-slate-500">{location}</span>}
-                        </li>
-                      )
-                    })}</ul>
-                    : <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600">{t('Unassigned / No School')}</span>}</td>}
-                  <td className="p-3">
-                    <span className={user.isActive ? 'text-emerald-700' : 'text-danger-700'}>{t(user.isActive ? 'Enabled' : 'Disabled')}</span>
-                    {user.lockedUntil && <span className="mt-1 block text-xs text-amber-700">{t('Locked until {date}', { date: new Date(user.lockedUntil).toLocaleString() })}</span>}
-                    {Number(user.failedLoginAttempts) > 0 && <span className="mt-1 block text-xs text-amber-700">{t('Failed sign-in attempts: {count}', { count: user.failedLoginAttempts })}</span>}
-                  </td>
-                  <td className="space-x-2 p-3">
-                    {isSuperAdmin
-                      ? protectedDefaultAdmin
-                        ? <span className="text-xs font-semibold text-slate-500">{t('Protected')}</span>
-                        : <>
-                          <button disabled={busy} onClick={() => doAction(() => request('patch', `/users/${user.id}`, { isActive: !user.isActive }), 'Account status updated.')} className="rounded border border-slate-300 px-2 py-1.5 text-xs font-semibold">{t(user.isActive ? 'Disable' : 'Enable')}</button>
-                          {(Number(user.failedLoginAttempts) > 0 || user.lockedUntil) && <button disabled={busy} onClick={() => doAction(() => request('post', `/users/${user.id}/unlock`), 'Account unlocked.')} className="rounded border border-slate-300 px-2 py-1.5 text-xs font-semibold">{t('Unlock')}</button>}
-                          <ResetPassword user={user} busy={busy} onReset={(password) => doAction(() => request('post', `/users/${user.id}/reset-password`, { password }), 'Password reset and account unlocked.')} />
-                        </>
-                      : isSchoolAdmin
-                        ? (Number(user.failedLoginAttempts) > 0 || user.lockedUntil)
-                          ? <button disabled={busy} onClick={() => doAction(() => request('post', `/users/${user.id}/unlock`), 'Account unlocked.')} className="rounded border border-slate-300 px-2 py-1.5 text-xs font-semibold disabled:opacity-50">{t('Unlock')}</button>
-                          : <span className="text-xs text-slate-500">—</span>
-                        : <span className="text-xs text-slate-500">{t('School account')}</span>}
-                  </td>
-                </tr>
-              )
+              return <tr key={user.id}>
+                <td className="p-3"><strong className="block text-slate-800">{user.name}</strong><span className="text-xs text-slate-500">ID {user.id} · {user.email}</span></td>
+                <td className="p-3">{t(user.role)}</td>
+                <td className="p-3">{Array.isArray(user.assignedSchools) && user.assignedSchools.length
+                  ? <ul className="space-y-2">{user.assignedSchools.map((school) => {
+                    const location = [school.region, school.zone, school.woreda].filter(Boolean).join(' | ')
+                    return <li key={school.id} className="text-slate-700">
+                      <span className="block font-semibold">{school.name}{school.code ? ` (${school.code})` : ''}</span>
+                      {location && <span className="mt-0.5 block text-xs text-slate-500">{location}</span>}
+                    </li>
+                  })}</ul>
+                  : <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600">{t('Unassigned / No School')}</span>}</td>
+                <td className="p-3">
+                  <span className={user.isActive ? 'text-emerald-700' : 'text-danger-700'}>{t(user.isActive ? 'Enabled' : 'Disabled')}</span>
+                  {user.lockedUntil && <span className="mt-1 block text-xs text-amber-700">{t('Locked until {date}', { date: new Date(user.lockedUntil).toLocaleString() })}</span>}
+                  {Number(user.failedLoginAttempts) > 0 && <span className="mt-1 block text-xs text-amber-700">{t('Failed sign-in attempts: {count}', { count: user.failedLoginAttempts })}</span>}
+                </td>
+                <td className="space-x-2 p-3">
+                  {protectedDefaultAdmin
+                    ? <span className="text-xs font-semibold text-slate-500">{t('Protected')}</span>
+                    : <>
+                      <button disabled={busy} onClick={() => doAction(() => request('patch', `/users/${user.id}`, { isActive: !user.isActive }), 'Account status updated.')} className="rounded border border-slate-300 px-2 py-1.5 text-xs font-semibold">{t(user.isActive ? 'Disable' : 'Enable')}</button>
+                      {(Number(user.failedLoginAttempts) > 0 || user.lockedUntil) && <button disabled={busy} onClick={() => doAction(() => request('post', `/users/${user.id}/unlock`), 'Account unlocked.')} className="rounded border border-slate-300 px-2 py-1.5 text-xs font-semibold">{t('Unlock')}</button>}
+                      <ResetPassword user={user} busy={busy} onReset={(password) => doAction(() => request('post', `/users/${user.id}/reset-password`, { password }), 'Password reset and account unlocked.')} />
+                    </>}
+                </td>
+              </tr>
             })}</tbody>
           </table>
-          {!users.filter((user) => user.role === 'School Admin' || !isSuperAdmin).some((user) => {
-            const filter = visibleUserFilters.find(({ label }) => label === userFilter)
-            return !filter?.role || user.role === filter.role
-          }) && !loading && <p className="p-3 text-sm text-slate-500">{t('No users found in this category.')}</p>}
-        </div>}
+          {!users.length && !loading && <p className="p-3 text-sm text-slate-500">{t('No School Admin accounts have been registered yet.')}</p>}
+        </div>
       </SectionTitle>}
 
       {isSuperAdmin && activeTask === 'system-access' && <SectionTitle title="Regional System Control" description="Open or close the regional SIMS for all non-administrator users.">
@@ -561,10 +565,11 @@ export default function AdminWorkspace({ activeTask }) {
       </SectionTitle>}
 
       {isSuperAdmin && activeTask === 'audit-logs' && <SectionTitle title="Recent activity" description="Latest system-wide security and activity events. Updates automatically every 15 seconds.">
+        <button type="button" disabled={busy || loading} onClick={clearActivityLogs} className="rounded-md border border-red-300 px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50">{t('Clear Logs')}</button>
         <div className="w-full overflow-x-auto">
-          <table className="w-full min-w-[700px] text-left text-sm">
-            <thead className="border-b bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="p-3">{t('Time')}</th><th className="p-3">{t('Actor')}</th><th className="p-3">{t('Action')}</th><th className="p-3">{t('Module')}</th><th className="p-3">{t('Details')}</th></tr></thead>
-            <tbody className="divide-y divide-slate-100">{activityLogs.map((entry) => <tr key={entry.id}><td className="p-3 whitespace-nowrap">{new Date(entry.created_at).toLocaleString()}</td><td className="p-3">{entry.actor_id || t('System')}{entry.actor_role ? ` · ${t(entry.actor_role)}` : ''}</td><td className="p-3 font-semibold">{t(entry.action || '')}</td><td className="p-3">{t(entry.module || '')}</td><td className="max-w-sm truncate p-3">{typeof entry.details === 'string' ? t(entry.details) : JSON.stringify(entry.details || {})}</td></tr>)}</tbody>
+          <table className="w-full min-w-[900px] text-left text-sm">
+            <thead className="border-b bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="p-3">{t('Time')}</th><th className="p-3">{t('Actor')}</th><th className="p-3">{t('Action')}</th><th className="p-3">{t('User')}</th><th className="p-3">{t('Role')}</th><th className="p-3">{t('IP Address')}</th><th className="p-3">{t('Details')}</th></tr></thead>
+            <tbody className="divide-y divide-slate-100">{activityLogs.map((entry) => <tr key={entry.id}><td className="p-3 whitespace-nowrap">{new Date(entry.created_at).toLocaleString()}</td><td className="p-3">{entry.actor_id || t('System')}{entry.actor_role ? ` · ${t(entry.actor_role)}` : ''}</td><td className="p-3 font-semibold">{t(entry.action || '')}</td><td className="p-3 whitespace-nowrap">{entry.target_user_name || '—'}</td><td className="p-3 whitespace-nowrap">{entry.target_user_role ? t(entry.target_user_role) : '—'}</td><td className="p-3 whitespace-nowrap">{entry.ip_address || '—'}</td><td className="max-w-sm truncate p-3">{typeof entry.details === 'string' ? t(entry.details) : JSON.stringify(entry.details || {})}</td></tr>)}</tbody>
           </table>
           {!activityLogs.length && !loading && <p className="p-3 text-sm text-slate-500">{t('No activity events have been recorded yet.')}</p>}
         </div>
