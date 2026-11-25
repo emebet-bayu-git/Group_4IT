@@ -13,48 +13,30 @@ const isLegacyStream = (stream) => !normalizeStream(stream)
 const sectionNames = Array.from({ length: 26 }, (_, index) => String.fromCharCode(65 + index))
 const validId = (value) => /^\d+$/.test(String(value)) && Number.isSafeInteger(Number(value)) && Number(value) > 0
 
-async function getProjectedUnitLeaderClassCount(executor, teacherId, schoolId, sectionId) {
-  const [[teacher]] = await executor.execute(
-    'SELECT role FROM users WHERE id = ? AND school_id = ? LIMIT 1',
-    [teacherId, schoolId]
-  )
-  if (teacher?.role !== 'Unit Leader') return null
-  const [[row]] = await executor.execute(
-    `SELECT (
-       SELECT COUNT(DISTINCT section_id) FROM teacher_class_assignments
-       WHERE teacher_id = ? AND school_id = ?
-     ) + (
-       SELECT COUNT(*) FROM school_sections
-       WHERE homeroom_teacher_id = ? AND school_id = ?
-         AND id NOT IN (
-           SELECT DISTINCT section_id FROM teacher_class_assignments
-           WHERE teacher_id = ? AND school_id = ?
-         )
-     ) AS count`,
-    [teacherId, schoolId, teacherId, schoolId, teacherId, schoolId]
-  )
-  const [currentSection] = await executor.execute(
-    'SELECT 1 FROM teacher_class_assignments WHERE teacher_id = ? AND school_id = ? AND section_id = ? LIMIT 1',
-    [teacherId, schoolId, sectionId]
-  )
-  const [currentHomeroom] = await executor.execute(
-    'SELECT 1 FROM school_sections WHERE homeroom_teacher_id = ? AND school_id = ? AND id = ? LIMIT 1',
-    [teacherId, schoolId, sectionId]
-  )
-  const counted = Number(row?.count || 0)
-  return counted + (currentSection.length || currentHomeroom.length ? 0 : 1)
-}
-
-async function getSchoolId(userId) {
+export async function getSchoolId(userId, role = 'Vice Principal') {
+  if (role === 'School Admin') {
+    const [[user]] = await pool.execute(
+      `SELECT school_id AS schoolId FROM users
+       WHERE id = ? AND role = 'School Admin' AND is_active = TRUE LIMIT 1`,
+      [userId]
+    )
+    if (validId(user?.schoolId)) return user.schoolId
+    const [[assignment]] = await pool.execute(
+      `SELECT school_id AS schoolId FROM school_admin_assignments
+       WHERE user_id = ? ORDER BY assigned_at DESC LIMIT 1`,
+      [userId]
+    )
+    return assignment?.schoolId
+  }
   const [[user]] = await pool.execute(
     `SELECT school_id AS schoolId FROM users
-     WHERE id = ? AND role = 'Vice Principal' AND is_active = TRUE LIMIT 1`,
-    [userId]
+     WHERE id = ? AND role = ? AND is_active = TRUE LIMIT 1`,
+    [userId, role]
   )
   return user?.schoolId
 }
 
-async function getActiveAcademicYear(executor, schoolId) {
+export async function getActiveAcademicYear(executor, schoolId) {
   const [[period]] = await executor.execute(
     `SELECT year.id AS academicYearId, year.name AS academicYear,
             term.id AS termId, term.name AS semester
@@ -68,7 +50,7 @@ async function getActiveAcademicYear(executor, schoolId) {
   return period
 }
 
-async function getActiveSections(executor, schoolId, academicYearId, termId) {
+export async function getActiveSections(executor, schoolId, academicYearId, termId) {
   const [sections] = await executor.execute(
     `SELECT section.id, section.grade_level AS gradeLevel,
             section.section_name AS sectionName,
@@ -399,7 +381,7 @@ export async function getAcademicVicePrincipalWorkspace(req, res, next) {
       academicYears,
       maxWeeklyPeriods,
       sections,
-      sectionChoices: sectionNames,
+      sectionChoices: includeCurriculum ? [] : sectionNames,
       teachers: teachers.map((teacher) => ({
         ...teacher,
         id: Number(teacher.id),
@@ -419,6 +401,52 @@ export async function getAcademicVicePrincipalWorkspace(req, res, next) {
         teachersNearPeriodLimit: nearLimitTeachers,
         sectionsWithoutHomeroomTeachers: sections.filter((section) => !section.homeroomTeacherId).length,
       },
+    })
+  } catch (error) {
+    return next(error)
+  }
+}
+
+export async function getSchoolAdminCurriculum(req, res, next) {
+  const gradeLevel = typeof req.query.grade === 'string' ? req.query.grade : ''
+  const requestedStream = normalizeStream(req.query.stream)
+  if (!grades.includes(gradeLevel)) {
+    return res.status(400).json({ message: 'Choose a valid grade level.' })
+  }
+  const curriculumStream = requiresStream(gradeLevel)
+    ? requestedStream
+    : 'General'
+  try {
+    const schoolId = await getSchoolId(req.user.id, req.user.role)
+    if (!validId(schoolId)) {
+      return res.status(403).json({ message: 'Your School Admin account is not assigned to a school.' })
+    }
+    const activePeriod = await getActiveAcademicYear(pool, schoolId)
+    const [curriculumSubjects] = curriculumStream
+      ? await pool.execute(
+        `SELECT curriculum.subject_id AS subjectId, subject.name,
+                subject.department, curriculum.weekly_periods AS weeklyPeriods,
+                curriculum.stream
+         FROM school_grade_curriculum curriculum
+         JOIN school_subjects subject ON subject.id = curriculum.subject_id
+           AND subject.school_id = curriculum.school_id
+         WHERE curriculum.school_id = ? AND curriculum.grade_level = ?
+           AND curriculum.stream = ?
+         ORDER BY subject.name`,
+        [schoolId, gradeLevel, curriculumStream]
+      )
+      : [[]]
+    return res.json({
+      academicYearId: activePeriod ? Number(activePeriod.academicYearId) : null,
+      academicYear: activePeriod?.academicYear || '',
+      semester: activePeriod?.semester || null,
+      activeAcademicYearId: activePeriod ? Number(activePeriod.academicYearId) : null,
+      sections: [],
+      curriculumSubjects: curriculumSubjects.map((subject) => ({
+        ...subject,
+        subjectId: Number(subject.subjectId),
+        weeklyPeriods: Number(subject.weeklyPeriods),
+      })),
     })
   } catch (error) {
     return next(error)
@@ -621,9 +649,9 @@ export async function saveAcademicCurriculumSubject(req, res, next) {
   }
   let connection
   try {
-    const schoolId = await getSchoolId(req.user.id)
+    const schoolId = await getSchoolId(req.user.id, req.user.role)
     if (!validId(schoolId)) {
-      return res.status(403).json({ message: 'Your Vice Principal account is not assigned to a school.' })
+      return res.status(403).json({ message: 'Your School Admin account is not assigned to a school.' })
     }
     connection = await pool.getConnection()
     await connection.beginTransaction()
@@ -669,6 +697,93 @@ export async function saveAcademicCurriculumSubject(req, res, next) {
   }
 }
 
+export async function updateAcademicCurriculumSubject(req, res, next) {
+  const subjectId = Number(req.params.subjectId)
+  const { gradeLevel, subjectName, department } = req.body ?? {}
+  const rawStream = typeof req.body?.stream === 'string' ? req.body.stream : ''
+  const requestedStream = normalizeStream(rawStream)
+  const curriculumStream = requiresStream(gradeLevel) ? requestedStream : 'General'
+  const weeklyPeriods = Number(req.body?.weeklyPeriods)
+  if (!validId(subjectId) || !grades.includes(gradeLevel)
+    || typeof subjectName !== 'string' || !subjectName.trim() || subjectName.trim().length > 100
+    || !Number.isInteger(weeklyPeriods) || weeklyPeriods < 1 || weeklyPeriods > 40
+    || requiresStream(gradeLevel) && !streams.includes(curriculumStream)
+    || !requiresStream(gradeLevel) && rawStream && rawStream.trim().toLowerCase() !== 'general'
+    || department != null && (typeof department !== 'string' || department.trim().length > 100)) {
+    return res.status(400).json({ message: 'Provide a valid grade, stream for Grade 11 or 12, subject, department, and weekly period count (1–40).' })
+  }
+  let connection
+  try {
+    const schoolId = await getSchoolId(req.user.id, req.user.role)
+    if (!validId(schoolId)) {
+      return res.status(403).json({ message: 'Your School Admin account is not assigned to a school.' })
+    }
+    connection = await pool.getConnection()
+    await connection.beginTransaction()
+    const [[curriculum]] = await connection.execute(
+      `SELECT curriculum.subject_id AS subjectId
+       FROM school_grade_curriculum curriculum
+       JOIN school_subjects subject ON subject.id = curriculum.subject_id
+         AND subject.school_id = curriculum.school_id
+       WHERE curriculum.school_id = ? AND curriculum.grade_level = ?
+         AND curriculum.stream = ? AND curriculum.subject_id = ?
+       FOR UPDATE`,
+      [schoolId, gradeLevel, curriculumStream, subjectId]
+    )
+    if (!curriculum) {
+      await connection.rollback()
+      return res.status(404).json({ message: 'The curriculum subject was not found for this grade and stream.' })
+    }
+    const [[duplicate]] = await connection.execute(
+      `SELECT id FROM school_subjects
+       WHERE school_id = ? AND name = ? AND id <> ? LIMIT 1 FOR UPDATE`,
+      [schoolId, subjectName.trim(), subjectId]
+    )
+    if (duplicate) {
+      await connection.rollback()
+      return res.status(409).json({ message: 'A subject with that name is already registered for this school.' })
+    }
+    await connection.execute(
+      `UPDATE school_subjects SET name = ?, department = ?
+       WHERE id = ? AND school_id = ?`,
+      [subjectName.trim(), department?.trim() || null, subjectId, schoolId]
+    )
+    await connection.execute(
+      `UPDATE school_grade_curriculum
+       SET weekly_periods = ?
+       WHERE school_id = ? AND grade_level = ? AND stream = ? AND subject_id = ?`,
+      [weeklyPeriods, schoolId, gradeLevel, curriculumStream, subjectId]
+    )
+    const period = await getActiveAcademicYear(connection, schoolId)
+    if (period) {
+      await connection.execute(
+        `UPDATE section_subject_teachers assignment
+         JOIN school_sections section ON section.id = assignment.section_id
+           AND section.school_id = assignment.school_id
+         SET assignment.weekly_periods = ?
+         WHERE assignment.school_id = ? AND assignment.academic_year_id = ?
+           AND assignment.subject_id = ? AND section.grade_level = ?
+           AND (
+             (section.grade_level IN ('Grade 9', 'Grade 10') AND ? = 'General')
+             OR (section.grade_level IN ('Grade 11', 'Grade 12') AND section.stream = ?)
+           )`,
+        [weeklyPeriods, schoolId, period.academicYearId, subjectId, gradeLevel,
+          curriculumStream, curriculumStream]
+      )
+    }
+    await connection.commit()
+    return res.json({ message: 'Curriculum subject saved.' })
+  } catch (error) {
+    if (connection) await connection.rollback()
+    if (error.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ message: 'A subject with that name is already registered for this school.' })
+    }
+    return next(error)
+  } finally {
+    connection?.release()
+  }
+}
+
 export async function deleteAcademicCurriculumSubject(req, res, next) {
   const subjectId = Number(req.params.subjectId)
   const gradeLevel = req.body?.gradeLevel
@@ -682,9 +797,9 @@ export async function deleteAcademicCurriculumSubject(req, res, next) {
   }
   let connection
   try {
-    const schoolId = await getSchoolId(req.user.id)
+    const schoolId = await getSchoolId(req.user.id, req.user.role)
     if (!validId(schoolId)) {
-      return res.status(403).json({ message: 'Your Vice Principal account is not assigned to a school.' })
+      return res.status(403).json({ message: 'Your School Admin account is not assigned to a school.' })
     }
     connection = await pool.getConnection()
     await connection.beginTransaction()
@@ -799,9 +914,9 @@ export async function initializeAcademicCurriculum(req, res, next) {
   ]
   let connection
   try {
-    const schoolId = await getSchoolId(req.user.id)
+    const schoolId = await getSchoolId(req.user.id, req.user.role)
     if (!validId(schoolId)) {
-      return res.status(403).json({ message: 'Your Vice Principal account is not assigned to a school.' })
+      return res.status(403).json({ message: 'Your School Admin account is not assigned to a school.' })
     }
     connection = await pool.getConnection()
     await connection.beginTransaction()
@@ -874,24 +989,6 @@ export async function saveAcademicSubjectTeacher(req, res, next) {
     if (!section) {
       await connection.rollback()
       return res.status(404).json({ message: 'Choose a section in the active academic year.' })
-    }
-    if (teacherId !== null) {
-      const projectedCount = await getProjectedUnitLeaderClassCount(connection, teacherId, schoolId, Number(sectionId))
-      if (projectedCount !== null && projectedCount > 3) {
-        await connection.rollback()
-        return res.status(409).json({
-          message: 'A Unit Leader can have at most 3 classes or grades. Remove the extra assignments first.',
-        })
-      }
-    }
-    if (teacherId !== null) {
-      const projectedCount = await getProjectedUnitLeaderClassCount(connection, teacherId, schoolId, Number(sectionId))
-      if (projectedCount !== null && projectedCount > 3) {
-        await connection.rollback()
-        return res.status(409).json({
-          message: 'A Unit Leader can have at most 3 classes or grades. Remove the extra assignments first.',
-        })
-      }
     }
     let assignmentStream = requiresStream(section.gradeLevel) ? normalizeStream(section.stream) : 'General'
     if (requiresStream(section.gradeLevel) && !streams.includes(assignmentStream)) {

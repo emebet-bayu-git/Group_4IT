@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import axios from 'axios'
-import { BookOpen, CalendarDays, GraduationCap, LoaderCircle, Trash2, Users } from 'lucide-react'
+import { BookOpen, CalendarDays, GraduationCap, LoaderCircle, Pencil, Trash2, Users, X } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import { toastApiError } from '../utils/toast.jsx'
 import { readSessionToken } from '../pages/LoginPage.jsx'
@@ -27,7 +27,7 @@ function MetricCard({ label, value, icon: Icon }) {
   </article>
 }
 
-export default function AcademicVicePrincipalWorkspace({ view = 'overview' }) {
+export default function AcademicVicePrincipalWorkspace({ view = 'overview', curriculumApiBase = '/api/admin' }) {
   const { t } = useTranslation()
   const [workspace, setWorkspace] = useState(null)
   const [grade, setGrade] = useState(grades[0])
@@ -45,6 +45,7 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview' }) {
   const [curriculumForm, setCurriculumForm] = useState({
     subjectName: '', department: '', weeklyPeriods: '4',
   })
+  const [editingSubjectId, setEditingSubjectId] = useState(null)
   const isSubjectRegister = view === 'subject-register'
   const isSubjectAssignments = view === 'subject-assignments'
   const isWorkload = view === 'teacher-workloads' || view === 'teacher-assignments'
@@ -69,23 +70,25 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview' }) {
     }
     setLoading(true)
     try {
-      const { data } = await axios.get('/api/vice-principal/academic-workspace', {
-        ...authConfig(),
-        params: {
-          ...(nextGrade ? { grade: nextGrade } : {}),
-          ...(nextSectionId ? { sectionId: nextSectionId } : {}),
-          ...(isSubjectAssignments && requestSectionName ? { section: requestSectionName } : {}),
-          ...(isWorkload && academicYearId ? { academicYearId } : {}),
-          ...(isWorkload ? { termId: termId || 'all' } : {}),
-          ...((isSubjectRegister && (!requiresStream(nextGrade) || streams.includes(streamValue))
-            || includeAssignmentCurriculum)
-            ? {
-              includeCurriculum: 'true',
-              stream: requestStream,
-            }
-            : {}),
+      const { data } = await axios.get(
+        isSubjectRegister ? `${curriculumApiBase}/curriculum` : '/api/vice-principal/academic-workspace',
+        {
+          ...authConfig(),
+          params: {
+            ...(nextGrade ? { grade: nextGrade } : {}),
+            ...(nextSectionId ? { sectionId: nextSectionId } : {}),
+            ...(isSubjectAssignments && requestSectionName ? { section: requestSectionName } : {}),
+            ...(isWorkload && academicYearId ? { academicYearId } : {}),
+            ...(isWorkload ? { termId: termId || 'all' } : {}),
+            ...(isSubjectRegister && (!requiresStream(nextGrade) || streams.includes(streamValue))
+              ? { stream: requestStream }
+              : {}),
+            ...(!isSubjectRegister && includeAssignmentCurriculum
+              ? { includeCurriculum: 'true', stream: requestStream }
+              : {}),
+          },
         },
-      })
+      )
       setWorkspace(data)
       if (isSubjectAssignments && requiresStream(nextGrade)) {
         setSectionStream(requestStream)
@@ -135,7 +138,7 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview' }) {
   }, [view, workloadAcademicYearId, workloadSemester])
   useEffect(() => {
     if (isSubjectRegister) load(grade, '', false, '', '', curriculumStream)
-  }, [isSubjectRegister, grade, curriculumStream])
+  }, [isSubjectRegister, grade, curriculumStream, curriculumApiBase])
   useEffect(() => {
     if (!isWorkload && !isSubjectRegister && sectionId && workspace) {
       const selected = workspace.sections.find((section) => String(section.id) === String(sectionId))
@@ -349,15 +352,21 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview' }) {
     }
     setBusy('curriculum')
     try {
-      await axios.post('/api/vice-principal/curriculum', {
+      const payload = {
         gradeLevel: grade,
         stream: requiresStream(grade) ? curriculumStream : 'General',
         subjectName: curriculumForm.subjectName,
         department: curriculumForm.department,
         weeklyPeriods: Number(curriculumForm.weeklyPeriods),
-      }, authConfig())
+      }
+      if (editingSubjectId) {
+        await axios.put(`${curriculumApiBase}/curriculum/${editingSubjectId}`, payload, authConfig())
+      } else {
+        await axios.post(`${curriculumApiBase}/curriculum`, payload, authConfig())
+      }
       toast.success(t('Curriculum subject saved.'))
       setCurriculumForm({ subjectName: '', department: '', weeklyPeriods: '4' })
+      setEditingSubjectId(null)
       await load(grade, '', false, '', '', curriculumStream)
     } catch (error) {
       toastApiError(error, 'Unable to save the curriculum subject.', t)
@@ -370,7 +379,7 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview' }) {
     if (!window.confirm(t('Delete this curriculum subject?'))) return
     setBusy(`curriculum-delete-${subject.subjectId}`)
     try {
-      await axios.delete(`/api/vice-principal/curriculum/${subject.subjectId}`, {
+      await axios.delete(`${curriculumApiBase}/curriculum/${subject.subjectId}`, {
         ...authConfig(),
         data: {
           gradeLevel: grade,
@@ -378,6 +387,7 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview' }) {
         },
       })
       toast.success(t('Curriculum subject deleted.'))
+      if (Number(editingSubjectId) === Number(subject.subjectId)) cancelCurriculumEdit()
       await load(grade, '', false, '', '', curriculumStream)
     } catch (error) {
       toastApiError(error, 'Unable to delete the curriculum subject.', t)
@@ -411,6 +421,18 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview' }) {
         : isSubjectRegister ? 'Subject Register'
         : isSubjectAssignments ? 'Subject Assignment'
         : 'View Teacher Assignments'
+  const editCurriculumSubject = (subject) => {
+    setEditingSubjectId(subject.subjectId)
+    setCurriculumForm({
+      subjectName: subject.name,
+      department: subject.department || '',
+      weeklyPeriods: String(subject.weeklyPeriods),
+    })
+  }
+  const cancelCurriculumEdit = () => {
+    setEditingSubjectId(null)
+    setCurriculumForm({ subjectName: '', department: '', weeklyPeriods: '4' })
+  }
 
   return (
     <section className="mx-auto max-w-[1600px] space-y-6" aria-labelledby="academic-vp-heading">
@@ -420,7 +442,7 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview' }) {
             <GraduationCap className="h-6 w-6" aria-hidden="true" />
           </div>
           <div>
-            <p className="text-xs font-bold uppercase tracking-[0.12em] text-primary-700">{t('Academic Vice Principal Workspace')}</p>
+            <p className="text-xs font-bold uppercase tracking-[0.12em] text-primary-700">{t(isSubjectRegister && curriculumApiBase === '/api/admin' ? 'School Admin Workspace' : 'Academic Vice Principal Workspace')}</p>
             <h1 id="academic-vp-heading" className="mt-1 text-xl font-bold text-slate-900 sm:text-2xl">{t(title)}</h1>
           </div>
         </div>
@@ -444,6 +466,7 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview' }) {
               const nextGrade = event.target.value
               setGrade(nextGrade)
               if (isSubjectRegister) {
+                cancelCurriculumEdit()
                 setCurriculumStream(requiresStream(nextGrade) ? '' : 'General')
                 return
               }
@@ -458,16 +481,17 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview' }) {
                   || nextGradeSections.find((section) => isLegacySectionStream(section.stream))
                   || null
                 : nextGradeSections[0] || null
-              setSectionId(first ? String(first.id) : '')
+              const nextSectionId = isSubjectAssignments ? '' : first ? String(first.id) : ''
+              setSectionId(nextSectionId)
               setSectionStream(nextStream)
-              load(nextGrade, first ? String(first.id) : '', false, '', '', nextStream)
+              load(nextGrade, nextSectionId, false, '', '', nextStream)
             }} className={`${inputClass} h-12 rounded-xl transition focus:border-primary-500 focus:ring-4 focus:ring-primary-100 disabled:cursor-not-allowed disabled:bg-slate-50`}>
               {grades.map((item) => <option key={item} value={item}>{t(item)}</option>)}
             </select>
           </label>
           {isSubjectRegister && requiresStream(grade) && <label className="block text-sm font-semibold text-slate-700">
             <span className="mb-1.5 flex items-center gap-2"><BookOpen className="h-4 w-4 text-primary-700" aria-hidden="true" />{t('Stream')}</span>
-            <select required value={curriculumStream} disabled={loading || busy === 'curriculum'} onChange={(event) => setCurriculumStream(event.target.value)} className={`${inputClass} h-12 rounded-xl transition focus:border-primary-500 focus:ring-4 focus:ring-primary-100 disabled:cursor-not-allowed disabled:bg-slate-50`}>
+            <select required value={curriculumStream} disabled={loading || busy === 'curriculum'} onChange={(event) => { cancelCurriculumEdit(); setCurriculumStream(event.target.value) }} className={`${inputClass} h-12 rounded-xl transition focus:border-primary-500 focus:ring-4 focus:ring-primary-100 disabled:cursor-not-allowed disabled:bg-slate-50`}>
               <option value="">{t('Select a stream')}</option>
               {streams.map((stream) => <option key={stream} value={stream}>{t(stream)}</option>)}
             </select>
@@ -482,9 +506,9 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview' }) {
           {!isSubjectRegister && <label className="block text-sm font-semibold text-slate-700">
             <span className="mb-1.5 flex items-center gap-2"><Users className="h-4 w-4 text-primary-700" aria-hidden="true" />{t('Section')}</span>
             <select value={sectionId} disabled={loading || busy === 'section'} onChange={(event) => selectSection(event.target.value)} className={`${inputClass} h-12 rounded-xl transition focus:border-primary-500 focus:ring-4 focus:ring-primary-100 disabled:cursor-not-allowed disabled:bg-slate-50`}>
-              <option value="">{t('Select a section')}</option>
+              <option value="">{isSubjectAssignments && !gradeSections.length ? t('No sections registered for this grade') : t('Select a section')}</option>
               {gradeSections.map((section) => <option key={section.id} value={section.id}>{t(section.sectionName)}</option>)}
-              {virtualSectionChoices.map((name) => <option key={`new-${name}`} value={`new:${name}`}>{name}</option>)}
+              {!isSubjectAssignments && virtualSectionChoices.map((name) => <option key={`new-${name}`} value={`new:${name}`}>{name}</option>)}
             </select>
           </label>}
         </div>
@@ -633,10 +657,15 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview' }) {
                         {t('Weekly Periods')}
                         <input required type="number" min="1" max="40" value={curriculumForm.weeklyPeriods} onChange={(event) => setCurriculumForm((current) => ({ ...current, weeklyPeriods: event.target.value }))} className={`${inputClass} h-11 rounded-xl`} />
                       </label>
-                      <button disabled={busy === 'curriculum' || loading || requiresStream(grade) && !streams.includes(curriculumStream)} className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-primary-800 px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-primary-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50">
-                        {busy === 'curriculum' ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <BookOpen className="h-4 w-4" />}
-                        {t(busy === 'curriculum' ? 'Saving…' : 'Register Subject')}
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button disabled={busy === 'curriculum' || loading || requiresStream(grade) && !streams.includes(curriculumStream)} className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-primary-800 px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-primary-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50">
+                          {busy === 'curriculum' ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <BookOpen className="h-4 w-4" />}
+                          {t(busy === 'curriculum' ? 'Saving…' : editingSubjectId ? 'Save changes' : 'Register Subject')}
+                        </button>
+                        {editingSubjectId && <button type="button" disabled={busy === 'curriculum'} onClick={cancelCurriculumEdit} className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-300 px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+                          <X className="h-4 w-4" aria-hidden="true" />{t('Cancel')}
+                        </button>}
+                      </div>
                     </form>
                   </article>
 
@@ -668,18 +697,30 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview' }) {
                               </td>
                               <td className="px-5 py-4 tabular-nums text-slate-600">{subject.weeklyPeriods}</td>
                               <td className="px-5 py-4 text-right">
-                                <button
-                                  type="button"
-                                  disabled={loading || busy === 'curriculum' || busy.startsWith('curriculum-delete-')}
-                                  onClick={() => deleteCurriculumSubject(subject)}
-                                  aria-label={`${t('Delete')} ${t(subject.name)}`}
-                                  title={t('Delete')}
-                                  className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-rose-200 text-rose-700 transition hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 disabled:cursor-not-allowed disabled:opacity-50"
-                                >
-                                  {busy === `curriculum-delete-${subject.subjectId}`
-                                    ? <LoaderCircle className="h-4 w-4 animate-spin" />
-                                    : <Trash2 className="h-4 w-4" aria-hidden="true" />}
-                                </button>
+                                <div className="flex justify-end gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={loading || busy === 'curriculum' || busy.startsWith('curriculum-delete-')}
+                                    onClick={() => editCurriculumSubject(subject)}
+                                    aria-label={`${t('Edit')} ${t(subject.name)}`}
+                                    title={t('Edit')}
+                                    className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-300 text-slate-600 transition hover:bg-slate-50 hover:text-primary-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 disabled:cursor-not-allowed disabled:opacity-50"
+                                  >
+                                    <Pencil className="h-4 w-4" aria-hidden="true" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={loading || busy === 'curriculum' || busy.startsWith('curriculum-delete-')}
+                                    onClick={() => deleteCurriculumSubject(subject)}
+                                    aria-label={`${t('Delete')} ${t(subject.name)}`}
+                                    title={t('Delete')}
+                                    className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-rose-200 text-rose-700 transition hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 disabled:cursor-not-allowed disabled:opacity-50"
+                                  >
+                                    {busy === `curriculum-delete-${subject.subjectId}`
+                                      ? <LoaderCircle className="h-4 w-4 animate-spin" />
+                                      : <Trash2 className="h-4 w-4" aria-hidden="true" />}
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           ))}

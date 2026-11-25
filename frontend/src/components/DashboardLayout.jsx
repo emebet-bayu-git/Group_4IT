@@ -39,6 +39,7 @@ export const dashboardMenuByRole = {
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'staff-oversight', label: 'School Staff Oversight', icon: UserRound },
     { id: 'academic-infrastructure', label: 'Academic Infrastructure', icon: BookOpen },
+    { id: 'subject-register', label: 'Subject Register', icon: BookOpen },
     { id: 'school-profile', label: 'School Profile & Metadata', icon: Settings },
     { id: 'staff-registration', label: 'Register Staff', icon: UserRound },
     { id: 'role-assign', label: 'Role Assign', icon: BadgeCheck },
@@ -66,7 +67,7 @@ export const dashboardMenuByRole = {
     { id: 'overview', label: 'Academic Overview', icon: LayoutDashboard },
     { id: 'teacher-assignments', label: 'View Teacher Assignments', icon: BookOpen },
     { id: 'subject-assignments', label: 'Subject Assignment', icon: BookOpen },
-    { id: 'subject-register', label: 'Subject Register', icon: BookOpen },
+    { id: 'unit-leader-assignments', label: 'Unit Leader Assignment', icon: BadgeCheck },
   ],
   Principal: [
     { id: 'overview', label: 'Leadership Overview', icon: LayoutDashboard },

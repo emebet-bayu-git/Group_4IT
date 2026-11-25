@@ -9,7 +9,6 @@ const leadershipRoles = [
   { value: 'Vice Principal', labelKey: 'Vice Principal' },
   { value: 'Supervisor', labelKey: 'Supervisor' },
   { value: 'Registrar', labelKey: 'Registrar' },
-  { value: 'Unit Leader', labelKey: 'Unit Leader' },
 ]
 const staffRoles = ['Teacher', 'Registrar', ...leadershipRoles.map(({ value }) => value)]
 
@@ -84,7 +83,7 @@ export default function RoleAssignView() {
       <header>
         <h1 className="text-xl font-bold text-slate-900">{t('Role Assign')}</h1>
         <p className="mt-1 text-sm text-slate-600">
-          {t('Assign Principal, Vice Principal, Supervisor, Registrar, or Unit Leader responsibilities to staff registered at your school.')}
+          {t('Assign Principal, Vice Principal, Supervisor, or Registrar responsibilities to staff registered at your school.')}
         </p>
       </header>
 

@@ -22,6 +22,7 @@ import SectionAllocationView from '../components/SectionAllocationView.jsx'
 import ReEnrollmentView from '../components/ReEnrollmentView.jsx'
 import AcademicVicePrincipalWorkspace from '../components/AcademicVicePrincipalWorkspace.jsx'
 import UnitLeaderResultsView from '../components/UnitLeaderResultsView.jsx'
+import UnitLeaderAssignmentView from '../components/UnitLeaderAssignmentView.jsx'
 import RegisterStaffView from '../components/RegisterStaffView.jsx'
 import { readSessionToken } from './LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
@@ -36,6 +37,7 @@ const taskDetails = {
   },
   'School Admin': {
     'academic-infrastructure': ['Academic Infrastructure', 'Manage semesters, grade levels, and sections for this school.'],
+    'subject-register': ['Subject Register', 'Register and manage subjects for each grade in your school curriculum.'],
     'school-profile': ['School Profile & Metadata', 'Manage school stamp, header, and profile information.'],
     'staff-registration': ['Register School Staff', ''],
     'staff-oversight': ['School Staff Oversight', 'Review staff and operational assignments for this school.'],
@@ -58,7 +60,7 @@ const taskDetails = {
     overview: ['Academic Overview', 'Review section coverage, curriculum assignment gaps, homeroom allocation, and teacher period loads.'],
     'teacher-assignments': ['View Teacher Assignments', 'Assign qualified teachers to required curriculum subjects in each active section.'],
     'subject-assignments': ['Subject Assignment', 'Assign a teacher to each curriculum subject for the selected class.'],
-    'subject-register': ['Subject Register', 'Register and manage subjects for each grade in your school curriculum.'],
+    'unit-leader-assignments': ['Unit Leader Assignment', 'Assign staff members to one or more registered grade sections.'],
     'homeroom-management': ['Homeroom Teacher Management', 'Assign an eligible homeroom teacher to each section for the active academic year.'],
     'teacher-workloads': ['Teacher Workload & Schedule Overview', 'Review weekly teacher loads and section subject assignments.'],
     'leadership-results': ['Review Unit Leader Results', 'Review Unit Leader submissions available to the Registrar.'],
@@ -228,6 +230,8 @@ export default function DashboardPage({ user, onLogout, onUserUpdated }) {
       content = <SchoolStaffOversightView />
     } else if (currentTask === 'academic-infrastructure') {
       content = <AcademicInfrastructureView onConfigurationChange={refreshAcademicConfiguration} />
+    } else if (currentTask === 'subject-register') {
+      content = <AcademicVicePrincipalWorkspace view="subject-register" curriculumApiBase="/api/admin" />
     } else if (currentTask === 'staff-registration' || currentTask === 'school-profile') {
       content = currentTask === 'staff-registration'
         ? <RegisterStaffView />
@@ -271,7 +275,7 @@ export default function DashboardPage({ user, onLogout, onUserUpdated }) {
         <section className="rounded-lg border border-slate-200 bg-white p-6 shadow-panel">
           <h1 className="text-xl font-bold text-slate-900">{t('Unit Leadership Overview')}</h1>
           <p className="mt-2 text-sm text-slate-600">
-            {t('Your Unit Leader role can cover up to 3 assigned classes or grade levels.')}
+            {t('Your Unit Leader assignments can cover multiple grades and sections.')}
           </p>
         </section>
       )
@@ -306,8 +310,10 @@ export default function DashboardPage({ user, onLogout, onUserUpdated }) {
     } else if (currentTask === 'leadership-results') {
       content = <LeadershipResultsView />
     }
-  } else if (role === 'Vice Principal' && ['overview', 'teacher-assignments', 'subject-assignments', 'subject-register', 'homeroom-management', 'teacher-workloads'].includes(currentTask)) {
+  } else if (role === 'Vice Principal' && ['overview', 'teacher-assignments', 'subject-assignments', 'homeroom-management', 'teacher-workloads'].includes(currentTask)) {
     content = <AcademicVicePrincipalWorkspace view={currentTask} />
+  } else if (role === 'Vice Principal' && currentTask === 'unit-leader-assignments') {
+    content = <UnitLeaderAssignmentView />
   } else if (['Principal', 'Vice Principal'].includes(role) && currentTask === 'leadership-results') {
     content = <LeadershipResultsView />
   }

@@ -114,7 +114,9 @@ export default function UnitLeaderResultsView() {
           <label className="block max-w-sm text-sm font-medium text-slate-700">
             {t('Grade / Section')}
             <select value={selectedId} onChange={(event) => setSelectedId(event.target.value)} className="mt-1 h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm">
-              {sections.map((section) => <option key={section.id} value={section.id}>{t(section.gradeLevel)} · {t(section.sectionName)}</option>)}
+              {sections.map((section) => <option key={section.id} value={section.id}>
+                {t(section.gradeLevel)} · {t(section.sectionName)}{section.stream && section.stream !== 'General' ? ` · ${t(section.stream)}` : ''}
+              </option>)}
             </select>
           </label>
 

@@ -242,18 +242,6 @@ export async function saveVicePrincipalWorkload(req, res, next) {
       await connection.rollback()
       return res.status(400).json({ message: 'Subject assignments must use a supported Grade 9–12 section.' })
     }
-    if (teacher.role === 'Unit Leader') {
-      const projectedClassCount = new Set([
-        ...normalized.map((item) => Number(item.sectionId)),
-        ...(homeroomSectionId === null ? [] : [Number(homeroomSectionId)]),
-      ]).size
-      if (projectedClassCount > 3) {
-        await connection.rollback()
-        return res.status(409).json({
-          message: 'A Unit Leader can have at most 3 classes or grades. Remove the extra assignments first.',
-        })
-      }
-    }
     if (homeroomSectionId !== null) {
       const [[occupied]] = await connection.execute(
         `SELECT homeroom_teacher_id AS teacherId FROM school_sections

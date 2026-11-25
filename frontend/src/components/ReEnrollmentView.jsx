@@ -16,6 +16,7 @@ export default function ReEnrollmentView() {
   const [students, setStudents] = useState([])
   const [academicYear, setAcademicYear] = useState('')
   const [semester, setSemester] = useState('')
+  const [transitionReady, setTransitionReady] = useState(false)
   const [loading, setLoading] = useState(true)
   const [checkingIn, setCheckingIn] = useState('')
   const currentAcademicYear = academicYear || activePeriod?.academicYear || ''
@@ -34,8 +35,10 @@ export default function ReEnrollmentView() {
       setStudents(Array.isArray(data?.students) ? data.students : [])
       setAcademicYear(refreshedPeriod?.academicYear || data?.academicYear || '')
       setSemester(refreshedPeriod?.semester || data?.semester || '')
+      setTransitionReady(Boolean(data?.transitionReady))
     } catch (error) {
       setStudents([])
+      setTransitionReady(false)
       toast.error(t(error.response?.data?.message || 'Unable to load students awaiting check-in.'))
     } finally {
       setLoading(false)
@@ -45,8 +48,8 @@ export default function ReEnrollmentView() {
   useEffect(() => { load() }, [search])
 
   const checkIn = async (student) => {
-    if (!currentAcademicYear || !currentSemester) {
-      toast.error(t('Configure an active academic year before checking students in.'))
+    if (!transitionReady) {
+      toast.error(t('School Admin must first set and activate the new Academic Year and Semester 1 in Academic Infrastructure before student re-enrollment or section allocation can proceed.'))
       return
     }
     if (!window.confirm(t('Confirm that {name} has completed re-enrollment for {year}?', {
@@ -72,7 +75,7 @@ export default function ReEnrollmentView() {
         <h1 id="reenrollment-heading" className="mt-1 text-2xl font-bold text-slate-900">{t('Student Re-Enrollment / Check-In')}</h1>
         <p className="mt-1 text-sm text-slate-500">{t('Confirm returning and promoted students for the active academic year before section assignment.')}</p>
         <p className="mt-2 text-sm font-semibold text-primary-800">{t('Active academic period')}: {currentAcademicYear || t('No active academic period')}{currentSemester ? ` · ${t(currentSemester)}` : ''}</p>
-        {!currentAcademicYear && <p role="status" className="mt-2 text-sm text-warning-700">{t('Your school has no active academic year and current semester. Ask the School Admin to mark them active in Academic Infrastructure.')}</p>}
+        {!transitionReady && <p role="status" className="mt-2 rounded-md border border-warning-200 bg-warning-50 p-3 text-sm text-warning-800">{t('School Admin must first set and activate the new Academic Year and Semester 1 in Academic Infrastructure before student re-enrollment or section allocation can proceed.')}</p>}
       </header>
 
       <label className="relative block max-w-xl">
@@ -110,7 +113,7 @@ export default function ReEnrollmentView() {
                   <td className="px-4 py-3 text-warning-700">{t(student.sectionStatus)}</td>
                   <td className="px-4 py-3">
                     <Button
-                      disabled={!currentAcademicYear || !currentSemester || loading || Boolean(checkingIn)}
+                      disabled={!transitionReady || loading || Boolean(checkingIn)}
                       loading={checkingIn === String(student.id)}
                       onClick={() => checkIn(student)}
                     >

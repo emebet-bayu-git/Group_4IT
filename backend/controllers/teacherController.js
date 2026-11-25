@@ -1,4 +1,5 @@
 import { pool } from '../config/db.js'
+import { getActiveSections } from './academicVicePrincipalController.js'
 import { evaluatePromotion } from '../../shared/promotionRules.js'
 
 const validId = (value) => /^\d+$/.test(String(value)) && Number.isSafeInteger(Number(value)) && Number(value) > 0
@@ -53,6 +54,36 @@ async function getTeacherContext(userId) {
   }
 }
 
+async function canUnitLeaderAccessSection(context, userId, sectionId, executor = pool, lock = false) {
+  if (context.role !== 'Unit Leader') return true
+  const [[assignment]] = await executor.execute(
+    `SELECT 1
+     FROM unit_leader_section_assignments
+     WHERE school_id = ? AND unit_leader_id = ? AND section_id = ?
+     LIMIT 1 ${lock ? 'FOR UPDATE' : ''}`,
+    [context.schoolId, userId, sectionId]
+  )
+  return Boolean(assignment)
+}
+
+async function getUnitLeaderAssignedActiveSections(context, userId, executor = pool) {
+  if (!context.period) return []
+  const activeSections = await getActiveSections(
+    executor, context.schoolId, context.period.academicYearId, context.period.termId
+  )
+  if (!activeSections.length) return []
+  const placeholders = activeSections.map(() => '?').join(', ')
+  const [assignments] = await executor.execute(
+    `SELECT section_id AS sectionId
+     FROM unit_leader_section_assignments
+     WHERE school_id = ? AND unit_leader_id = ?
+       AND section_id IN (${placeholders})`,
+    [context.schoolId, userId, ...activeSections.map((section) => section.id)]
+  )
+  const assignedIds = new Set(assignments.map((assignment) => Number(assignment.sectionId)))
+  return activeSections.filter((section) => assignedIds.has(Number(section.id)))
+}
+
 export async function listTeacherClasses(req, res, next) {
   try {
     const context = await getTeacherContext(req.user.id)
@@ -97,13 +128,19 @@ export async function listTeacherClasses(req, res, next) {
        LEFT JOIN users studentAccount ON studentAccount.id = student.user_id
          AND studentAccount.role = 'Student' AND studentAccount.is_active = TRUE
        WHERE assignment.teacher_id = ? AND assignment.school_id = ? AND section.id IS NOT NULL
+         AND (? <> 'Unit Leader' OR EXISTS (
+           SELECT 1 FROM unit_leader_section_assignments unitAssignment
+           WHERE unitAssignment.school_id = assignment.school_id
+             AND unitAssignment.unit_leader_id = assignment.teacher_id
+             AND unitAssignment.section_id = section.id
+         ))
        GROUP BY assignment.id, section.id, section.grade_level, section.section_name,
          assignment.subject, section.homeroom_teacher_id, submission.status, subjectSubmission.status
        ORDER BY section.grade_level, section.section_name, assignment.subject`,
       [context.period?.academicYearId ?? null, context.period?.academicYearId ?? null, context.period?.termId ?? null,
         context.period?.academicYearId ?? null, context.period?.termId ?? null,
         context.period?.academicYearId ?? null,
-        req.user.id, context.schoolId]
+        req.user.id, context.schoolId, context.role]
     )
     return res.json({ classes, advisorSections: [], period: context.period })
   } catch (error) {
@@ -123,17 +160,12 @@ export async function getTeacherClassGrades(req, res, next) {
               (
                 SELECT unit.full_name
                 FROM users unit
+                JOIN unit_leader_section_assignments unitAssignment
+                  ON unitAssignment.unit_leader_id = unit.id
+                 AND unitAssignment.school_id = section.school_id
+                 AND unitAssignment.section_id = section.id
                 WHERE unit.role = 'Unit Leader'
                   AND unit.is_active = TRUE
-                  AND (
-                    unit.id = section.homeroom_teacher_id
-                    OR EXISTS (
-                      SELECT 1 FROM teacher_class_assignments unitAssignment
-                      WHERE unitAssignment.teacher_id = unit.id
-                        AND unitAssignment.section_id = section.id
-                        AND unitAssignment.school_id = section.school_id
-                    )
-                  )
                 LIMIT 1
               ) AS unitLeaderName,
               submission.status AS submissionStatus,
@@ -158,24 +190,22 @@ export async function getTeacherClassGrades(req, res, next) {
         req.params.id, req.user.id, context.schoolId]
     )
     if (!classAssignment) return res.status(404).json({ message: 'Assigned class not found.' })
+    if (!await canUnitLeaderAccessSection(context, req.user.id, classAssignment.sectionId)) {
+      return res.status(403).json({ message: 'This class is not assigned to you as Unit Leader.' })
+    }
     const [[unitLeader]] = await pool.execute(
       `SELECT unit.id
-       FROM users unit
-       JOIN school_sections section ON section.id = ?
-         AND section.school_id = ?
+       FROM unit_leader_section_assignments unitAssignment
+       JOIN users unit ON unit.id = unitAssignment.unit_leader_id
+         AND unit.school_id = unitAssignment.school_id
+       JOIN school_sections section ON section.id = unitAssignment.section_id
+         AND section.school_id = unitAssignment.school_id
        WHERE unit.role = 'Unit Leader'
          AND unit.is_active = TRUE
-         AND (
-           unit.id = section.homeroom_teacher_id
-           OR EXISTS (
-             SELECT 1 FROM teacher_class_assignments unitAssignment
-             WHERE unitAssignment.teacher_id = unit.id
-               AND unitAssignment.section_id = section.id
-               AND unitAssignment.school_id = section.school_id
-           )
-         )
+         AND unitAssignment.school_id = ?
+         AND unitAssignment.section_id = ?
        LIMIT 1`,
-      [classAssignment.sectionId, context.schoolId]
+      [context.schoolId, classAssignment.sectionId]
     )
     if (!unitLeader) {
       return res.status(409).json({
@@ -238,12 +268,16 @@ export async function submitTeacherClassGrades(req, res, next) {
       [context.period.academicYearId, req.params.id, req.user.id, context.schoolId]
     )
     if (!classAssignment) return res.status(404).json({ message: 'Assigned class not found.' })
+    if (!await canUnitLeaderAccessSection(context, req.user.id, classAssignment.sectionId)) {
+      return res.status(403).json({ message: 'This class is not assigned to you as Unit Leader.' })
+    }
     const sectionNameAliases = getSectionNameAliases(classAssignment.gradeLevel, classAssignment.sectionName)
     const sectionNamePlaceholders = sectionNameAliases.map(() => '?').join(', ')
     const [[unitLeader]] = await pool.execute(
       `SELECT DISTINCT unit.id
-       FROM teacher_class_assignments assignment
-       JOIN users unit ON unit.id = assignment.teacher_id
+       FROM unit_leader_section_assignments assignment
+       JOIN users unit ON unit.id = assignment.unit_leader_id
+         AND unit.school_id = assignment.school_id
          AND unit.role = 'Unit Leader' AND unit.is_active = TRUE
        WHERE assignment.section_id = ? AND assignment.school_id = ?
        LIMIT 1`,
@@ -256,6 +290,10 @@ export async function submitTeacherClassGrades(req, res, next) {
     }
     connection = await pool.getConnection()
     await connection.beginTransaction()
+    if (!await canUnitLeaderAccessSection(context, req.user.id, classAssignment.sectionId, connection, true)) {
+      await connection.rollback()
+      return res.status(403).json({ message: 'This class is not assigned to you as Unit Leader.' })
+    }
     await connection.execute(
       'SELECT id FROM school_sections WHERE id = ? AND school_id = ? FOR UPDATE',
       [classAssignment.sectionId, context.schoolId]
@@ -638,19 +676,7 @@ export async function listUnitLeaderSections(req, res, next) {
       return res.status(403).json({ message: 'Your Unit Leader account is not assigned to a school.' })
     }
     if (!context.period) return res.json({ sections: [], period: null })
-    const [sections] = await pool.execute(
-      `SELECT DISTINCT section.id, section.grade_level AS gradeLevel, section.section_name AS sectionName
-       FROM school_sections section
-       LEFT JOIN teacher_class_assignments assignment
-         ON assignment.section_id = section.id AND assignment.school_id = section.school_id
-         AND assignment.teacher_id = ?
-       WHERE section.school_id = ? AND section.is_active = TRUE
-         AND ((section.academic_year_id = ? AND section.academic_term_id = ?)
-           OR (section.academic_year_id IS NULL AND section.academic_term_id IS NULL))
-         AND (assignment.id IS NOT NULL OR section.homeroom_teacher_id = ?)
-       ORDER BY section.grade_level, section.section_name`,
-      [req.user.id, context.schoolId, context.period.academicYearId, context.period.termId, req.user.id]
-    )
+    const sections = await getUnitLeaderAssignedActiveSections(context, req.user.id)
     return res.json({ sections, period: context.period })
   } catch (error) {
     return next(error)
@@ -665,21 +691,10 @@ export async function getUnitLeaderSectionResults(req, res, next) {
       return res.status(403).json({ message: 'Unit Leader permission required.' })
     }
     if (!context.period) return res.status(409).json({ message: 'An active academic year and term must be configured.' })
-    const [[assigned]] = await pool.execute(
-      `SELECT 1 AS assigned
-       FROM school_sections section
-       LEFT JOIN teacher_class_assignments assignment
-         ON assignment.section_id = section.id AND assignment.school_id = section.school_id
-         AND assignment.teacher_id = ?
-       WHERE section.id = ? AND section.school_id = ? AND section.is_active = TRUE
-         AND ((section.academic_year_id = ? AND section.academic_term_id = ?)
-           OR (section.academic_year_id IS NULL AND section.academic_term_id IS NULL))
-         AND (assignment.id IS NOT NULL OR section.homeroom_teacher_id = ?)
-       LIMIT 1`,
-      [req.user.id, req.params.id, context.schoolId,
-        context.period.academicYearId, context.period.termId, req.user.id]
-    )
-    if (!assigned) return res.status(403).json({ message: 'This section is not assigned to you as Unit Leader.' })
+    const sections = await getUnitLeaderAssignedActiveSections(context, req.user.id)
+    if (!sections.some((section) => Number(section.id) === Number(req.params.id))) {
+      return res.status(403).json({ message: 'This section is not assigned to you as Unit Leader.' })
+    }
     const bundle = await loadSectionResultBundle(
       pool, req.params.id, context.schoolId,
       context.period.academicYearId, context.period.termId
@@ -712,17 +727,16 @@ export async function returnUnitLeaderSubject(req, res, next) {
        JOIN teacher_class_assignments assignment ON assignment.id = subjectSubmission.assignment_id
        JOIN school_sections section ON section.id = subjectSubmission.section_id
          AND section.school_id = subjectSubmission.school_id
-       LEFT JOIN teacher_class_assignments unitAssignment
+       JOIN unit_leader_section_assignments unitAssignment
          ON unitAssignment.section_id = section.id
          AND unitAssignment.school_id = section.school_id
-         AND unitAssignment.teacher_id = ?
+         AND unitAssignment.unit_leader_id = ?
        WHERE subjectSubmission.section_id = ? AND subjectSubmission.assignment_id = ?
          AND subjectSubmission.school_id = ? AND subjectSubmission.academic_year_id = ?
          AND subjectSubmission.term_id = ?
-         AND (unitAssignment.id IS NOT NULL OR section.homeroom_teacher_id = ?)
        LIMIT 1`,
       [req.user.id, sectionId, assignmentId, context.schoolId,
-        context.period?.academicYearId, context.period?.termId, req.user.id]
+        context.period?.academicYearId, context.period?.termId]
     )
     if (!submission) return res.status(404).json({ message: 'No submitted subject marks were found to return.' })
     await pool.execute(
@@ -748,21 +762,26 @@ export async function submitUnitLeaderSectionResults(req, res, next) {
     if (!context.period) return res.status(409).json({ message: 'An active academic year and term must be configured.' })
     connection = await pool.getConnection()
     await connection.beginTransaction()
-    const [[assigned]] = await connection.execute(
-      `SELECT 1 AS assigned
-       FROM school_sections section
-       LEFT JOIN teacher_class_assignments assignment
-         ON assignment.section_id = section.id AND assignment.school_id = section.school_id
-         AND assignment.teacher_id = ?
-       WHERE section.id = ? AND section.school_id = ? AND section.is_active = TRUE
-         AND (assignment.id IS NOT NULL OR section.homeroom_teacher_id = ?) LIMIT 1
-       FOR UPDATE`,
-      [req.user.id, req.params.id, context.schoolId, req.user.id]
-    )
-    if (!assigned) {
+    const sections = await getUnitLeaderAssignedActiveSections(context, req.user.id, connection)
+    if (!sections.some((section) => Number(section.id) === Number(req.params.id))) {
       await connection.rollback()
       return res.status(403).json({ message: 'This section is not assigned to you as Unit Leader.' })
     }
+    const [[assignment]] = await connection.execute(
+      `SELECT id
+       FROM unit_leader_section_assignments
+       WHERE school_id = ? AND unit_leader_id = ? AND section_id = ?
+       LIMIT 1 FOR UPDATE`,
+      [context.schoolId, req.user.id, req.params.id]
+    )
+    if (!assignment) {
+      await connection.rollback()
+      return res.status(403).json({ message: 'This section is not assigned to you as Unit Leader.' })
+    }
+    await connection.execute(
+      'SELECT id FROM school_sections WHERE id = ? AND school_id = ? FOR UPDATE',
+      [req.params.id, context.schoolId]
+    )
     const bundle = await loadSectionResultBundle(
       connection, req.params.id, context.schoolId,
       context.period.academicYearId, context.period.termId
@@ -2470,11 +2489,18 @@ export async function saveTeacherClassGrades(req, res, next) {
       [context.period.academicYearId, req.params.id, req.user.id, context.schoolId]
     )
     if (!classAssignment) return res.status(404).json({ message: 'Assigned class not found.' })
+    if (!await canUnitLeaderAccessSection(context, req.user.id, classAssignment.sectionId)) {
+      return res.status(403).json({ message: 'This class is not assigned to you as Unit Leader.' })
+    }
     const sectionNameAliases = getSectionNameAliases(classAssignment.gradeLevel, classAssignment.sectionName)
     const sectionNamePlaceholders = sectionNameAliases.map(() => '?').join(', ')
     const placeholders = studentIds.map(() => '?').join(', ')
     connection = await pool.getConnection()
     await connection.beginTransaction()
+    if (!await canUnitLeaderAccessSection(context, req.user.id, classAssignment.sectionId, connection, true)) {
+      await connection.rollback()
+      return res.status(403).json({ message: 'This class is not assigned to you as Unit Leader.' })
+    }
     await connection.execute(
       'SELECT id FROM school_sections WHERE id = ? AND school_id = ? FOR UPDATE',
       [classAssignment.sectionId, context.schoolId]
@@ -2573,8 +2599,15 @@ export async function deleteTeacherClassGrade(req, res, next) {
       [context.period.academicYearId, req.params.id, req.user.id, context.schoolId]
     )
     if (!classAssignment) return res.status(404).json({ message: 'Assigned class not found.' })
+    if (!await canUnitLeaderAccessSection(context, req.user.id, classAssignment.sectionId)) {
+      return res.status(403).json({ message: 'This class is not assigned to you as Unit Leader.' })
+    }
     connection = await pool.getConnection()
     await connection.beginTransaction()
+    if (!await canUnitLeaderAccessSection(context, req.user.id, classAssignment.sectionId, connection, true)) {
+      await connection.rollback()
+      return res.status(403).json({ message: 'This class is not assigned to you as Unit Leader.' })
+    }
     await connection.execute(
       'SELECT id FROM school_sections WHERE id = ? AND school_id = ? FOR UPDATE',
       [classAssignment.sectionId, context.schoolId]

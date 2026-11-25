@@ -15,7 +15,6 @@ const staffRoles = [
   { value: 'Principal', label: 'Principal (እርዕሰ መምህር)' },
   { value: 'Vice Principal', label: 'Vice Principal (ምክትል እርዕሰ መምህር)' },
   { value: 'Supervisor', label: 'Supervisor' },
-  { value: 'Unit Leader', label: 'Unit Leader' },
 ]
 const roleLabel = (role, t) => t(role)
 

@@ -532,3 +532,49 @@ CREATE TABLE IF NOT EXISTS transcript_verifications (
   purged_at DATETIME NULL,
   INDEX idx_transcript_code (verification_code)
 );
+
+CREATE TABLE IF NOT EXISTS unit_leader_section_assignments (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  school_id INT NOT NULL,
+  unit_leader_id INT NOT NULL,
+  section_id INT NOT NULL,
+  assigned_by INT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_unit_leader_section (school_id, unit_leader_id, section_id),
+  INDEX idx_unit_leader_assignments_section (school_id, section_id),
+  CONSTRAINT fk_unit_leader_assignment_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+  CONSTRAINT fk_unit_leader_assignment_user FOREIGN KEY (unit_leader_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_unit_leader_assignment_section FOREIGN KEY (section_id) REFERENCES school_sections(id) ON DELETE CASCADE,
+  CONSTRAINT fk_unit_leader_assignment_actor FOREIGN KEY (assigned_by) REFERENCES users(id) ON DELETE SET NULL
+);
+
+DROP PROCEDURE IF EXISTS backfill_unit_leader_section_assignments;
+DELIMITER //
+CREATE PROCEDURE backfill_unit_leader_section_assignments()
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM schema_migrations
+    WHERE migration_key = 'unit_leader_section_assignments_backfill'
+  ) THEN
+    INSERT IGNORE INTO unit_leader_section_assignments
+      (school_id, unit_leader_id, section_id)
+    SELECT DISTINCT section.school_id, leader.id, section.id
+    FROM school_sections section
+    JOIN users leader ON leader.id = section.homeroom_teacher_id
+      AND leader.school_id = section.school_id
+      AND leader.role = 'Unit Leader'
+    UNION
+    SELECT DISTINCT section.school_id, leader.id, section.id
+    FROM teacher_class_assignments assignment
+    JOIN school_sections section ON section.id = assignment.section_id
+      AND section.school_id = assignment.school_id
+    JOIN users leader ON leader.id = assignment.teacher_id
+      AND leader.school_id = assignment.school_id
+      AND leader.role = 'Unit Leader';
+    INSERT INTO schema_migrations (migration_key)
+    VALUES ('unit_leader_section_assignments_backfill');
+  END IF;
+END//
+DELIMITER ;
+CALL backfill_unit_leader_section_assignments();
+DROP PROCEDURE backfill_unit_leader_section_assignments;

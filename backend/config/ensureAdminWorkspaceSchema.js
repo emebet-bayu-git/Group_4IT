@@ -781,6 +781,47 @@ export async function ensureAdminWorkspaceSchema() {
     migration_key VARCHAR(100) PRIMARY KEY,
     applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
   )`)
+  await pool.query(`CREATE TABLE IF NOT EXISTS unit_leader_section_assignments (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    school_id INT NOT NULL,
+    unit_leader_id INT NOT NULL,
+    section_id INT NOT NULL,
+    assigned_by INT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_unit_leader_section (school_id, unit_leader_id, section_id),
+    INDEX idx_unit_leader_assignments_section (school_id, section_id),
+    CONSTRAINT fk_unit_leader_assignment_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+    CONSTRAINT fk_unit_leader_assignment_user FOREIGN KEY (unit_leader_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_unit_leader_assignment_section FOREIGN KEY (section_id) REFERENCES school_sections(id) ON DELETE CASCADE,
+    CONSTRAINT fk_unit_leader_assignment_actor FOREIGN KEY (assigned_by) REFERENCES users(id) ON DELETE SET NULL
+  )`)
+  const [unitLeaderAssignmentMigration] = await pool.execute(
+    `SELECT 1 FROM schema_migrations
+     WHERE migration_key = 'unit_leader_section_assignments_backfill' LIMIT 1`
+  )
+  if (!unitLeaderAssignmentMigration.length) {
+    await pool.execute(
+      `INSERT IGNORE INTO unit_leader_section_assignments
+        (school_id, unit_leader_id, section_id)
+       SELECT DISTINCT section.school_id, leader.id, section.id
+       FROM school_sections section
+       JOIN users leader ON leader.id = section.homeroom_teacher_id
+         AND leader.school_id = section.school_id
+         AND leader.role = 'Unit Leader'
+       UNION
+       SELECT DISTINCT section.school_id, leader.id, section.id
+       FROM teacher_class_assignments assignment
+       JOIN school_sections section ON section.id = assignment.section_id
+         AND section.school_id = assignment.school_id
+       JOIN users leader ON leader.id = assignment.teacher_id
+         AND leader.school_id = assignment.school_id
+         AND leader.role = 'Unit Leader'`
+    )
+    await pool.execute(
+      `INSERT INTO schema_migrations (migration_key)
+       VALUES ('unit_leader_section_assignments_backfill')`
+    )
+  }
   const [currentSemesterMigration] = await pool.execute(
     `SELECT 1 FROM schema_migrations
      WHERE migration_key = 'academic_terms_current_flag' LIMIT 1`
@@ -1017,7 +1058,10 @@ export async function ensureAdminWorkspaceSchema() {
      LEFT JOIN academic_years activeYear ON activeYear.school_id = student.school_id AND activeYear.is_active = TRUE
      SET student.academic_status = COALESCE(NULLIF(student.academic_status, ''), 'Enrolled'),
          student.section_status = CASE
-           WHEN student.section_id IS NOT NULL THEN 'Confirmed / Enrolled'
+       WHEN student.section_id IS NOT NULL
+         AND LOWER(TRIM(COALESCE(student.section_status, ''))) IN
+           ('confirmed / enrolled', 'confirmed', 'enrolled')
+         THEN 'Confirmed / Enrolled'
            WHEN student.status = 'Unassigned'
              AND student.academic_status LIKE 'Promoted to %' THEN 'Pending Re-Enrollment'
            WHEN student.status = 'Unassigned' THEN 'Pending Check-In'

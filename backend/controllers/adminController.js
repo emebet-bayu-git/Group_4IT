@@ -370,7 +370,7 @@ export async function listSchoolStaff(req, res, next) {
               users.created_at AS createdAt
        FROM users
        LEFT JOIN teachers ON teachers.id = users.id AND teachers.school_id = users.school_id
-      WHERE users.school_id = ? AND users.role IN ('Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader')
+      WHERE users.school_id = ? AND users.role IN ('Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor')
        ORDER BY users.role, users.full_name, users.id DESC`,
       [schoolId]
     )
@@ -393,7 +393,7 @@ export async function getSchoolStaffMember(req, res, next) {
        FROM users
        LEFT JOIN teachers ON teachers.id = users.id AND teachers.school_id = users.school_id
       WHERE users.id = ? AND users.school_id = ?
-        AND users.role IN ('Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader')
+        AND users.role IN ('Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor')
        LIMIT 1`,
       [req.params.id, schoolId]
     )
@@ -438,7 +438,7 @@ export async function updateSchoolStaffMember(req, res, next) {
     if (!validId(schoolId)) return res.status(403).json({ message: 'Your account is not assigned to a school.' })
     const [targets] = await pool.execute(
       `SELECT id, full_name AS name, role, department, subjects FROM users
-        WHERE id = ? AND school_id = ? AND role IN ('Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader') LIMIT 1`,
+        WHERE id = ? AND school_id = ? AND role IN ('Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor') LIMIT 1`,
       [id, schoolId]
     )
     if (!targets.length) return res.status(404).json({ message: 'Staff member not found in your school.' })
@@ -493,7 +493,7 @@ export async function deleteSchoolStaffMember(req, res, next) {
       const [targets] = await connection.execute(
         `SELECT id, full_name AS name, role FROM users
          WHERE id = ? AND school_id = ?
-           AND role IN ('Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader')
+           AND role IN ('Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor')
          LIMIT 1`,
         [id, schoolId]
       )
@@ -549,7 +549,7 @@ export async function deleteSchoolStaffMember(req, res, next) {
       const [result] = await connection.execute(
         `DELETE FROM users
          WHERE id = ? AND school_id = ?
-           AND role IN ('Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader')`,
+           AND role IN ('Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor')`,
         [id, schoolId]
       )
       if (!result.affectedRows) {
@@ -836,7 +836,7 @@ export async function updateUser(req, res, next) {
     }
     if (req.user.role === 'School Admin') {
       if (role === undefined || isActive !== undefined
-        || !['Principal', 'Vice Principal', 'Supervisor', 'Registrar', 'Unit Leader'].includes(role)
+        || !['Principal', 'Vice Principal', 'Supervisor', 'Registrar'].includes(role)
         || !['Teacher', 'Registrar'].includes(targets[0].role)) {
         return res.status(403).json({ message: 'School Admins may assign leadership roles only to teachers and registrars.' })
       }
@@ -895,8 +895,7 @@ export async function assignStaffLeadershipRole(req, res, next) {
   const { id } = req.params
   const requestedRole = req.body?.role
   const role = requestedRole === 'Headmaster' ? 'Principal' : requestedRole
-  const leadershipRoles = ['Principal', 'Vice Principal', 'Supervisor', 'Registrar', 'Unit Leader']
-  const acceptedLeadershipRoles = [...leadershipRoles, 'Headmaster']
+  const leadershipRoles = ['Principal', 'Vice Principal', 'Supervisor', 'Registrar']
   const removableRole = 'Teacher'
   const assignableRoles = [...leadershipRoles, removableRole]
   const eligibleStaffRoles = ['Teacher', 'Registrar', ...leadershipRoles]
@@ -921,7 +920,7 @@ export async function assignStaffLeadershipRole(req, res, next) {
       return res.status(403).json({ message: 'You can only assign leadership roles to staff in your own school.' })
     }
 
-    const leadershipRoleNames = ['Principal', 'Vice Principal', 'Supervisor', 'Registrar', 'Unit Leader', 'Headmaster']
+    const leadershipRoleNames = ['Principal', 'Vice Principal', 'Supervisor', 'Registrar', 'Headmaster']
     if (role !== 'Teacher' && leadershipRoleNames.includes(target.role)) {
       return res.status(409).json({
         message: 'Remove the staff member’s current leadership role before assigning a new role.',
@@ -932,11 +931,6 @@ export async function assignStaffLeadershipRole(req, res, next) {
       if (role !== 'Unit Leader' && assignedClassCount > 0) {
         return res.status(409).json({
           message: 'Remove all class and grade assignments before assigning this leadership role.',
-        })
-      }
-      if (role === 'Unit Leader' && assignedClassCount > 3) {
-        return res.status(409).json({
-          message: 'A Unit Leader can have at most 3 classes or grades. Remove the extra assignments first.',
         })
       }
     }
@@ -1031,6 +1025,9 @@ export async function unlockUser(req, res, next) {
       }
       if (Number(target[0].schoolId) !== Number(schoolId)) {
         return res.status(404).json({ message: 'User not found in your assigned school.' })
+      }
+      if (target[0].role === 'Unit Leader') {
+        return res.status(403).json({ message: 'Unit Leader accounts are managed through Vice Principal assignments.' })
       }
       await pool.execute(
         'UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ? AND school_id = ?',

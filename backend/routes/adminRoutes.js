@@ -7,6 +7,13 @@ import {
 } from '../controllers/adminController.js'
 import { requireSuperAdmin, requireSystemAdmin } from '../middleware/systemAdminMiddleware.js'
 import { authenticateUser, authorizeRoles } from '../middleware/authMiddleware.js'
+import {
+  deleteAcademicCurriculumSubject,
+  getSchoolAdminCurriculum,
+  initializeAcademicCurriculum,
+  saveAcademicCurriculumSubject,
+  updateAcademicCurriculumSubject,
+} from '../controllers/academicVicePrincipalController.js'
 import { pool } from '../config/db.js'
 import multer from 'multer'
 import crypto from 'node:crypto'
@@ -48,6 +55,11 @@ router.use(authenticateUser)
 
 router.get('/access', authenticateUser, getSystemAccess)
 router.get('/dashboard-stats', authorizeRoles('School Admin'), getDashboardStats)
+router.get('/curriculum', authorizeRoles('School Admin'), getSchoolAdminCurriculum)
+router.post('/curriculum', authorizeRoles('School Admin'), saveAcademicCurriculumSubject)
+router.put('/curriculum/:subjectId', authorizeRoles('School Admin'), updateAcademicCurriculumSubject)
+router.delete('/curriculum/:subjectId', authorizeRoles('School Admin'), deleteAcademicCurriculumSubject)
+router.post('/curriculum/initialize', authorizeRoles('School Admin'), initializeAcademicCurriculum)
 router.get('/system-overview', requireSuperAdmin, getSystemOverview)
 router.post('/teachers/woreda', authorizeRoles('School Admin'), createWoredaTeacher)
 router.get('/schools', requireSuperAdmin, async (_req, res, next) => {
