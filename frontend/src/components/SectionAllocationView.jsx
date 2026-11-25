@@ -24,6 +24,7 @@ export default function SectionAllocationView() {
   const [assignedStudents, setAssignedStudents] = useState([])
   const [gradeCounts, setGradeCounts] = useState([])
   const [academicYear, setAcademicYear] = useState('')
+  const [academicYearId, setAcademicYearId] = useState('')
   const [semester, setSemester] = useState('')
   const [selectedIds, setSelectedIds] = useState([])
   const [targetSection, setTargetSection] = useState('')
@@ -46,6 +47,7 @@ export default function SectionAllocationView() {
       setAssignedStudents(Array.isArray(data?.assignedStudents) ? data.assignedStudents : [])
       setGradeCounts(Array.isArray(data?.gradeCounts) ? data.gradeCounts : [])
       setAcademicYear(data?.academicYear || '')
+      setAcademicYearId(String(data?.academicYearId || ''))
       setSemester(data?.semester || '')
       setPeriodUnavailable(!data?.transitionReady)
       setSelectedIds([])
@@ -58,6 +60,7 @@ export default function SectionAllocationView() {
       setAssignedStudents([])
       setGradeCounts([])
       setAcademicYear('')
+      setAcademicYearId('')
       setSemester('')
       if (error.response?.status === 409) {
         setPeriodUnavailable(true)
@@ -72,6 +75,11 @@ export default function SectionAllocationView() {
   useEffect(() => { load() }, [grade])
 
   const selectedCount = selectedIds.length
+  const isPrematureAssignment = (student) => (
+    !isConfirmedEnrollment(student.sectionStatus)
+    || (grade !== 'Grade 9' && academicYearId
+      && Number(student.promotedFromYearId) === Number(academicYearId))
+  )
   const capacityValue = Number(capacity)
   const validCapacity = Number.isInteger(capacityValue) && capacityValue >= 1 && capacityValue <= 200
   const canAutoAllocate = students.length > 0 && validCapacity
@@ -156,7 +164,7 @@ export default function SectionAllocationView() {
   }
 
   const resetPrematureGrade10Allocations = async () => {
-    const count = assignedStudents.filter((student) => !isConfirmedEnrollment(student.sectionStatus)).length
+    const count = assignedStudents.filter(isPrematureAssignment).length
     if (!count || !window.confirm(t('Reset {count} unconfirmed Grade 10 section allocations? Students will return to the Re-Enrollment / Check-In queue. Profiles and historical grades will be preserved.', { count }))) return
     setBusy(true)
     try {
@@ -172,7 +180,7 @@ export default function SectionAllocationView() {
 
   const target = sections.find((section) => String(section.id) === targetSection)
   const prematureGrade10Count = grade === 'Grade 10'
-    ? assignedStudents.filter((student) => !isConfirmedEnrollment(student.sectionStatus)).length
+    ? assignedStudents.filter(isPrematureAssignment).length
     : 0
 
   return (
@@ -273,12 +281,13 @@ export default function SectionAllocationView() {
                 Number(section.id) !== Number(student.sectionId)
                 && (Number(section.studentCount) < capacityValue || String(transferTargets[student.id]) === String(section.id))
               ))
-              const confirmed = isConfirmedEnrollment(student.sectionStatus)
+              const premature = isPrematureAssignment(student)
+              const confirmed = !premature
               return <tr key={student.id}>
                 <td className="px-4 py-3 font-semibold text-slate-900">{student.name}</td>
                 <td className="px-4 py-3 text-slate-600">{student.userId}</td>
                 <td className="px-4 py-3 text-slate-600">{t(student.sectionName)}</td>
-                <td className="px-4 py-3 text-slate-600">{t(student.sectionStatus || 'Pending Check-In')}</td>
+                <td className="px-4 py-3 text-slate-600">{t(premature ? 'Pending Re-Enrollment' : student.sectionStatus || 'Pending Check-In')}</td>
                 <td className="px-4 py-3">{confirmed && <select value={transferTargets[student.id] || ''} onChange={(event) => setTransferTargets((current) => ({ ...current, [student.id]: event.target.value }))} disabled={busy || periodUnavailable} className="h-9 rounded-md border border-slate-300 bg-white px-2">
                   <option value="">{t('Select section')}</option>
                   {destinationOptions.map((section) => <option key={section.id} value={section.id}>{t(section.sectionName)} · {Math.max(0, capacityValue - Number(section.studentCount))} {t('seats available')}</option>)}

@@ -416,6 +416,7 @@ export async function ensureAdminWorkspaceSchema() {
   await pool.query(`CREATE TABLE IF NOT EXISTS activity_logs (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     actor_id INT NULL,
+    actor_name VARCHAR(150) NULL,
     actor_role VARCHAR(50) NULL,
     ip_address VARCHAR(45) NULL,
     action VARCHAR(120) NULL,
@@ -425,6 +426,7 @@ export async function ensureAdminWorkspaceSchema() {
     INDEX idx_activity_logs_created (created_at)
   )`)
   await ensureColumn('activity_logs', 'actor_id', 'INT NULL')
+  await ensureColumn('activity_logs', 'actor_name', 'VARCHAR(150) NULL')
   await ensureColumn('activity_logs', 'actor_role', 'VARCHAR(50) NULL')
   await ensureColumn('activity_logs', 'ip_address', 'VARCHAR(45) NULL')
   await ensureColumn('activity_logs', 'action', 'VARCHAR(120) NULL')

@@ -6,6 +6,7 @@ import DashboardPage from './pages/DashboardPage.jsx'
 import HomePage from './pages/HomePage.jsx'
 import LoginPage, {
   clearSession,
+  readSessionToken,
   readSessionUser,
   updateSessionPasswordStatus,
   updateSessionToken,
@@ -15,7 +16,7 @@ import PasswordResetPage from './pages/PasswordResetPage.jsx'
 import MainLayout from './components/MainLayout.jsx'
 import { AcademicProvider } from './contexts/AcademicContext.jsx'
 import { I18nProvider } from './i18n/I18nContext.jsx'
-import { Toaster } from 'react-hot-toast'
+import { toast, Toaster } from 'react-hot-toast'
 import { AlertTriangle, CheckCircle, XCircle } from 'lucide-react'
 
 const toastClassName = 'flex items-center gap-2 rounded-lg border px-4 py-3 shadow-md'
@@ -61,6 +62,21 @@ function AppContent() {
     return { ...data, ...user }
   }
 
+  const logout = async () => {
+    try {
+      await axios.post('/api/auth/logout', {}, {
+        headers: { Authorization: `Bearer ${readSessionToken()}` },
+      })
+    } catch {
+      toast.error('The session was closed, but the logout event could not be recorded.')
+    } finally {
+      clearSession()
+      setAuthUser(null)
+      window.history.replaceState({}, '', publicPaths.login)
+      setPublicView('login')
+    }
+  }
+
   if (authUser) {
     if (authUser.mustChangePassword) {
       return <PasswordResetPage
@@ -70,12 +86,7 @@ function AppContent() {
           updateSessionPasswordStatus(false)
           setAuthUser((current) => ({ ...current, mustChangePassword: false }))
         }}
-        onLogout={() => {
-          clearSession()
-          setAuthUser(null)
-          window.history.replaceState({}, '', publicPaths.login)
-          setPublicView('login')
-        }}
+        onLogout={logout}
       />
     }
     return (
@@ -91,12 +102,7 @@ function AppContent() {
               avatarPath: profile.avatarPath || '',
             }))
           }}
-          onLogout={() => {
-            clearSession()
-            setAuthUser(null)
-            window.history.replaceState({}, '', publicPaths.login)
-            setPublicView('login')
-          }}
+          onLogout={logout}
         />
       </AcademicProvider>
     )

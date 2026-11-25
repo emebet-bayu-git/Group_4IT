@@ -21,6 +21,24 @@ const blankSection = { gradeLevel: 'Grade 9', sectionName: '', isActive: true }
 const blankSchool = { school_id: '', school_name: '', school_code: '', region: '', zone: '', wereda: '', contact: '', contact_details: '', stamp_path: '', logo_path: '' }
 const blankRegisteredSchool = { name: '', code: '', region: '', zone: '', wereda: '', contactDetails: '', stamp: null, logo: null, stampPath: '', logoPath: '' }
 const blankUser = { name: '', email: '', role: 'School Admin', schoolId: '' }
+const auditRoleOptions = [
+  'Super Admin', 'School Admin', 'Admin', 'Principal', 'Vice Principal',
+  'Supervisor', 'Registrar', 'Teacher', 'Unit Leader', 'Student',
+]
+const auditActionLabels = {
+  'user.login': 'USER_LOGIN',
+  'user.logout': 'USER_LOGOUT',
+  'user.login_failed': 'LOGIN_FAILED',
+  'account.locked': 'ACCOUNT_LOCKED',
+  'user.registered': 'USER_REGISTERED',
+  'student.registered': 'USER_REGISTERED',
+  'evaluation.submitted': 'SUBMIT_EVALUATION',
+  'teacher.subject_assigned': 'COURSE_ASSIGNMENT',
+  'teacher.subject_unassigned': 'COURSE_ASSIGNMENT',
+  'teacher.workload.updated': 'COURSE_ASSIGNMENT',
+  'system.configuration_updated': 'CONFIG_UPDATED',
+  'activity_logs.cleared': 'LOGS_CLEARED',
+}
 const workspaceTitles = {
   overview: 'System Overview',
   schools: 'Register School',
@@ -62,13 +80,65 @@ function getWorkspaceErrorMessage(error, fallback) {
   return message || fallback
 }
 
-export default function AdminWorkspace({ activeTask }) {
+function getAuditActionLabel(action) {
+  const value = String(action || 'unknown')
+  return auditActionLabels[value] || value.replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '').toUpperCase()
+}
+
+function getAuditRoleLabel(role) {
+  const value = String(role || '').toLowerCase()
+  if (['super admin', 'school admin', 'admin'].includes(value)) return 'ADMIN'
+  if (['principal', 'vice principal', 'supervisor', 'head'].includes(value)) return 'HEAD'
+  if (value === 'student') return 'STUDENT'
+  return value ? value.toUpperCase() : 'SYSTEM'
+}
+
+function getAuditRoleClass(role) {
+  const label = getAuditRoleLabel(role)
+  if (label === 'ADMIN') return 'bg-primary-100 text-primary-800'
+  if (label === 'HEAD') return 'bg-emerald-100 text-emerald-800'
+  if (label === 'STUDENT') return 'bg-blue-100 text-blue-800'
+  return 'bg-slate-100 text-slate-700'
+}
+
+function getAuditActionClass(action) {
+  const label = getAuditActionLabel(action)
+  if (label === 'USER_LOGIN') return 'bg-emerald-50 text-emerald-700'
+  if (label === 'ACCOUNT_LOCKED' || label === 'LOGIN_FAILED') return 'bg-red-50 text-red-700'
+  if (label === 'USER_REGISTERED') return 'bg-blue-50 text-blue-700'
+  if (label === 'SUBMIT_EVALUATION') return 'bg-violet-50 text-violet-700'
+  if (label === 'COURSE_ASSIGNMENT') return 'bg-teal-50 text-teal-700'
+  if (label === 'CONFIG_UPDATED') return 'bg-amber-50 text-amber-800'
+  return 'bg-slate-100 text-slate-700'
+}
+
+function getAuditDetailsText(value) {
+  if (value == null || value === '') return '—'
+  let details = value
+  if (typeof details === 'string') {
+    try {
+      details = JSON.parse(details)
+    } catch {
+      return details
+    }
+  }
+  if (typeof details !== 'object') return String(details)
+  if (typeof details.description === 'string') return details.description
+  return Object.entries(details)
+    .map(([key, item]) => `${key.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`).replaceAll('_', ' ')}: ${typeof item === 'object' && item !== null ? JSON.stringify(item) : String(item)}`)
+    .join(' · ')
+}
+
+export default function AdminWorkspace({ activeTask, user }) {
   const { t } = useTranslation()
   const [access, setAccess] = useState(null)
   const [users, setUsers] = useState([])
   const [schools, setSchools] = useState([])
   const [systemOverview, setSystemOverview] = useState([])
   const [activityLogs, setActivityLogs] = useState([])
+  const [auditSearch, setAuditSearch] = useState('')
+  const [auditRoleFilter, setAuditRoleFilter] = useState('')
+  const [auditActionFilter, setAuditActionFilter] = useState('')
   const [newSchool, setNewSchool] = useState(blankRegisteredSchool)
   const [editingSchoolId, setEditingSchoolId] = useState(null)
   const [registrationRole, setRegistrationRole] = useState(activeTask === 'staff-registration' ? 'Registrar' : 'School Admin')
@@ -177,6 +247,31 @@ export default function AdminWorkspace({ activeTask }) {
     totalRegisteredStudents: totals.totalRegisteredStudents + Number(school.totalRegisteredStudents || 0),
     totalActiveTeachers: totals.totalActiveTeachers + Number(school.totalActiveTeachers || 0),
   }), { activeSchools: 0, totalRegisteredStudents: 0, totalActiveTeachers: 0 }), [systemOverview])
+  const auditActionOptions = useMemo(
+    () => [...new Set(activityLogs.map((entry) => getAuditActionLabel(entry.action)))].sort(),
+    [activityLogs]
+  )
+  const filteredActivityLogs = useMemo(() => {
+    const query = auditSearch.trim().toLowerCase()
+    return activityLogs.filter((entry) => {
+      const actorRole = String(entry.actor_role || '')
+      const actionLabel = getAuditActionLabel(entry.action)
+      const detailsText = getAuditDetailsText(entry.details)
+      const searchableText = [
+        entry.actor_display_name,
+        entry.actor_id,
+        actorRole,
+        actionLabel,
+        entry.action,
+        entry.module,
+        detailsText,
+        entry.ip_address,
+      ].join(' ').toLowerCase()
+      return (!query || searchableText.includes(query))
+        && (!auditRoleFilter || actorRole === auditRoleFilter)
+        && (!auditActionFilter || actionLabel === auditActionFilter)
+    })
+  }, [activityLogs, auditActionFilter, auditRoleFilter, auditSearch])
   const isSuperAdmin = access?.isSuperAdmin === true
   const isSchoolAdmin = access?.role === 'School Admin'
   const canManageSetup = (permitted.has('setup') || isSchoolAdmin) && ['academic-infrastructure', 'school-profile'].includes(activeTask)
@@ -564,16 +659,78 @@ export default function AdminWorkspace({ activeTask }) {
         ].map(([label, value]) => <div key={label} className="rounded bg-slate-50 p-3"><p className="text-xs text-slate-500">{t(label)}</p><p className="mt-1 font-bold text-slate-800">{typeof value === 'string' ? t(value) : value}</p></div>)}</div>
       </SectionTitle>}
 
-      {isSuperAdmin && activeTask === 'audit-logs' && <SectionTitle title="Recent activity" description="Latest system-wide security and activity events. Updates automatically every 15 seconds.">
-        <button type="button" disabled={busy || loading} onClick={clearActivityLogs} className="rounded-md border border-red-300 px-3 py-2 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50">{t('Clear Logs')}</button>
-        <div className="w-full overflow-x-auto">
-          <table className="w-full min-w-[900px] text-left text-sm">
-            <thead className="border-b bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="p-3">{t('Time')}</th><th className="p-3">{t('Actor')}</th><th className="p-3">{t('Action')}</th><th className="p-3">{t('User')}</th><th className="p-3">{t('Role')}</th><th className="p-3">{t('IP Address')}</th><th className="p-3">{t('Details')}</th></tr></thead>
-            <tbody className="divide-y divide-slate-100">{activityLogs.map((entry) => <tr key={entry.id}><td className="p-3 whitespace-nowrap">{new Date(entry.created_at).toLocaleString()}</td><td className="p-3">{entry.actor_id || t('System')}{entry.actor_role ? ` · ${t(entry.actor_role)}` : ''}</td><td className="p-3 font-semibold">{t(entry.action || '')}</td><td className="p-3 whitespace-nowrap">{entry.target_user_name || '—'}</td><td className="p-3 whitespace-nowrap">{entry.target_user_role ? t(entry.target_user_role) : '—'}</td><td className="p-3 whitespace-nowrap">{entry.ip_address || '—'}</td><td className="max-w-sm truncate p-3">{typeof entry.details === 'string' ? t(entry.details) : JSON.stringify(entry.details || {})}</td></tr>)}</tbody>
-          </table>
-          {!activityLogs.length && !loading && <p className="p-3 text-sm text-slate-500">{t('No activity events have been recorded yet.')}</p>}
+      {isSuperAdmin && activeTask === 'audit-logs' && <section className="space-y-5 rounded-lg border border-slate-200 bg-white p-5 shadow-panel sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wide text-emerald-800">{t('Admin Dashboard')} <span className="px-1 text-slate-400">/</span> {t('System Administration')}</p>
+            <h2 className="mt-2 text-xl font-bold text-slate-900">{t('System Security & Action Audit Logs')}</h2>
+            <p className="mt-1 max-w-3xl text-sm text-slate-500">{t('Real-time log of user registrations, logins, evaluation submissions, course assignments, and account locks.')}</p>
+            <p className="mt-1 text-xs text-slate-400">{t('Updates automatically every 15 seconds.')}</p>
+          </div>
+          <div className="flex items-center gap-3">
+            <div className="max-w-[150px] text-right sm:max-w-none">
+              <p className="truncate text-xs font-semibold text-slate-800 sm:text-sm">{user?.name || t('System Administrator')}</p>
+              <p className="text-[10px] text-slate-500 sm:text-xs">{t(user?.role || 'Super Admin')}</p>
+            </div>
+            <button type="button" disabled={busy || loading} onClick={clearActivityLogs} className="rounded-md border border-red-300 px-3 py-2 text-sm font-semibold text-red-700 transition hover:bg-red-50 disabled:opacity-50">{t('Clear Logs')}</button>
+          </div>
         </div>
-      </SectionTitle>}
+
+        <div className="grid gap-3 rounded-lg bg-slate-50 p-3 md:grid-cols-4">
+          <label className="block text-sm font-medium text-slate-700">
+            {t('Search audit records')}
+            <input value={auditSearch} onChange={(event) => setAuditSearch(event.target.value)} placeholder={t('Actor, action, details, or IP address')} className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100" />
+          </label>
+          <label className="block text-sm font-medium text-slate-700">
+            {t('Filter by role')}
+            <select value={auditRoleFilter} onChange={(event) => setAuditRoleFilter(event.target.value)} className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100">
+              <option value="">{t('All roles')}</option>
+              {auditRoleOptions.map((role) => <option key={role} value={role}>{t(role)}</option>)}
+            </select>
+          </label>
+          <label className="block text-sm font-medium text-slate-700">
+            {t('Filter by action event')}
+            <select value={auditActionFilter} onChange={(event) => setAuditActionFilter(event.target.value)} className="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100">
+              <option value="">{t('All action events')}</option>
+              {auditActionOptions.map((action) => <option key={action} value={action}>{t(action)}</option>)}
+            </select>
+          </label>
+          <div className="flex items-end">
+            <button type="button" onClick={() => { setAuditSearch(''); setAuditRoleFilter(''); setAuditActionFilter('') }} className="rounded-md px-3 py-2 text-sm font-semibold text-primary-800 hover:bg-primary-50">{t('Clear filters')}</button>
+          </div>
+        </div>
+
+        <div className="w-full overflow-x-auto rounded-lg border border-slate-200">
+          <table className="w-full min-w-[900px] text-left text-sm">
+            <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase tracking-wide text-slate-500">
+              <tr>
+                <th className="whitespace-nowrap px-4 py-3">{t('Timestamp')}</th>
+                <th className="whitespace-nowrap px-4 py-3">{t('Actor / User')}</th>
+                <th className="whitespace-nowrap px-4 py-3">{t('Role')}</th>
+                <th className="whitespace-nowrap px-4 py-3">{t('Action Event')}</th>
+                <th className="px-4 py-3">{t('Details')}</th>
+                <th className="whitespace-nowrap px-4 py-3">{t('IP Address')}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filteredActivityLogs.map((entry) => {
+                const timestamp = new Date(entry.created_at)
+                const detailsText = getAuditDetailsText(entry.details)
+                return <tr key={entry.id} className="transition-colors hover:bg-emerald-50/40">
+                  <td className="whitespace-nowrap px-4 py-3 text-slate-600">{Number.isNaN(timestamp.getTime()) ? '—' : timestamp.toLocaleString()}</td>
+                  <td className="whitespace-nowrap px-4 py-3 font-semibold text-slate-800">{entry.actor_display_name || (entry.actor_id ? `${t('User')} #${entry.actor_id}` : t('System'))}</td>
+                  <td className="px-4 py-3"><span className={`inline-flex rounded-full px-2 py-1 text-[10px] font-bold tracking-wide ${getAuditRoleClass(entry.actor_role)}`}>{t(getAuditRoleLabel(entry.actor_role))}</span></td>
+                  <td className="px-4 py-3"><span className={`inline-flex rounded-full px-2 py-1 text-[10px] font-bold tracking-wide ${getAuditActionClass(entry.action)}`}>{t(getAuditActionLabel(entry.action))}</span></td>
+                  <td title={detailsText} className="max-w-md px-4 py-3 text-slate-600"><span className="line-clamp-2 break-words">{detailsText}</span></td>
+                  <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-600">{entry.ip_address || '—'}</td>
+                </tr>
+              })}
+            </tbody>
+          </table>
+          {!filteredActivityLogs.length && <p className="p-4 text-sm text-slate-500">{activityLogs.length ? t('No audit records match the selected filters.') : loading ? t('Loading audit records…') : t('No activity events have been recorded yet.')}</p>}
+        </div>
+        <p className="text-xs text-slate-500">{t('Showing {count} matching records from the latest 500.', { count: filteredActivityLogs.length })}</p>
+      </section>}
 
     </div>
   )

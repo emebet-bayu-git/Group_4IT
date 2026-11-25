@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
 import { pool } from '../config/db.js'
+import { recordActivity } from '../utils/activityLog.js'
 
 function createSessionToken(user, sessionTimeoutMinutes) {
   return jwt.sign(
@@ -88,6 +89,21 @@ export async function login(req, res, next) {
          WHERE id = ?`,
         [policy.max_failed_logins, policy.lockout_minutes, user.id]
       )
+      const actor = { id: user.id, name: user.full_name, role: user.role }
+      await recordActivity(pool, req, {
+        actor,
+        action: 'user.login_failed',
+        module: 'auth',
+        details: { reason: 'invalid_credentials' },
+      })
+      if (Number(user.failed_login_attempts) + 1 >= Number(policy.max_failed_logins)) {
+        await recordActivity(pool, req, {
+          actor,
+          action: 'account.locked',
+          module: 'security',
+          details: { lockoutMinutes: Number(policy.lockout_minutes), reason: 'failed_login_limit' },
+        })
+      }
       return res.status(401).json({ message: 'Invalid email or school ID and password.' })
     }
     await pool.execute('UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?', [user.id])
@@ -101,6 +117,12 @@ export async function login(req, res, next) {
     )
     const sessionTimeoutMinutes = Number(policies[0]?.session_timeout_minutes) || 480
     const token = createSessionToken(user, sessionTimeoutMinutes)
+    await recordActivity(pool, req, {
+      actor: { id: user.id, name: user.full_name, role: user.role },
+      action: 'user.login',
+      module: 'auth',
+      details: { outcome: 'success' },
+    })
     return res.json({
       token,
       role,
@@ -110,6 +132,19 @@ export async function login(req, res, next) {
       avatarPath: user.avatar_path,
       mustChangePassword: Boolean(user.must_change_password),
     })
+  } catch (error) {
+    return next(error)
+  }
+}
+
+export async function logout(req, res, next) {
+  try {
+    await recordActivity(pool, req, {
+      action: 'user.logout',
+      module: 'auth',
+      details: { outcome: 'success' },
+    })
+    return res.json({ message: 'Logged out.' })
   } catch (error) {
     return next(error)
   }

@@ -6,6 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { pool } from '../config/db.js'
 import { DEFAULT_TEMPORARY_PASSWORD } from '../utils/accountDefaults.js'
+import { recordActivity } from '../utils/activityLog.js'
 
 const directory = path.dirname(fileURLToPath(import.meta.url))
 const studentPhotoDirectory = path.resolve(directory, '../../uploads/students')
@@ -74,6 +75,11 @@ export async function toggleSystemStatus(req, res, next) {
        ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
       [closureMessage]
     )
+    await recordActivity(connection, req, {
+      action: 'system.configuration_updated',
+      module: 'system',
+      details: { isSystemActive },
+    })
     await connection.commit()
     res.json({ isSystemActive, closureMessage })
   } catch (error) {
@@ -1377,6 +1383,17 @@ export async function saveSetup(req, res, next) {
         )
       }
     }
+    await recordActivity(connection, req, {
+      action: 'system.configuration_updated',
+      module: 'configuration',
+      details: {
+        schoolId,
+        academicYearCount: years.length,
+        semesterCount: terms.length,
+        sectionCount: sections.length,
+        schoolMetadataUpdated: Object.keys(school).length > 0,
+      },
+    })
     await connection.commit()
     res.json({ message: 'School configuration saved.' })
   } catch (error) {
@@ -1439,16 +1456,37 @@ export async function saveSecurityPolicy(req, res, next) {
     && Number.isInteger(policy.lockout_minutes) && policy.lockout_minutes >= 1 && policy.lockout_minutes <= 1440
     && Number.isInteger(policy.session_timeout_minutes) && policy.session_timeout_minutes >= 5 && policy.session_timeout_minutes <= 480
   if (!valid) return res.status(400).json({ message: 'Security policy values are outside allowed limits.' })
+  let connection
   try {
-    await pool.execute(
+    connection = await pool.getConnection()
+    await connection.beginTransaction()
+    await connection.execute(
       `UPDATE system_security_policy SET min_password_length = ?, require_password_mixed_case = ?,
        require_password_number = ?, max_failed_logins = ?, lockout_minutes = ?, session_timeout_minutes = ?
        WHERE id = 1`,
       [policy.min_password_length, policy.require_password_mixed_case, policy.require_password_number,
         policy.max_failed_logins, policy.lockout_minutes, policy.session_timeout_minutes]
     )
+    await recordActivity(pool, req, {
+      action: 'system.configuration_updated',
+      module: 'security',
+      details: {
+        minPasswordLength: policy.min_password_length,
+        requirePasswordMixedCase: policy.require_password_mixed_case,
+        requirePasswordNumber: policy.require_password_number,
+        maxFailedLogins: policy.max_failed_logins,
+        lockoutMinutes: policy.lockout_minutes,
+        sessionTimeoutMinutes: policy.session_timeout_minutes,
+      },
+    })
+    await connection.commit()
     res.json({ message: 'Security policy saved.' })
-  } catch (error) { next(error) }
+  } catch (error) {
+    if (connection) await connection.rollback()
+    next(error)
+  } finally {
+    connection?.release()
+  }
 }
 
 export async function getHealth(_req, res, next) {

@@ -211,9 +211,9 @@ export default function DashboardPage({ user, onLogout, onUserUpdated }) {
 
   if (role === 'Super Admin') {
     if (currentTask === 'overview') {
-      content = <AdminWorkspace activeTask="overview" />
+      content = <AdminWorkspace activeTask="overview" user={user} />
     } else if (currentTask === 'schools' || currentTask === 'all-users' || currentTask === 'view-users' || currentTask === 'system-access' || currentTask === 'audit-logs') {
-      content = <AdminWorkspace activeTask={currentTask} />
+      content = <AdminWorkspace activeTask={currentTask} user={user} />
     }
   } else if (role === 'School Admin') {
     if (currentTask === 'overview') {
@@ -235,7 +235,7 @@ export default function DashboardPage({ user, onLogout, onUserUpdated }) {
     } else if (currentTask === 'staff-registration' || currentTask === 'school-profile') {
       content = currentTask === 'staff-registration'
         ? <RegisterStaffView />
-        : <AdminWorkspace activeTask={currentTask} />
+        : <AdminWorkspace activeTask={currentTask} user={user} />
     }
   } else if (role === 'Admin') {
     if (currentTask === 'overview') {
@@ -243,7 +243,7 @@ export default function DashboardPage({ user, onLogout, onUserUpdated }) {
     } else if (currentTask === 'students') {
       content = <StudentList viewOnly />
     } else if (currentTask === 'system-access') {
-      content = <AdminWorkspace activeTask={currentTask} />
+      content = <AdminWorkspace activeTask={currentTask} user={user} />
     }
   } else if (role === 'Registrar') {
     if (currentTask === 'overview') {

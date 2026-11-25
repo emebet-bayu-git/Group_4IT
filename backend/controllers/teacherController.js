@@ -1,6 +1,7 @@
 import { pool } from '../config/db.js'
 import { getActiveSections } from './academicVicePrincipalController.js'
 import { evaluatePromotion } from '../../shared/promotionRules.js'
+import { recordActivity } from '../utils/activityLog.js'
 
 const validId = (value) => /^\d+$/.test(String(value)) && Number.isSafeInteger(Number(value)) && Number(value) > 0
 const normalizeSemesterName = (name) => String(name || '')
@@ -355,6 +356,19 @@ export async function submitTeacherClassGrades(req, res, next) {
       [classAssignment.id, classAssignment.sectionId, context.schoolId,
         context.period.academicYearId, context.period.termId, req.user.id]
     )
+    await recordActivity(connection, req, {
+      action: 'evaluation.submitted',
+      module: 'evaluations',
+      details: {
+        assignmentId: Number(classAssignment.id),
+        sectionId: Number(classAssignment.sectionId),
+        gradeLevel: classAssignment.gradeLevel,
+        sectionName: classAssignment.sectionName,
+        subjectId: Number(classAssignment.subjectId),
+        studentCount: Number(gradeCounts.studentCount),
+        status: 'SUBMITTED_TO_UNIT_LEADER',
+      },
+    })
     await connection.commit()
     return res.json({
       message: 'Grades submitted to the assigned Unit Leader.',
@@ -811,6 +825,16 @@ export async function submitUnitLeaderSectionResults(req, res, next) {
        WHERE section_id = ? AND school_id = ? AND academic_year_id = ? AND term_id = ?`,
       [req.params.id, context.schoolId, context.period.academicYearId, context.period.termId]
     )
+    await recordActivity(connection, req, {
+      action: 'evaluation.submitted',
+      module: 'evaluations',
+      details: {
+        sectionId: Number(req.params.id),
+        academicYearId: Number(context.period.academicYearId),
+        termId: Number(context.period.termId),
+        status: 'SUBMITTED_TO_REGISTRAR',
+      },
+    })
     await connection.commit()
     return res.json({ message: 'Section results submitted to the Registrar.', status: 'SUBMITTED_TO_REGISTRAR' })
   } catch (error) {

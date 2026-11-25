@@ -15,6 +15,7 @@ import {
   updateAcademicCurriculumSubject,
 } from '../controllers/academicVicePrincipalController.js'
 import { pool } from '../config/db.js'
+import { recordActivity } from '../utils/activityLog.js'
 import multer from 'multer'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -149,7 +150,12 @@ router.patch('/schools/:id/status', requireSuperAdmin, async (req, res, next) =>
 })
 router.get('/activity-logs', requireSuperAdmin, async (_req, res, next) => {
   try {
-    const [rows] = await pool.execute('SELECT * FROM activity_logs ORDER BY created_at DESC LIMIT 100')
+    const [rows] = await pool.execute(
+      `SELECT activity.*, COALESCE(activity.actor_name, actor.full_name) AS actor_display_name
+       FROM activity_logs activity
+       LEFT JOIN users actor ON actor.id = activity.actor_id
+       ORDER BY activity.created_at DESC LIMIT 500`
+    )
     const detailsByLogId = new Map(rows.map((row) => [row.id, getActivityDetails(row.details)]))
     const userIds = [...new Set(rows.map((row) => {
       const details = detailsByLogId.get(row.id)
@@ -170,6 +176,7 @@ router.get('/activity-logs', requireSuperAdmin, async (_req, res, next) => {
       const target = usersById.get(targetId)
       return {
         ...row,
+        actor_display_name: row.actor_display_name || null,
         target_user_name: details.targetName || target?.name || null,
         target_user_role: details.targetRole || details.role || target?.role || null,
       }
@@ -186,11 +193,11 @@ router.delete('/activity-logs', requireSuperAdmin, async (req, res, next) => {
     await connection.beginTransaction()
     transactionStarted = true
     const [result] = await connection.execute('DELETE FROM activity_logs')
-    await connection.execute(
-      `INSERT INTO activity_logs (actor_id, actor_role, ip_address, action, module, details)
-       VALUES (?, ?, ?, 'activity_logs.cleared', 'security', ?)`,
-      [req.user.id, req.user.role, req.ip, JSON.stringify({ clearedCount: result.affectedRows })]
-    )
+    await recordActivity(connection, req, {
+      action: 'activity_logs.cleared',
+      module: 'security',
+      details: { clearedCount: result.affectedRows },
+    })
     await connection.commit()
     transactionStarted = false
     return res.json({ message: 'Activity logs cleared.', clearedCount: result.affectedRows })
