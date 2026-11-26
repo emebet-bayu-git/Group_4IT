@@ -2,19 +2,9 @@ import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
 import { pool } from '../config/db.js'
 import { recordActivity } from '../utils/activityLog.js'
+import { getEffectiveRoles, normalizeRole } from '../utils/effectiveRoles.js'
 
-const validRoles = ['Super Admin', 'School Admin', 'Registrar', 'Teacher', 'Student', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader']
 const rolePriority = ['Super Admin', 'School Admin', 'Principal', 'Vice Principal', 'Supervisor', 'Registrar', 'Unit Leader', 'Teacher', 'Student']
-
-async function getAssignedRoles(user) {
-  const [rows] = await pool.execute(
-    'SELECT role FROM user_roles WHERE user_id = ? AND is_active = TRUE ORDER BY role',
-    [user.id]
-  )
-  const roles = [...new Set([user.role, user.previous_role, ...rows.map(({ role }) => role)]
-    .filter((role) => validRoles.includes(role)))]
-  return roles.sort((left, right) => rolePriority.indexOf(left) - rolePriority.indexOf(right))
-}
 
 function getDefaultRole(roles) {
   return rolePriority.find((role) => roles.includes(role)) || roles[0]
@@ -48,7 +38,7 @@ export async function login(req, res, next) {
 
   try {
     const [users] = await pool.execute(
-      `SELECT id, full_name, password, role, previous_role, avatar_path, is_active, failed_login_attempts,
+      `SELECT id, full_name, password, role, avatar_path, is_active, failed_login_attempts,
               locked_until, locked_until IS NOT NULL AND locked_until > NOW() AS is_locked,
               email = ? AS matched_by_email,
               token_version, registration_source, must_change_password
@@ -66,7 +56,7 @@ export async function login(req, res, next) {
     if (!user || !user.is_active || !['admin', 'registrar'].includes(user.registration_source)) {
       return res.status(403).json({ message: 'Account not authorized or pending admin registration' })
     }
-    if (user.role !== 'Super Admin') {
+    if (normalizeRole(user.role) !== 'Super Admin') {
       const [statusRows] = await pool.execute(
         `SELECT setting_value FROM school_settings
          WHERE setting_key = 'is_system_active' AND school_id = 1 LIMIT 1`
@@ -124,11 +114,11 @@ export async function login(req, res, next) {
       return res.status(401).json({ message: 'Invalid email or school ID and password.' })
     }
     await pool.execute('UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?', [user.id])
-    const roles = await getAssignedRoles(user)
-    if (!roles.length) {
+    const effectiveRoles = await getEffectiveRoles(user)
+    if (!effectiveRoles.length) {
       return res.status(403).json({ message: 'This account role cannot access the SIMS dashboard.' })
     }
-    const role = getDefaultRole(roles)
+    const role = getDefaultRole(effectiveRoles)
 
     const [policies] = await pool.execute(
       'SELECT session_timeout_minutes FROM system_security_policy WHERE id = 1'
@@ -145,7 +135,8 @@ export async function login(req, res, next) {
       token,
       role,
       systemRole: role,
-      roles,
+      effectiveRoles,
+      assignedRoles: effectiveRoles,
       name: user.full_name,
       identifier: String(user.id),
       avatarPath: user.avatar_path,
@@ -157,8 +148,8 @@ export async function login(req, res, next) {
 }
 
 export async function activateRole(req, res, next) {
-  const role = req.body?.role
-  if (typeof role !== 'string' || !req.user.roles.includes(role)) {
+  const role = normalizeRole(req.body?.role)
+  if (!role || !req.user.effectiveRoles.includes(role)) {
     return res.status(403).json({ message: 'You cannot switch to a role that is not assigned to your account.' })
   }
   try {
@@ -175,7 +166,8 @@ export async function activateRole(req, res, next) {
       token: createSessionToken(user, sessionTimeoutMinutes, role),
       role,
       systemRole: role,
-      roles: req.user.roles,
+      effectiveRoles: req.user.effectiveRoles,
+      assignedRoles: req.user.effectiveRoles,
     })
   } catch (error) {
     return next(error)

@@ -16,7 +16,7 @@ export async function getStaffProfile(req, res, next) {
       [req.user.id]
     )
     if (!rows.length) return res.status(404).json({ message: 'Your account could not be found.' })
-    return res.json({ ...rows[0], role: req.user.role, roles: req.user.roles })
+    return res.json({ ...rows[0], role: req.user.role, assignedRoles: req.user.assignedRoles })
   } catch (error) {
     return next(error)
   }
@@ -148,7 +148,7 @@ export async function updateStaffProfile(req, res, next) {
     if (!rows.length) return res.status(404).json({ message: 'Your account could not be found.' })
     const profile = rows[0]
     profile.role = req.user.role
-    profile.roles = req.user.roles
+    profile.assignedRoles = req.user.assignedRoles
     let token
     if (changingPassword) {
       const [[policy]] = await pool.execute(

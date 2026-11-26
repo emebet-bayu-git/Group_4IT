@@ -6,6 +6,7 @@ import { useTranslation } from '../i18n/I18nContext.jsx'
 
 const authConfig = () => ({ headers: { Authorization: `Bearer ${readSessionToken()}` } })
 const percentage = (part, total) => total ? `${(part / total * 100).toFixed(1)}%` : '0.0%'
+const isRetained = (status) => status === 'Retained' || status === 'Detained'
 
 export default function PrincipalPromotionStatusView({ view = 'all' }) {
   const { t } = useTranslation()
@@ -58,7 +59,8 @@ export default function PrincipalPromotionStatusView({ view = 'all' }) {
   const filteredStudents = useMemo(() => {
     const search = query.trim().toLowerCase()
     return students.filter((student) => {
-      if (!subjectsOnly && statusFilter !== 'All' && student.promotionStatus !== statusFilter) return false
+      if (!subjectsOnly && statusFilter !== 'All'
+        && (statusFilter === 'Retained' ? !isRetained(student.promotionStatus) : student.promotionStatus !== statusFilter)) return false
       if (gradeFilter !== 'All' && student.gradeLevel !== gradeFilter) return false
       if (sectionFilter !== 'All' && student.sectionName !== sectionFilter) return false
       if (yearFilter !== 'All' && student.academicYear !== yearFilter) return false
@@ -77,18 +79,18 @@ export default function PrincipalPromotionStatusView({ view = 'all' }) {
 
   const summary = useMemo(() => {
     const promoted = filteredStudents.filter((student) => student.promotionStatus === 'Promoted').length
-    const detained = filteredStudents.filter((student) => student.promotionStatus === 'Detained').length
-    return { total: filteredStudents.length, promoted, detained }
+    const retained = filteredStudents.filter((student) => isRetained(student.promotionStatus)).length
+    return { total: filteredStudents.length, promoted, retained }
   }, [filteredStudents])
 
   const streamStats = useMemo(() => {
     const groups = new Map()
     for (const student of filteredStudents) {
       const stream = student.stream || 'General'
-      const group = groups.get(stream) || { stream, students: 0, promoted: 0, detained: 0 }
+      const group = groups.get(stream) || { stream, students: 0, promoted: 0, retained: 0 }
       group.students += 1
       if (student.promotionStatus === 'Promoted') group.promoted += 1
-      if (student.promotionStatus === 'Detained') group.detained += 1
+      if (isRetained(student.promotionStatus)) group.retained += 1
       groups.set(stream, group)
     }
     return [...groups.values()].sort((left, right) => left.stream.localeCompare(right.stream))
@@ -171,7 +173,7 @@ export default function PrincipalPromotionStatusView({ view = 'all' }) {
         {[
           { label: semester === 'annual' ? 'Students with annual results' : 'Students with semester results', value: summary.total, icon: Users, tone: 'bg-primary-50 text-primary-700' },
           { label: 'Promoted', value: summary.promoted, icon: CheckCircle2, tone: 'bg-success-50 text-success-700' },
-          { label: 'Detained', value: summary.detained, icon: AlertTriangle, tone: 'bg-red-50 text-red-700' },
+          { label: 'Retained', value: summary.retained, icon: AlertTriangle, tone: 'bg-red-50 text-red-700' },
           { label: 'Pass rate', value: percentage(summary.promoted, summary.total), icon: GraduationCap, tone: 'bg-warning-50 text-warning-700' },
         ].map(({ label, value, icon: Icon, tone }) => (
           <article key={label} className="rounded-lg border border-slate-200 bg-white p-5 shadow-panel">
@@ -211,7 +213,7 @@ export default function PrincipalPromotionStatusView({ view = 'all' }) {
             <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm">
               <option value="All">{t('All statuses')}</option>
               <option value="Promoted">{t('Pass (Promoted)')}</option>
-              <option value="Detained">{t('Fail (Detained)')}</option>
+              <option value="Retained">{t('Retained')}</option>
             </select>
           </label>}
           <label className="block">
@@ -295,9 +297,9 @@ export default function PrincipalPromotionStatusView({ view = 'all' }) {
               <p className="mt-1 text-sm text-slate-500">{t('{count} students', { count: group.students })}</p>
               <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-sm">
                 <span className="font-semibold text-success-700">{t('Pass')} {percentage(group.promoted, group.students)}</span>
-                <span className="font-semibold text-red-700">{t('Fail')} {percentage(group.detained, group.students)}</span>
+                <span className="font-semibold text-red-700">{t('Fail')} {percentage(group.retained, group.students)}</span>
               </div>
-              <p className="mt-2 text-xs text-slate-500">{t('Promoted')}: {group.promoted} · {t('Detained')}: {group.detained}</p>
+              <p className="mt-2 text-xs text-slate-500">{t('Promoted')}: {group.promoted} · {t('Retained')}: {group.retained}</p>
             </article>
           ))}
           {!loading && !streamStats.length && <p className="rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-500">{t('No promotion results match these filters.')}</p>}

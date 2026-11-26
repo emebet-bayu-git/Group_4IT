@@ -1,4 +1,5 @@
 import { pool } from '../config/db.js'
+import { getActiveAcademicPeriod } from '../utils/activeAcademicPeriod.js'
 
 const grades = ['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12']
 const streams = ['Natural Science', 'Social Science']
@@ -40,17 +41,7 @@ export async function getSchoolId(userId, role = 'Vice Principal') {
 }
 
 export async function getActiveAcademicYear(executor, schoolId) {
-  const [[period]] = await executor.execute(
-    `SELECT year.id AS academicYearId, year.name AS academicYear,
-            term.id AS termId, term.name AS semester
-     FROM academic_years year
-     LEFT JOIN academic_terms term ON term.academic_year_id = year.id
-       AND term.school_id = year.school_id AND term.is_current = TRUE
-     WHERE year.school_id = ? AND year.is_active = TRUE
-     ORDER BY year.start_date DESC, term.start_date DESC LIMIT 1`,
-    [schoolId]
-  )
-  return period
+  return getActiveAcademicPeriod(executor, schoolId, {}, { requireTerm: false })
 }
 
 export async function getActiveSections(executor, schoolId, academicYearId, termId) {
@@ -58,48 +49,57 @@ export async function getActiveSections(executor, schoolId, academicYearId, term
     `SELECT section.id, section.grade_level AS gradeLevel,
             section.section_name AS sectionName,
             section.academic_year_id AS academicYearId,
+            section.academic_term_id AS academicTermId,
             section.stream,
             section.homeroom_teacher_id AS homeroomTeacherId,
-            homeroom.full_name AS homeroomTeacherName
+            homeroom.full_name AS homeroomTeacherName,
+            term.start_date AS termStartDate
      FROM school_sections section
      LEFT JOIN users homeroom ON homeroom.id = section.homeroom_teacher_id
+     LEFT JOIN academic_terms term ON term.id = section.academic_term_id
+       AND term.school_id = section.school_id
      WHERE section.school_id = ? AND section.is_active = TRUE
-       AND (
-         (section.academic_year_id = ? AND (
-           section.academic_term_id = ?
-           OR (section.academic_term_id IS NULL AND NOT EXISTS (
-             SELECT 1 FROM school_sections currentTerm
-             WHERE currentTerm.school_id = section.school_id
-               AND currentTerm.academic_year_id = section.academic_year_id
-               AND currentTerm.academic_term_id = ?
-               AND currentTerm.grade_level COLLATE utf8mb4_unicode_ci = section.grade_level COLLATE utf8mb4_unicode_ci
-               AND currentTerm.section_name COLLATE utf8mb4_unicode_ci = section.section_name COLLATE utf8mb4_unicode_ci
-               AND currentTerm.stream COLLATE utf8mb4_unicode_ci <=> section.stream COLLATE utf8mb4_unicode_ci
-               AND currentTerm.is_active = TRUE
-           ))
-           OR (? IS NULL AND section.academic_term_id IS NULL)
-         ))
-         OR (section.academic_year_id IS NULL AND section.academic_term_id IS NULL
-           AND NOT EXISTS (
-             SELECT 1 FROM school_sections currentYear
-             WHERE currentYear.school_id = section.school_id
-               AND currentYear.academic_year_id = ?
-               AND (currentYear.academic_term_id = ? OR currentYear.academic_term_id IS NULL)
-               AND currentYear.grade_level COLLATE utf8mb4_unicode_ci = section.grade_level COLLATE utf8mb4_unicode_ci
-               AND currentYear.section_name COLLATE utf8mb4_unicode_ci = section.section_name COLLATE utf8mb4_unicode_ci
-               AND currentYear.stream COLLATE utf8mb4_unicode_ci <=> section.stream COLLATE utf8mb4_unicode_ci
-               AND currentYear.is_active = TRUE
-           ))
-       )
-     ORDER BY section.grade_level, section.section_name, section.stream`,
-    [schoolId, academicYearId, termId, termId, termId, academicYearId, termId]
+       AND section.academic_year_id = ?
+     ORDER BY (section.academic_term_id = ?) DESC,
+              (section.academic_term_id IS NULL) DESC,
+              term.start_date DESC, section.id DESC`,
+    [schoolId, academicYearId, termId]
   )
-  return sections.map((section) => ({
-    ...section,
-    sectionName: /^[a-z]$/i.test(String(section.sectionName).trim())
-      ? String(section.sectionName).trim().toUpperCase()
-      : section.sectionName,
-  }))
+  const normalize = (value) => String(value ?? '').trim().toLowerCase()
+  const normalizeGrade = (value) => normalize(value).replace(/^grade\s*/, '')
+  const normalizeSection = (value) => normalize(value).replace(/^section\s*/, '')
+  const uniqueSections = new Map()
+  for (const section of sections) {
+    const grade = normalizeGrade(section.gradeLevel)
+    const stream = ['11', '12'].includes(grade) ? normalize(section.stream) : ''
+    const key = [
+      grade,
+      normalizeSection(section.sectionName),
+      stream,
+    ].join('\u0000')
+    if (!uniqueSections.has(key)) uniqueSections.set(key, section)
+    else {
+      const current = uniqueSections.get(key)
+      if (!current.homeroomTeacherId && section.homeroomTeacherId) {
+        uniqueSections.set(key, {
+          ...current,
+          homeroomTeacherId: section.homeroomTeacherId,
+          homeroomTeacherName: section.homeroomTeacherName,
+        })
+      }
+    }
+  }
+  return [...uniqueSections.values()].map((section) => {
+    const result = { ...section }
+    delete result.academicTermId
+    delete result.termStartDate
+    return {
+      ...result,
+      sectionName: /^[a-z]$/i.test(String(section.sectionName).trim())
+        ? String(section.sectionName).trim().toUpperCase()
+        : section.sectionName,
+    }
+  })
 }
 
 export async function getAcademicVicePrincipalWorkspace(req, res, next) {

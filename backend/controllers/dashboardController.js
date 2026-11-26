@@ -7,16 +7,52 @@ import { fileURLToPath } from 'node:url'
 import ExcelJS from 'exceljs'
 import { pool } from '../config/db.js'
 import { DEFAULT_TEMPORARY_PASSWORD } from '../utils/accountDefaults.js'
+import { getAcademicPeriodWorkflowState } from '../utils/academicPeriodWorkflow.js'
+import { getActiveAcademicPeriod } from '../utils/activeAcademicPeriod.js'
 import { recordActivity } from '../utils/activityLog.js'
+import { getCurrentYearSectionAssignments } from '../utils/currentYearSectionAssignments.js'
 
 const studentPhotoDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../uploads/students')
 const studentGrades = ['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12']
-const confirmedEnrollmentSql = "LOWER(TRIM(section_status)) IN ('confirmed / enrolled', 'confirmed', 'enrolled')"
+const confirmedEnrollmentSql = `LOWER(TRIM(CONVERT(section_status USING utf8mb4) COLLATE utf8mb4_unicode_ci))
+  COLLATE utf8mb4_unicode_ci IN ('confirmed / enrolled', 'confirmed', 'enrolled')`
 const academicTransitionWarning = 'School Admin must first set and activate the new Academic Year and Semester 1 in Academic Infrastructure before student re-enrollment or section allocation can proceed.'
-const legacyAcademicOptions = {
-  sections: studentGrades.flatMap((gradeLevel) => (
-    ['Section A', 'Section B', 'Section C'].map((sectionName) => ({ gradeLevel, sectionName }))
-  )),
+const semesterOneWorkflowMessage = 'New student check-in and section allocation are available in Semester 1. Existing section assignments remain active across semesters in the same academic year.'
+
+function normalizedGradeSql(expression) {
+  const value = `CONVERT(${expression} USING utf8mb4) COLLATE utf8mb4_unicode_ci`
+  return `CONVERT(CASE UPPER(TRIM(${value}))
+    WHEN '9' THEN 'Grade 9' WHEN 'GRADE 9' THEN 'Grade 9'
+    WHEN '10' THEN 'Grade 10' WHEN 'GRADE 10' THEN 'Grade 10'
+    WHEN '11' THEN 'Grade 11' WHEN 'GRADE 11' THEN 'Grade 11'
+    WHEN '12' THEN 'Grade 12' WHEN 'GRADE 12' THEN 'Grade 12'
+    ELSE TRIM(${value}) END USING utf8mb4) COLLATE utf8mb4_unicode_ci`
+}
+
+function collatedTextSql(expression) {
+  return `CONVERT(${expression} USING utf8mb4) COLLATE utf8mb4_unicode_ci`
+}
+
+function studentGradeExpression(alias = 'student', fallbackExpression = null) {
+  const grade = collatedTextSql(`${alias}.grade`)
+  const gradeLevel = collatedTextSql(`${alias}.grade_level`)
+  const fallback = fallbackExpression ? `, ${collatedTextSql(fallbackExpression)}` : ''
+  return `COALESCE(NULLIF(${grade}, _utf8mb4'' COLLATE utf8mb4_unicode_ci), ${gradeLevel}${fallback})`
+}
+
+function currentTermSections(rows, termId) {
+  const sectionsByName = new Map()
+  for (const section of rows) {
+    const key = `${section.gradeLevel}\u0000${section.sectionName}`
+    const current = sectionsByName.get(key)
+    const isCurrentTerm = Number(section.academicTermId) === Number(termId)
+    const currentIsCurrentTerm = Number(current?.academicTermId) === Number(termId)
+    if (!current || (isCurrentTerm && !currentIsCurrentTerm)
+      || (isCurrentTerm === currentIsCurrentTerm && Number(section.id) > Number(current.id))) {
+      sectionsByName.set(key, section)
+    }
+  }
+  return [...sectionsByName.values()]
 }
 
 async function getConfiguredAcademicOptions(executor = pool, schoolId = null) {
@@ -27,56 +63,45 @@ async function getConfiguredAcademicOptions(executor = pool, schoolId = null) {
      ORDER BY is_active DESC, start_date DESC`,
     scopeValues
   )
+  const activePeriod = schoolId ? await getCurrentAcademicPeriod(executor, schoolId) : null
   const [activeSections] = await executor.execute(
-    `SELECT grade_level AS gradeLevel, section_name AS sectionName
-     FROM school_sections WHERE is_active = TRUE${schoolId ? ' AND school_id = ?' : ''} ORDER BY grade_level, section_name`,
-    scopeValues
+    `SELECT id, grade_level AS gradeLevel, section_name AS sectionName,
+            academic_term_id AS academicTermId
+     FROM school_sections WHERE is_active = TRUE AND school_id = ? AND academic_year_id = ?
+     ORDER BY grade_level, section_name, academic_term_id DESC, id DESC`,
+    activePeriod ? [schoolId, activePeriod.academicYearId] : [schoolId, -1]
   )
-  const [[sectionCount]] = await executor.execute(`SELECT COUNT(*) AS total FROM school_sections${yearScope}`, scopeValues)
   return {
     years: configuredYears.map((row) => row.name),
-    sections: activeSections.length ? activeSections : Number(sectionCount.total) ? [] : legacyAcademicOptions.sections,
+    sections: activePeriod ? currentTermSections(activeSections, activePeriod.termId)
+      .map(({ gradeLevel, sectionName }) => ({ gradeLevel, sectionName })) : [],
   }
 }
 
-async function getActiveSectionId(executor, schoolId, grade, sectionName) {
+async function getActiveSectionId(executor, schoolId, grade, sectionName, preferredSectionId = null) {
   if (!sectionName) return null
+  const period = await getCurrentAcademicPeriod(executor, schoolId)
+  if (!period) return null
   const [[section]] = await executor.execute(
-    `SELECT id FROM school_sections
-     WHERE school_id = ? AND grade_level = ? AND section_name = ? AND is_active = TRUE
-       AND ((academic_year_id IS NULL AND academic_term_id IS NULL)
-         OR EXISTS (
-           SELECT 1 FROM academic_years activeYear
-           JOIN academic_terms activeTerm ON activeTerm.academic_year_id = activeYear.id
-             AND activeTerm.school_id = activeYear.school_id
-           WHERE activeYear.id = school_sections.academic_year_id
-             AND activeTerm.id = school_sections.academic_term_id
-             AND activeYear.school_id = school_sections.school_id
-             AND activeYear.is_active = TRUE AND activeTerm.is_current = TRUE
-         ))
-     ORDER BY academic_year_id DESC, academic_term_id DESC, id DESC LIMIT 1`,
-    [schoolId, grade, sectionName]
+    `SELECT section.id FROM school_sections section
+     WHERE section.school_id = ?
+       AND ${collatedTextSql('section.grade_level')} = ${collatedTextSql('?')}
+       AND ${collatedTextSql('section.section_name')} = ${collatedTextSql('?')}
+       AND section.is_active = TRUE AND section.academic_year_id = ?
+     ORDER BY (section.academic_term_id = ?) DESC,
+              (section.id = ?) DESC, section.academic_term_id DESC, section.id DESC
+     LIMIT 1`,
+    [schoolId, grade, sectionName, period.academicYearId, period.termId, preferredSectionId]
   )
   return section?.id ?? null
 }
 
 async function getCurrentAcademicPeriod(executor, schoolId) {
-  const [rows] = await executor.execute(
-    `SELECT year.id AS academicYearId, year.name AS academicYear,
-            term.id AS termId, term.name AS semester, term.is_active AS termIsActive
-     FROM academic_years year
-     JOIN academic_terms term ON term.academic_year_id = year.id
-       AND term.school_id = year.school_id AND term.is_current = TRUE
-     WHERE year.school_id = ? AND year.is_active = TRUE
-     ORDER BY year.start_date DESC, term.start_date DESC LIMIT 1`,
-    [schoolId]
-  )
-  return rows[0] ?? null
+  return getActiveAcademicPeriod(executor, schoolId)
 }
 
 function isSemesterOne(period) {
-  return Number(period?.termIsActive) === 1
-    && String(period?.semester || '').trim().replace(/\s+/g, ' ').toLowerCase() === 'semester 1'
+  return getAcademicPeriodWorkflowState(period).semesterOneWorkflowOpen
 }
 
 function hasConfirmedCurrentYearCheckIn(student, period) {
@@ -90,6 +115,19 @@ function sendAcademicTransitionRequired(res, period) {
   return res.status(409).json({
     code: 'ACADEMIC_TRANSITION_REQUIRED',
     message: academicTransitionWarning,
+    academicPeriodAvailable: false,
+    semesterOneWorkflowOpen: false,
+    academicYear: period?.academicYear ?? null,
+    semester: period?.semester ?? null,
+  })
+}
+
+function sendSemesterOneWorkflowRequired(res, period) {
+  return res.status(409).json({
+    code: 'SEMESTER_ONE_REQUIRED',
+    message: semesterOneWorkflowMessage,
+    academicPeriodAvailable: true,
+    semesterOneWorkflowOpen: false,
     academicYear: period?.academicYear ?? null,
     semester: period?.semester ?? null,
   })
@@ -197,9 +235,16 @@ export async function listStudents(req, res, next) {
   try {
     const schoolId = await getAccountSchoolId(req.user.id)
     if (!schoolId) return res.status(403).json({ message: 'Your account is not assigned to a school.' })
+    const period = await getCurrentAcademicPeriod(pool, schoolId)
+    const currentGrade = normalizedGradeSql(studentGradeExpression())
+    const sectionYearScope = period
+      ? `AND section.academic_year_id = ?
+         AND ${normalizedGradeSql('section.grade_level')} = ${currentGrade}`
+      : 'AND 1 = 0'
     const [rows] = await pool.execute(
-          `SELECT student.user_id AS id, student.full_name AS name, student.email,
-                  COALESCE(student.grade, student.grade_level) AS className, student.section, student.gender,
+      `SELECT student.user_id AS id, student.full_name AS name, student.email,
+                  ${studentGradeExpression('student', 'section.grade_level')} AS className,
+                  CASE WHEN section.id IS NOT NULL THEN section.section_name ELSE NULL END AS section,
                   COALESCE(student.phone_number, student.phone) AS phone,
                   COALESCE(student.dob, student.date_of_birth) AS dateOfBirth,
                   student.guardian_name AS guardianName,
@@ -210,7 +255,7 @@ export async function listStudents(req, res, next) {
                   student.academic_year AS academicYear,
                   student.academic_status AS academicStatus,
                   student.section_status AS sectionStatus,
-                  student.section_id AS sectionId,
+                  section.id AS sectionId,
                   homeroom.full_name AS homeroomTeacherName,
                   COALESCE(student.emergency_contact_phone, student.emergency_contact) AS emergencyContact,
                   student.emergency_contact_name AS emergencyContactName,
@@ -219,13 +264,30 @@ export async function listStudents(req, res, next) {
            FROM students student
           LEFT JOIN users account ON account.id = student.user_id AND account.school_id = student.school_id
           LEFT JOIN school_sections section ON section.id = student.section_id
-            AND section.school_id = student.school_id
+            AND section.school_id = student.school_id ${sectionYearScope}
           LEFT JOIN users homeroom ON homeroom.id = section.homeroom_teacher_id
            WHERE student.school_id = ?
            ORDER BY student.created_at DESC`,
-      [schoolId]
+      period
+        ? [period.academicYearId, schoolId]
+        : [schoolId]
     )
-    return res.json(rows)
+    const assignments = await getCurrentYearSectionAssignments(pool, schoolId, period)
+    const assignmentByUserId = new Map(assignments.map((assignment) => [Number(assignment.userId), assignment]))
+    return res.json(rows.map((row) => {
+      const assignment = assignmentByUserId.get(Number(row.id))
+      return assignment
+        ? {
+            ...row,
+            status: 'Active',
+            sectionStatus: 'Confirmed / Enrolled',
+            className: assignment.sectionGradeLevel || row.className,
+            section: assignment.sectionName,
+            sectionId: assignment.sectionId,
+            homeroomTeacherName: assignment.homeroomTeacherName || null,
+          }
+        : row
+    }))
   } catch (error) {
     return next(error)
   }
@@ -239,88 +301,95 @@ export async function getRegistrarSectionAllocation(req, res, next) {
     if (!schoolId) return res.status(403).json({ message: 'Your Registrar account is not assigned to a school.' })
     const period = await getCurrentAcademicPeriod(pool, schoolId)
     if (!period) return sendAcademicTransitionRequired(res, period)
-    const checkInFilter = grade === 'Grade 9'
-      ? ''
-      : ` AND ${confirmedEnrollmentSql}
-          AND (promoted_from_year_id IS NULL OR promoted_from_year_id <> ?)`
-    const checkInParams = grade === 'Grade 9' ? [] : [period.academicYearId]
-    const [sections] = await pool.execute(
+    const [sectionRows] = await pool.execute(
       `SELECT section.id, section.grade_level AS gradeLevel,
               section.section_name AS sectionName,
-              COUNT(student.id) AS studentCount
+              section.academic_term_id AS academicTermId
        FROM school_sections section
-       LEFT JOIN students student ON student.section_id = section.id
-         AND student.school_id = section.school_id
-         AND student.status = 'Active'
-         ${checkInFilter}
-         AND (student.enrollment_year_id = ?
-           OR (student.enrollment_year_id IS NULL AND student.academic_year = ?))
-       WHERE section.school_id = ? AND section.grade_level = ? AND section.is_active = TRUE
-         AND ((section.academic_year_id = ? AND (? IS NULL OR section.academic_term_id = ?))
-           OR (section.academic_year_id IS NULL AND section.academic_term_id IS NULL))
-       GROUP BY section.id, section.grade_level, section.section_name
-       ORDER BY section.section_name`,
-      [...checkInParams, period.academicYearId, period.academicYear,
-        schoolId, grade, period.academicYearId, period.termId, period.termId]
+       WHERE section.school_id = ?
+         AND ${collatedTextSql('section.grade_level')} = ${collatedTextSql('?')}
+         AND section.is_active = TRUE AND section.academic_year_id = ?
+       ORDER BY section.section_name, section.academic_term_id DESC, section.id DESC`,
+      [schoolId, grade, period.academicYearId]
     )
-    const [students] = await pool.execute(
-      `SELECT student.id, student.user_id AS userId, account.student_number AS studentNumber,
-              student.full_name AS name,
-              student.gender, student.section
-       FROM students student
-       JOIN users account ON account.id = student.user_id AND account.school_id = student.school_id
-       WHERE student.school_id = ?
-         AND (student.enrollment_year_id = ?
-           OR (student.enrollment_year_id IS NULL AND student.academic_year = ?))
-         AND student.section_id IS NULL
-         AND student.status = 'Unassigned'
-         ${checkInFilter}
-         AND student.grade_level = ?
-       ORDER BY student.full_name, student.user_id`,
-      [schoolId, period.academicYearId, period.academicYear, ...checkInParams, grade]
-    )
-    const [assignedStudents] = await pool.execute(
-      `SELECT student.id, student.user_id AS userId, student.full_name AS name,
-              student.gender, student.section_id AS sectionId, section.section_name AS sectionName,
+    const activeSections = currentTermSections(sectionRows, period.termId)
+    const sectionAssignments = await getCurrentYearSectionAssignments(pool, schoolId, period)
+    const assignmentsByUserId = new Map(sectionAssignments.map((assignment) => [
+      Number(assignment.userId),
+      assignment,
+    ]))
+    const studentsByGrade = new Map(studentGrades.map((gradeLevel) => [gradeLevel, []]))
+    const candidateGrade = normalizedGradeSql(studentGradeExpression())
+    const [candidateRows] = await pool.execute(
+      `SELECT student.id, student.user_id AS userId,
+              account.student_number AS studentNumber,
+              student.full_name AS name, student.gender,
+              ${candidateGrade} AS gradeLevel,
               student.section_status AS sectionStatus,
               student.promoted_from_year_id AS promotedFromYearId
        FROM students student
-       JOIN school_sections section ON section.id = student.section_id
-         AND section.school_id = student.school_id
-       WHERE student.school_id = ? AND student.status IN ('Active', 'Unassigned')
+       JOIN users account ON account.id = student.user_id
+         AND account.school_id = student.school_id
+       WHERE student.school_id = ?
+         AND ${collatedTextSql('student.status')} = 'Unassigned' COLLATE utf8mb4_unicode_ci
          AND (student.enrollment_year_id = ?
-           OR (student.enrollment_year_id IS NULL AND student.academic_year = ?))
-         AND COALESCE(NULLIF(student.grade, ''), student.grade_level) = ?
-         AND ((section.academic_year_id = ? AND (? IS NULL OR section.academic_term_id = ?))
-           OR (section.academic_year_id IS NULL AND section.academic_term_id IS NULL))
-       ORDER BY section.section_name, student.full_name, student.user_id`,
-      [schoolId, period.academicYearId, period.academicYear, grade,
-        period.academicYearId, period.termId, period.termId]
-    )
-    const [gradeCounts] = await pool.execute(
-      `SELECT COALESCE(NULLIF(grade, ''), grade_level) AS gradeLevel, COUNT(*) AS studentCount
-       FROM students
-       WHERE school_id = ? AND section_id IS NULL
-         AND (COALESCE(NULLIF(grade, ''), grade_level) = 'Grade 9'
+           OR (student.enrollment_year_id IS NULL
+             AND ${collatedTextSql('student.academic_year')} = ${collatedTextSql('?')}))
+         AND (${candidateGrade} = 'Grade 9'
            OR (${confirmedEnrollmentSql}
-             AND (promoted_from_year_id IS NULL OR promoted_from_year_id <> ?)))
-         AND (enrollment_year_id = ?
-           OR (enrollment_year_id IS NULL AND academic_year = ?))
-       GROUP BY COALESCE(NULLIF(grade, ''), grade_level)`,
-      [schoolId, period.academicYearId, period.academicYearId, period.academicYear]
+             AND (student.promoted_from_year_id IS NULL OR student.promoted_from_year_id <> ?)))
+       ORDER BY student.full_name, student.user_id`,
+      [schoolId, period.academicYearId, period.academicYear, period.academicYearId]
     )
+    const unassignedCandidates = candidateRows.filter((student) => (
+      !assignmentsByUserId.has(Number(student.userId))
+      && (student.gradeLevel === 'Grade 9' || hasConfirmedCurrentYearCheckIn(student, period))
+    ))
+    for (const student of unassignedCandidates) {
+      studentsByGrade.get(student.gradeLevel)?.push(student)
+    }
+    const sectionCounts = new Map()
+    for (const assignment of sectionAssignments) {
+      sectionCounts.set(
+        Number(assignment.sectionId),
+        (sectionCounts.get(Number(assignment.sectionId)) || 0) + 1
+      )
+    }
+    const sections = activeSections
+      .sort((left, right) => compareSectionNames(left.sectionName, right.sectionName))
+      .map((section) => ({
+        ...section,
+        studentCount: sectionCounts.get(Number(section.id)) || 0,
+      }))
+    const assignedStudents = sectionAssignments
+      .filter((student) => student.gradeLevel === grade)
+      .map((student) => ({
+        id: student.studentId,
+        userId: student.userId,
+        name: student.name,
+        gender: student.gender,
+        sectionId: student.sectionId,
+        sectionName: student.sectionName,
+        status: 'Active',
+        sectionStatus: 'Confirmed / Enrolled',
+        promotedFromYearId: student.promotedFromYearId,
+      }))
+      .sort((left, right) => compareSectionNames(left.sectionName, right.sectionName)
+        || String(left.name).localeCompare(String(right.name)))
+    const workflowState = getAcademicPeriodWorkflowState(period)
     return res.json({
-      sections: sections.map((section) => ({ ...section, studentCount: Number(section.studentCount) })),
-      students,
+      sections,
+      students: studentsByGrade.get(grade) || [],
       assignedStudents,
       academicYear: period.academicYear,
       academicYearId: period.academicYearId,
       semester: period.semester,
-      transitionReady: isSemesterOne(period),
-      transitionWarning: academicTransitionWarning,
+      transitionReady: workflowState.semesterOneWorkflowOpen,
+      ...workflowState,
+      transitionWarning: null,
       gradeCounts: studentGrades.map((gradeLevel) => ({
         gradeLevel,
-        studentCount: Number(gradeCounts.find((row) => row.gradeLevel === gradeLevel)?.studentCount || 0),
+        studentCount: studentsByGrade.get(gradeLevel)?.length || 0,
       })),
     })
   } catch (error) {
@@ -336,10 +405,11 @@ export async function listRegistrarReEnrollment(req, res, next) {
     if (!schoolId) return res.status(403).json({ message: 'Your Registrar account is not assigned to a school.' })
     const period = await getCurrentAcademicPeriod(pool, schoolId)
     const searchTerm = `%${search}%`
+    const workflowState = getAcademicPeriodWorkflowState(period)
     const [students] = await pool.execute(
       `SELECT student.user_id AS id, student.full_name AS name,
               account.student_number AS studentNumber,
-              COALESCE(student.grade, student.grade_level) AS gradeLevel,
+              ${normalizedGradeSql(studentGradeExpression())} AS gradeLevel,
               student.academic_status AS academicStatus,
               student.section_status AS sectionStatus,
               student.academic_year AS previousAcademicYear,
@@ -349,16 +419,20 @@ export async function listRegistrarReEnrollment(req, res, next) {
          AND account.school_id = student.school_id AND account.role = 'Student'
          AND account.is_active = TRUE
        WHERE student.school_id = ?
-         AND student.status = 'Unassigned'
-         AND COALESCE(NULLIF(student.grade, ''), student.grade_level) IN ('Grade 9', 'Grade 10', 'Grade 11', 'Grade 12')
-         AND student.section_status IN ('Pending Check-In', 'Pending Re-Enrollment')
-         AND student.academic_status NOT IN ('Transferred', 'Withdrawn')
+         AND ${collatedTextSql('student.status')} = 'Unassigned' COLLATE utf8mb4_unicode_ci
+         AND ${normalizedGradeSql(studentGradeExpression())}
+           IN ('Grade 9', 'Grade 10', 'Grade 11', 'Grade 12')
+         AND ${collatedTextSql('student.section_status')}
+           IN ('Pending Check-In', 'Pending Re-Enrollment')
+         AND ${collatedTextSql('student.academic_status')} NOT IN ('Transferred', 'Withdrawn')
          AND student.promoted_from_year_id IS NOT NULL
          AND student.promoted_from_year_id <> ?
-         AND (student.academic_status LIKE 'Promoted to %'
-           OR student.academic_status LIKE 'Repeating Grade %')
-         AND (? = '' OR student.full_name LIKE ? OR CAST(student.user_id AS CHAR) LIKE ?
-           OR account.student_number LIKE ?)
+         AND (${collatedTextSql('student.academic_status')} LIKE 'Promoted to %'
+           OR ${collatedTextSql('student.academic_status')} LIKE 'Repeating Grade %')
+         AND (${collatedTextSql('?')} = _utf8mb4'' COLLATE utf8mb4_unicode_ci
+           OR ${collatedTextSql('student.full_name')} LIKE ${collatedTextSql('?')}
+           OR ${collatedTextSql('CAST(student.user_id AS CHAR)')} LIKE ${collatedTextSql('?')}
+           OR ${collatedTextSql('account.student_number')} LIKE ${collatedTextSql('?')})
        ORDER BY student.grade_level, student.full_name, student.user_id`,
       [schoolId, period?.academicYearId ?? null,
         search, searchTerm, searchTerm, searchTerm]
@@ -367,12 +441,18 @@ export async function listRegistrarReEnrollment(req, res, next) {
       academicYear: period?.academicYear ?? null,
       academicYearId: period?.academicYearId ?? null,
       semester: period?.semester ?? null,
-      transitionReady: isSemesterOne(period),
-      transitionWarning: academicTransitionWarning,
+      transitionReady: workflowState.semesterOneWorkflowOpen,
+      ...workflowState,
+      transitionWarning: workflowState.academicSetupRequired ? academicTransitionWarning : null,
       students,
     })
   } catch (error) {
-    console.error('Unable to load Registrar re-enrollment list:', error.message)
+    console.error('Unable to load Registrar re-enrollment list:', {
+      endpoint: 'GET /api/registrar/re-enrollment',
+      code: error.code || null,
+      sqlMessage: error.sqlMessage || null,
+      message: error.message,
+    })
     return next(error)
   }
 }
@@ -386,13 +466,17 @@ export async function checkInRegistrarStudent(req, res, next) {
     connection = await pool.getConnection()
     await connection.beginTransaction()
     const period = await getCurrentAcademicPeriod(connection, schoolId)
-    if (!period || !isSemesterOne(period)) {
+    if (!period) {
       await connection.rollback()
       return sendAcademicTransitionRequired(res, period)
     }
+    if (!isSemesterOne(period)) {
+      await connection.rollback()
+      return sendSemesterOneWorkflowRequired(res, period)
+    }
     const [rows] = await connection.execute(
       `SELECT student.user_id AS id,
-              COALESCE(student.grade, student.grade_level) AS gradeLevel,
+              ${normalizedGradeSql(studentGradeExpression())} AS gradeLevel,
               student.section_status AS sectionStatus,
               student.academic_status AS academicStatus,
               student.promoted_from_year_id AS promotedFromYearId
@@ -401,12 +485,13 @@ export async function checkInRegistrarStudent(req, res, next) {
          AND account.school_id = student.school_id AND account.role = 'Student'
          AND account.is_active = TRUE
        WHERE student.user_id = ? AND student.school_id = ?
-         AND student.status = 'Unassigned'
-         AND COALESCE(NULLIF(student.grade, ''), student.grade_level) IN ('Grade 9', 'Grade 10', 'Grade 11', 'Grade 12')
+         AND ${collatedTextSql('student.status')} = 'Unassigned' COLLATE utf8mb4_unicode_ci
+         AND ${normalizedGradeSql(studentGradeExpression())}
+           IN ('Grade 9', 'Grade 10', 'Grade 11', 'Grade 12')
          AND student.promoted_from_year_id IS NOT NULL
-         AND (student.academic_status LIKE 'Promoted to %'
-           OR student.academic_status LIKE 'Repeating Grade %')
-         AND student.academic_status NOT IN ('Transferred', 'Withdrawn')
+         AND (${collatedTextSql('student.academic_status')} LIKE 'Promoted to %'
+           OR ${collatedTextSql('student.academic_status')} LIKE 'Repeating Grade %')
+         AND ${collatedTextSql('student.academic_status')} NOT IN ('Transferred', 'Withdrawn')
        FOR UPDATE`,
       [req.params.id, schoolId]
     )
@@ -458,7 +543,12 @@ export async function checkInRegistrarStudent(req, res, next) {
     })
   } catch (error) {
     if (connection) await connection.rollback()
-    console.error('Unable to check in Registrar student:', error.message)
+    console.error('Unable to check in Registrar student:', {
+      endpoint: 'POST /api/registrar/re-enrollment/:id/check-in',
+      code: error.code || null,
+      sqlMessage: error.sqlMessage || null,
+      message: error.message,
+    })
     return next(error)
   } finally {
     connection?.release()
@@ -481,53 +571,58 @@ export async function previewRegistrarSections(req, res, next) {
     if (!schoolId) return res.status(403).json({ message: 'Your Registrar account is not assigned to a school.' })
     const period = await getCurrentAcademicPeriod(pool, schoolId)
     if (!period) return sendAcademicTransitionRequired(res, period)
-    if (!isSemesterOne(period)) return sendAcademicTransitionRequired(res, period)
-    const checkInFilter = grade === 'Grade 9'
-      ? ''
-      : ` AND ${confirmedEnrollmentSql}
-          AND (promoted_from_year_id IS NULL OR promoted_from_year_id <> ?)`
-    const checkInParams = grade === 'Grade 9' ? [] : [period.academicYearId]
-    const [sections] = await pool.execute(
-      `SELECT id, section_name AS sectionName FROM school_sections
+    if (!isSemesterOne(period)) return sendSemesterOneWorkflowRequired(res, period)
+    const [sectionRows] = await pool.execute(
+      `SELECT id, grade_level AS gradeLevel, section_name AS sectionName,
+              academic_term_id AS academicTermId
+       FROM school_sections
        WHERE school_id = ? AND grade_level = ? AND is_active = TRUE
-         AND ((academic_year_id = ? AND academic_term_id = ?)
-           OR (academic_year_id IS NULL AND academic_term_id IS NULL))
-       ORDER BY section_name`,
-      [schoolId, grade, period.academicYearId, period.termId]
+         AND academic_year_id = ?
+       ORDER BY section_name, academic_term_id DESC, id DESC`,
+      [schoolId, grade, period.academicYearId]
     )
-    const [students] = await pool.execute(
+    const sections = currentTermSections(sectionRows, period.termId)
+    const sectionAssignments = await getCurrentYearSectionAssignments(pool, schoolId, period)
+    const assignmentByUserId = new Map(sectionAssignments.map((assignment) => [
+      Number(assignment.userId),
+      assignment,
+    ]))
+    const candidateGrade = normalizedGradeSql(studentGradeExpression())
+    const [candidateRows] = await pool.execute(
       `SELECT student.id, student.user_id AS userId,
-              account.student_number AS studentNumber, student.full_name AS name, student.gender
+              account.student_number AS studentNumber, student.full_name AS name, student.gender,
+              ${candidateGrade} AS gradeLevel,
+              student.section_status AS sectionStatus,
+              student.promoted_from_year_id AS promotedFromYearId
        FROM students student
        JOIN users account ON account.id = student.user_id AND account.school_id = student.school_id
        WHERE student.school_id = ?
          AND (student.enrollment_year_id = ?
-           OR (student.enrollment_year_id IS NULL AND student.academic_year = ?))
-         AND student.section_id IS NULL
-           AND student.status = 'Unassigned'
-           ${checkInFilter}
-         AND student.grade_level = ?`,
-      [schoolId, period.academicYearId, period.academicYear, ...checkInParams, grade]
+           OR (student.enrollment_year_id IS NULL
+             AND ${collatedTextSql('student.academic_year')} = ${collatedTextSql('?')}))
+         AND ${collatedTextSql('student.status')} = 'Unassigned' COLLATE utf8mb4_unicode_ci
+         AND (${candidateGrade} = 'Grade 9'
+           OR (${confirmedEnrollmentSql}
+             AND (student.promoted_from_year_id IS NULL
+               OR student.promoted_from_year_id <> ?)))
+       ORDER BY student.full_name, student.user_id`,
+      [schoolId, period.academicYearId, period.academicYear, period.academicYearId]
     )
-    const [counts] = await pool.execute(
-      `SELECT section_id AS sectionId, COUNT(*) AS assigned,
-              SUM(gender = 'Female') AS femaleCount, SUM(gender = 'Male') AS maleCount
-       FROM students WHERE school_id = ? AND status = 'Active'
-         ${checkInFilter}
-         AND (enrollment_year_id = ?
-           OR (enrollment_year_id IS NULL AND academic_year = ?))
-         AND section_id IS NOT NULL
-       GROUP BY section_id`,
-      [schoolId, ...checkInParams, period.academicYearId, period.academicYear]
-    )
-    const countsBySection = new Map(counts.map((row) => [Number(row.sectionId), {
-      assigned: Number(row.assigned),
-      Female: Number(row.femaleCount),
-      Male: Number(row.maleCount),
-    }]))
+    const students = candidateRows.filter((student) => (
+      student.gradeLevel === grade
+      && !assignmentByUserId.has(Number(student.userId))
+      && (grade === 'Grade 9' || hasConfirmedCurrentYearCheckIn(student, period))
+    ))
+    const assignedCountBySection = new Map()
+    for (const assignment of sectionAssignments) {
+      const count = assignedCountBySection.get(Number(assignment.sectionId)) || { assigned: 0, Female: 0, Male: 0 }
+      count.assigned += 1
+      if (assignment.gender === 'Female' || assignment.gender === 'Male') count[assignment.gender] += 1
+      assignedCountBySection.set(Number(assignment.sectionId), count)
+    }
     let planningSections = sections.map((section) => ({
       ...section,
-      assigned: countsBySection.get(Number(section.id))?.assigned || 0,
+      assigned: assignedCountBySection.get(Number(section.id))?.assigned || 0,
       isNew: false,
     }))
     const capacityAvailable = () => planningSections.reduce(
@@ -537,10 +632,8 @@ export async function previewRegistrarSections(req, res, next) {
     if (neededSections) {
       const [usedRows] = await pool.execute(
         `SELECT section_name AS sectionName FROM school_sections
-         WHERE school_id = ? AND grade_level = ?
-           AND ((academic_year_id = ? AND academic_term_id = ?)
-             OR (academic_year_id IS NULL AND academic_term_id IS NULL))`,
-        [schoolId, grade, period.academicYearId, period.termId]
+         WHERE school_id = ? AND grade_level = ? AND academic_year_id = ?`,
+        [schoolId, grade, period.academicYearId]
       )
       const usedNames = new Set(usedRows.map((row) => row.sectionName.toLowerCase()))
       let suffix = 0
@@ -602,29 +695,36 @@ export async function transferRegistrarStudent(req, res, next) {
     connection = await pool.getConnection()
     await connection.beginTransaction()
     const period = await getCurrentAcademicPeriod(connection, schoolId)
-    if (!period || !isSemesterOne(period)) {
+    if (!period) {
       await connection.rollback()
       return sendAcademicTransitionRequired(res, period)
     }
+    if (!isSemesterOne(period)) {
+      await connection.rollback()
+      return sendSemesterOneWorkflowRequired(res, period)
+    }
+    const currentAssignments = await getCurrentYearSectionAssignments(connection, schoolId, period)
+    const currentAssignment = currentAssignments.find(
+      (assignment) => Number(assignment.userId) === Number(req.params.studentId)
+    )
     const [[student]] = await connection.execute(
       `SELECT id, user_id AS userId, COALESCE(grade, grade_level) AS gradeLevel,
               section_id AS sectionId
        FROM students WHERE user_id = ? AND school_id = ? AND status = 'Active'
-         AND ${confirmedEnrollmentSql} AND enrollment_year_id = ?
-         AND section_id IS NOT NULL FOR UPDATE`,
+         AND ${confirmedEnrollmentSql} AND enrollment_year_id = ? FOR UPDATE`,
       [req.params.studentId, schoolId, period.academicYearId]
     )
-    if (!student) {
+    if (!student || !currentAssignment) {
       await connection.rollback()
       return res.status(404).json({ message: 'Student is not assigned in your school for the active academic year.' })
     }
+    student.sectionId = currentAssignment.sectionId
     const [[section]] = await connection.execute(
       `SELECT id, section_name AS sectionName FROM school_sections
        WHERE id = ? AND school_id = ? AND grade_level = ? AND is_active = TRUE
-         AND ((academic_year_id = ? AND academic_term_id = ?)
-           OR (academic_year_id IS NULL AND academic_term_id IS NULL))
+         AND academic_year_id = ?
        LIMIT 1 FOR UPDATE`,
-      [sectionId, schoolId, student.gradeLevel, period.academicYearId, period.termId]
+      [sectionId, schoolId, student.gradeLevel, period.academicYearId]
     )
     if (!section) {
       await connection.rollback()
@@ -634,12 +734,10 @@ export async function transferRegistrarStudent(req, res, next) {
       await connection.rollback()
       return res.status(400).json({ message: 'Choose a different section for the transfer.' })
     }
-    const [[count]] = await connection.execute(
-      `SELECT COUNT(*) AS total FROM students WHERE school_id = ? AND section_id = ?
-       AND status = 'Active' AND enrollment_year_id = ?`,
-      [schoolId, section.id, period.academicYearId]
-    )
-    if (Number(count.total) >= Number(capacity)) {
+    const currentCount = currentAssignments.filter(
+      (assignment) => Number(assignment.sectionId) === Number(section.id)
+    ).length
+    if (currentCount >= Number(capacity)) {
       await connection.rollback()
       return res.status(409).json({ message: 'The target section has no available seats.' })
     }
@@ -681,7 +779,7 @@ export async function unassignRegistrarSection(req, res, next) {
     }
     const [[student]] = await connection.execute(
       `SELECT student.id, student.user_id AS userId,
-              COALESCE(NULLIF(student.grade, ''), student.grade_level) AS gradeLevel,
+              ${normalizedGradeSql(studentGradeExpression())} AS gradeLevel,
               student.section_id AS sectionId, student.section_status AS sectionStatus,
               student.promoted_from_year_id AS promotedFromYearId
        FROM students student
@@ -692,12 +790,12 @@ export async function unassignRegistrarSection(req, res, next) {
          AND student.status IN ('Active', 'Unassigned')
          AND student.academic_status NOT IN ('Transferred', 'Withdrawn')
          AND (student.enrollment_year_id = ?
-           OR (student.enrollment_year_id IS NULL AND student.academic_year = ?))
-         AND ((section.academic_year_id = ? AND (? IS NULL OR section.academic_term_id = ?))
-           OR (section.academic_year_id IS NULL AND section.academic_term_id IS NULL))
+           OR (student.enrollment_year_id IS NULL
+             AND ${collatedTextSql('student.academic_year')} = ${collatedTextSql('?')}))
+         AND section.academic_year_id = ?
        LIMIT 1 FOR UPDATE`,
       [req.params.studentId, schoolId, period.academicYearId, period.academicYear,
-        period.academicYearId, period.termId, period.termId]
+          period.academicYearId]
     )
     if (!student) {
       await connection.rollback()
@@ -749,6 +847,10 @@ export async function cleanupPrematureGrade10Sections(req, res, next) {
       await connection.rollback()
       return sendAcademicTransitionRequired(res, period)
     }
+    if (!isSemesterOne(period)) {
+      await connection.rollback()
+      return sendSemesterOneWorkflowRequired(res, period)
+    }
     const [students] = await connection.execute(
       `SELECT student.id, student.user_id AS userId
        FROM students student
@@ -757,18 +859,18 @@ export async function cleanupPrematureGrade10Sections(req, res, next) {
        WHERE student.school_id = ?
          AND student.status IN ('Active', 'Unassigned')
          AND student.academic_status NOT IN ('Transferred', 'Withdrawn')
-         AND COALESCE(NULLIF(student.grade, ''), student.grade_level) = 'Grade 10'
+         AND ${normalizedGradeSql(studentGradeExpression())} = 'Grade 10'
          AND student.section_id IS NOT NULL
          AND (student.enrollment_year_id = ?
-           OR (student.enrollment_year_id IS NULL AND student.academic_year = ?))
+           OR (student.enrollment_year_id IS NULL
+             AND ${collatedTextSql('student.academic_year')} = ${collatedTextSql('?')}))
          AND (student.promoted_from_year_id = ?
            OR LOWER(TRIM(COALESCE(student.section_status, ''))) NOT IN
              ('confirmed / enrolled', 'confirmed', 'enrolled'))
-         AND ((section.academic_year_id = ? AND (? IS NULL OR section.academic_term_id = ?))
-           OR (section.academic_year_id IS NULL AND section.academic_term_id IS NULL))
+         AND section.academic_year_id = ?
        FOR UPDATE`,
       [schoolId, period.academicYearId, period.academicYear, period.academicYearId,
-        period.academicYearId, period.termId, period.termId]
+        period.academicYearId]
     )
     if (students.length) {
       const studentIds = students.map((student) => Number(student.id))
@@ -840,60 +942,67 @@ export async function assignRegistrarSections(req, res, next) {
       return res.status(403).json({ message: 'Your Registrar account is not assigned to an active school.' })
     }
     const period = await getCurrentAcademicPeriod(connection, schoolId)
-    if (!period || !isSemesterOne(period)) {
+    if (!period) {
       await connection.rollback()
       return sendAcademicTransitionRequired(res, period)
     }
-    const checkInFilter = grade === 'Grade 9'
-      ? ''
-      : ` AND ${confirmedEnrollmentSql}
-          AND (promoted_from_year_id IS NULL OR promoted_from_year_id <> ?)`
-    const checkInParams = grade === 'Grade 9' ? [] : [period.academicYearId]
-    const [sections] = await connection.execute(
-      `SELECT id, section_name AS sectionName FROM school_sections
+    if (!isSemesterOne(period)) {
+      await connection.rollback()
+      return sendSemesterOneWorkflowRequired(res, period)
+    }
+    const [sectionRows] = await connection.execute(
+      `SELECT id, grade_level AS gradeLevel, section_name AS sectionName,
+              academic_term_id AS academicTermId
+       FROM school_sections
        WHERE school_id = ? AND grade_level = ? AND is_active = TRUE
-         AND ((academic_year_id = ? AND (? IS NULL OR academic_term_id = ?))
-           OR (academic_year_id IS NULL AND academic_term_id IS NULL))
-       ORDER BY section_name FOR UPDATE`,
-      [schoolId, grade, period.academicYearId, period.termId, period.termId]
+         AND academic_year_id = ?
+       ORDER BY section_name, academic_term_id DESC, id DESC FOR UPDATE`,
+      [schoolId, grade, period.academicYearId]
     )
+    const sections = currentTermSections(sectionRows, period.termId)
     if (!sections.length && mode === 'manual') {
       await connection.rollback()
       return res.status(409).json({ message: 'Create active sections for this grade before manual assignment.' })
     }
-    const [existingCounts] = await connection.execute(
-      `SELECT section_id AS sectionId, COUNT(*) AS studentCount,
-              SUM(gender = 'Female') AS femaleCount, SUM(gender = 'Male') AS maleCount
-       FROM students
-       WHERE school_id = ? AND status = 'Active'
-         ${checkInFilter}
-         AND (enrollment_year_id = ?
-           OR (enrollment_year_id IS NULL AND academic_year = ?))
-         AND section_id IS NOT NULL
-       GROUP BY section_id`,
-      [schoolId, ...checkInParams, period.academicYearId, period.academicYear]
-    )
-    const countBySection = new Map(existingCounts.map((row) => [Number(row.sectionId), {
-      total: Number(row.studentCount),
-      Female: Number(row.femaleCount),
-      Male: Number(row.maleCount),
-    }]))
+    const sectionAssignments = await getCurrentYearSectionAssignments(connection, schoolId, period)
+    const assignmentByUserId = new Map(sectionAssignments.map((assignment) => [
+      Number(assignment.userId),
+      assignment,
+    ]))
+    const countBySection = new Map()
+    for (const assignment of sectionAssignments) {
+      const count = countBySection.get(Number(assignment.sectionId)) || { total: 0, Female: 0, Male: 0 }
+      count.total += 1
+      if (assignment.gender === 'Female' || assignment.gender === 'Male') count[assignment.gender] += 1
+      countBySection.set(Number(assignment.sectionId), count)
+    }
 
-    const [students] = await connection.execute(
+    const candidateGrade = normalizedGradeSql(studentGradeExpression())
+    const [candidateRows] = await connection.execute(
       `SELECT student.id, student.user_id AS userId,
-             account.student_number AS studentNumber, student.full_name AS name, student.gender
+             account.student_number AS studentNumber, student.full_name AS name, student.gender,
+             ${candidateGrade} AS gradeLevel,
+             student.section_status AS sectionStatus,
+             student.promoted_from_year_id AS promotedFromYearId
       FROM students student
       JOIN users account ON account.id = student.user_id AND account.school_id = student.school_id
       WHERE student.school_id = ?
        AND (student.enrollment_year_id = ?
-         OR (student.enrollment_year_id IS NULL AND student.academic_year = ?))
-       AND student.section_id IS NULL
-       AND student.status = 'Unassigned'
-       ${checkInFilter}
-       AND student.grade_level = ?
+         OR (student.enrollment_year_id IS NULL
+           AND ${collatedTextSql('student.academic_year')} = ${collatedTextSql('?')}))
+       AND ${collatedTextSql('student.status')} = 'Unassigned' COLLATE utf8mb4_unicode_ci
+       AND (${candidateGrade} = 'Grade 9'
+         OR (${confirmedEnrollmentSql}
+           AND (student.promoted_from_year_id IS NULL
+             OR student.promoted_from_year_id <> ?)))
+       AND ${candidateGrade} = ?
       ORDER BY student.full_name, student.user_id FOR UPDATE`,
-      [schoolId, period.academicYearId, period.academicYear, ...checkInParams, grade]
+      [schoolId, period.academicYearId, period.academicYear, period.academicYearId, grade]
     )
+    const students = candidateRows.filter((student) => (
+      !assignmentByUserId.has(Number(student.userId))
+      && (grade === 'Grade 9' || hasConfirmedCurrentYearCheckIn(student, period))
+    ))
     const byId = new Map(students.map((student) => [Number(student.id), student]))
     let assignments = []
     let targetSection = null
@@ -909,14 +1018,8 @@ export async function assignRegistrarSections(req, res, next) {
         await connection.rollback()
         return res.status(409).json({ message: 'One or more selected students are no longer unassigned in this grade. Refresh and try again.' })
       }
-      const [[count]] = await connection.execute(
-        `SELECT COUNT(*) AS total FROM students
-         WHERE school_id = ? AND status = 'Active' AND section_id = ?
-          ${checkInFilter}
-           AND (enrollment_year_id = ? OR (enrollment_year_id IS NULL AND academic_year = ?))`,
-        [schoolId, targetSection.id, ...checkInParams, period.academicYearId, period.academicYear]
-      )
-      if (Number(count.total) + selectedStudents.length > capacity) {
+      const existingCount = countBySection.get(Number(targetSection.id))?.total || 0
+      if (existingCount + selectedStudents.length > capacity) {
         await connection.rollback()
         return res.status(409).json({ message: 'The selected students exceed this section’s available capacity.' })
       }
@@ -933,10 +1036,8 @@ export async function assignRegistrarSections(req, res, next) {
       if (sectionsToCreate) {
         const [existingSectionNames] = await connection.execute(
           `SELECT section_name AS sectionName FROM school_sections
-          WHERE school_id = ? AND grade_level = ?
-            AND ((academic_year_id = ? AND academic_term_id = ?)
-              OR (academic_year_id IS NULL AND academic_term_id IS NULL)) FOR UPDATE`,
-          [schoolId, grade, period.academicYearId, period.termId]
+          WHERE school_id = ? AND grade_level = ? AND academic_year_id = ? FOR UPDATE`,
+          [schoolId, grade, period.academicYearId]
         )
         const usedNames = new Set(existingSectionNames.map(({ sectionName }) => sectionName.toLowerCase()))
         let suffixIndex = 0
@@ -980,13 +1081,21 @@ export async function assignRegistrarSections(req, res, next) {
       const studentUserIds = sectionAssignments.map(({ student }) => Number(student.userId))
       const studentPlaceholders = studentIdsForSection.map(() => '?').join(', ')
       const userPlaceholders = studentUserIds.map(() => '?').join(', ')
+      const currentStudentGrade = normalizedGradeSql(studentGradeExpression())
       const [updated] = await connection.execute(
         `UPDATE students SET section_id = ?, section = ?, status = 'Active'
-         WHERE id IN (${studentPlaceholders}) AND school_id = ? AND section_id IS NULL
+         WHERE id IN (${studentPlaceholders}) AND school_id = ?
+           AND (section_id IS NULL OR NOT EXISTS (
+             SELECT 1 FROM school_sections assignedSection
+             WHERE assignedSection.id = students.section_id
+               AND assignedSection.school_id = students.school_id
+               AND assignedSection.academic_year_id = ?
+               AND ${normalizedGradeSql('assignedSection.grade_level')} = ${currentStudentGrade}
+           ))
            AND (enrollment_year_id = ? OR (enrollment_year_id IS NULL AND academic_year = ?))
-           AND grade_level = ?`,
+           AND ${currentStudentGrade} = ?`,
         [sectionId, section.sectionName, ...studentIdsForSection, schoolId,
-          period.academicYearId, period.academicYear, grade]
+          period.academicYearId, period.academicYearId, period.academicYear, grade]
       )
       if (Number(updated.affectedRows) !== studentIdsForSection.length) {
         await connection.rollback()
@@ -1019,10 +1128,18 @@ export async function getStudent(req, res, next) {
   try {
     const schoolId = await getAccountSchoolId(req.user.id)
     if (!schoolId) return res.status(403).json({ message: 'Your account is not assigned to a school.' })
+    const period = await getCurrentAcademicPeriod(pool, schoolId)
+    const currentGrade = normalizedGradeSql(studentGradeExpression())
+    const sectionYearScope = period
+      ? `AND section.academic_year_id = ?
+         AND ${normalizedGradeSql('section.grade_level')} = ${currentGrade}`
+      : 'AND 1 = 0'
     const [rows] = await pool.execute(
       `SELECT student.user_id AS id, student.full_name AS fullName, student.email,
               COALESCE(student.dob, student.date_of_birth) AS dob, student.gender,
-              COALESCE(student.grade, student.grade_level) AS grade, student.section,
+              ${studentGradeExpression('student', 'section.grade_level')} AS grade,
+              CASE WHEN section.id IS NOT NULL THEN section.section_name ELSE NULL END AS section,
+              section.id AS sectionId,
               student.previous_school AS previousSchool, student.region, student.zone,
               student.woreda, student.kebele, student.house_no AS houseNo,
               COALESCE(student.phone_number, student.phone) AS phoneNumber,
@@ -1037,12 +1154,28 @@ export async function getStudent(req, res, next) {
               student.status, student.academic_status AS academicStatus,
               student.section_status AS sectionStatus
        FROM students student
+       LEFT JOIN school_sections section ON section.id = student.section_id
+         AND section.school_id = student.school_id ${sectionYearScope}
        WHERE student.user_id = ? AND student.school_id = ?
        LIMIT 1`,
-      [req.params.id, schoolId]
+      period
+        ? [period.academicYearId, req.params.id, schoolId]
+        : [req.params.id, schoolId]
     )
     if (!rows.length) return res.status(404).json({ message: 'Student not found in your school.' })
-    return res.json({ ...rows[0], studentId: String(rows[0].id) })
+    const assignments = await getCurrentYearSectionAssignments(pool, schoolId, period)
+    const assignment = assignments.find((row) => Number(row.userId) === Number(rows[0].id))
+    const student = assignment
+      ? {
+          ...rows[0],
+          status: 'Active',
+          sectionStatus: 'Confirmed / Enrolled',
+          grade: assignment.sectionGradeLevel || rows[0].grade,
+          section: assignment.sectionName,
+          sectionId: assignment.sectionId,
+        }
+      : rows[0]
+    return res.json({ ...student, studentId: String(student.id) })
   } catch (error) {
     return next(error)
   }
@@ -1155,7 +1288,7 @@ export async function updateStudent(req, res, next) {
       : existing.parent_photo_url
     connection = await pool.getConnection()
     await connection.beginTransaction()
-    const sectionId = await getActiveSectionId(connection, schoolId, grade, section)
+    const sectionId = await getActiveSectionId(connection, schoolId, grade, section, existing.section_id)
     const sectionName = sectionId ? section : null
     await connection.execute(
       `UPDATE users SET full_name = ?, grade_level = ?${passwordHash ? ', password = ?' : ''}
@@ -1240,19 +1373,6 @@ export async function getAcademicOptions(req, res, next) {
     const schoolId = await getAccountSchoolId(req.user.id)
     if (!schoolId) return res.status(403).json({ message: 'Your account is not assigned to a school.' })
     const options = await getConfiguredAcademicOptions(pool, schoolId)
-    const activePeriod = await getCurrentAcademicPeriod(pool, schoolId)
-    if (activePeriod) {
-      const [sections] = await pool.execute(
-        `SELECT grade_level AS gradeLevel, section_name AS sectionName
-         FROM school_sections
-         WHERE school_id = ? AND is_active = TRUE
-           AND ((? IS NOT NULL AND academic_year_id = ? AND academic_term_id = ?)
-             OR (academic_year_id IS NULL AND academic_term_id IS NULL))
-         ORDER BY grade_level, section_name`,
-        [schoolId, activePeriod.termId, activePeriod.academicYearId, activePeriod.termId]
-      )
-      options.sections = sections
-    }
     return res.json(options)
   } catch (error) { next(error) }
 }
@@ -1264,7 +1384,7 @@ export async function getStudentProfile(req, res, next) {
   try {
     const [rows] = await pool.execute(
       `SELECT u.id, u.full_name AS name, u.email,
-              COALESCE(currentStudent.grade, currentStudent.grade_level, u.grade_level) AS className,
+              ${studentGradeExpression('currentStudent', 'u.grade_level')} AS className,
               s.section, s.gender, s.phone, s.date_of_birth AS dateOfBirth,
               s.guardian_name AS guardianName, s.relationship AS guardianRelationship,
               s.guardian_phone AS guardianPhone, s.guardian_email AS guardianEmail,
@@ -1273,7 +1393,7 @@ export async function getStudentProfile(req, res, next) {
               currentStudent.academic_status AS academicStatus,
               (currentStudent.academic_status IN ('Transferred', 'Transferred Out', 'Completed Grade 12')
                 OR (currentStudent.academic_status <> 'Repeating Grade 12'
-                  AND COALESCE(currentStudent.grade, currentStudent.grade_level, u.grade_level) = 'Grade 12'
+                  AND ${normalizedGradeSql(studentGradeExpression('currentStudent', 'u.grade_level'))} = 'Grade 12'
                   AND EXISTS (
                     SELECT 1 FROM permanent_academic_records transcript
                     WHERE transcript.school_id = currentStudent.school_id
@@ -1793,16 +1913,10 @@ export async function getWorkspaceAcademicPeriod(req, res, next) {
   try {
     const schoolId = await getAccountSchoolId(req.user.id)
     if (!schoolId) return res.status(403).json({ message: 'Your account is not assigned to a school.' })
-    const [rows] = await pool.execute(
-      `SELECT year.name AS academicYear, term.name AS semester
-       FROM academic_years year
-       LEFT JOIN academic_terms term ON term.academic_year_id = year.id
-         AND term.school_id = year.school_id AND term.is_current = TRUE
-       WHERE year.school_id = ? AND year.is_active = TRUE
-       ORDER BY year.start_date DESC, term.start_date DESC LIMIT 1`,
-      [schoolId]
-    )
-    res.json(rows[0] ?? null)
+    const period = await getCurrentAcademicPeriod(pool, schoolId)
+    res.json(period
+      ? { academicYear: period.academicYear, semester: period.semester }
+      : null)
   } catch (error) { next(error) }
 }
 

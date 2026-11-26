@@ -1,5 +1,13 @@
 import { pool } from '../config/db.js'
-import { evaluatePromotion } from '../../shared/promotionRules.js'
+import { evaluateAnnualPromotion, evaluatePromotion } from '../../shared/promotionRules.js'
+import {
+  getAcademicPeriodHint,
+  getActiveAcademicPeriod,
+  normalizeSemesterNumber,
+} from '../utils/activeAcademicPeriod.js'
+
+const normalizeGradeSql = (expression) =>
+  `REPLACE(REPLACE(UPPER(TRIM(${expression})), 'GRADE', ''), ' ', '')`
 
 async function getPrincipalSchoolId(userId) {
   const [[principal]] = await pool.execute(
@@ -67,29 +75,27 @@ function normalizeSemesterMode(value) {
   const normalized = String(value || '').trim().toLowerCase().replace(/[\s_-]/g, '')
   if (!normalized) return null
   if (normalized === 'annual') return 'annual'
-  if (['semester1', 'term1', 'semister1'].includes(normalized)) return 'semester1'
-  if (['semester2', 'term2', 'semister2'].includes(normalized)) return 'semester2'
+  const semesterNumber = normalizeSemesterNumber(value)
+  if (semesterNumber === 1) return 'semester1'
+  if (semesterNumber === 2) return 'semester2'
   return undefined
 }
 
-async function getActiveSemesterMode(schoolId) {
-  const [[period]] = await pool.execute(
-    `SELECT term.name AS semester
-     FROM academic_years year
-     JOIN academic_terms term ON term.academic_year_id = year.id
-       AND term.school_id = year.school_id AND term.is_current = TRUE
-     WHERE year.school_id = ? AND year.is_active = TRUE
-     ORDER BY year.start_date DESC, year.id DESC
-     LIMIT 1`,
-    [schoolId]
+async function getActiveSemesterMode(schoolId, request) {
+  const period = await getActiveAcademicPeriod(
+    pool, schoolId, getAcademicPeriodHint(request)
   )
-  return normalizeSemesterMode(period?.semester) || 'annual'
+  if (period?.semesterNumber === 1) return 'semester1'
+  if (period?.semesterNumber === 2) return 'semester2'
+  return 'annual'
 }
 
 async function getAnnualPromotionStudents(schoolId) {
   const [annualStudents] = await pool.execute(
     `SELECT secondSummary.student_id AS studentId,
             secondSummary.academic_year_id AS academicYearId,
+           secondSummary.section_id AS sectionId,
+           firstSummary.section_id AS semester1SectionId,
             firstSummary.term_id AS semester1TermId,
             secondSummary.term_id AS semester2TermId,
             secondSummary.grade_level AS gradeLevel,
@@ -105,19 +111,19 @@ async function getAnnualPromotionStudents(schoolId) {
      JOIN section_result_submissions secondSubmission
        ON secondSubmission.id = secondSummary.submission_id
        AND secondSubmission.school_id = secondSummary.school_id
-       AND secondSubmission.status IN ('approved', 'published')
+       AND secondSubmission.status IN ('approved_by_principal', 'published')
      JOIN approved_student_term_summaries firstSummary
        ON firstSummary.school_id = secondSummary.school_id
        AND firstSummary.student_id = secondSummary.student_id
        AND firstSummary.academic_year_id = secondSummary.academic_year_id
-       AND firstSummary.grade_level COLLATE utf8mb4_unicode_ci = secondSummary.grade_level COLLATE utf8mb4_unicode_ci
+       AND ${normalizeGradeSql('firstSummary.grade_level')} = ${normalizeGradeSql('secondSummary.grade_level')}
      JOIN academic_terms firstTerm ON firstTerm.id = firstSummary.term_id
        AND firstTerm.school_id = firstSummary.school_id
        AND LOWER(REPLACE(firstTerm.name, ' ', '')) IN ('semester1', 'term1', 'semister1')
      JOIN section_result_submissions firstSubmission
        ON firstSubmission.id = firstSummary.submission_id
        AND firstSubmission.school_id = firstSummary.school_id
-       AND firstSubmission.status IN ('approved', 'published')
+       AND firstSubmission.status IN ('approved_by_principal', 'published')
      JOIN school_sections firstSection ON firstSection.id = firstSummary.section_id
        AND firstSection.school_id = firstSummary.school_id
      JOIN school_sections secondSection ON secondSection.id = secondSummary.section_id
@@ -129,8 +135,9 @@ async function getAnnualPromotionStudents(schoolId) {
      JOIN users account ON account.id = student.user_id
        AND account.school_id = student.school_id AND account.role = 'Student'
      WHERE secondSummary.school_id = ?
-       AND (secondSummary.grade_level NOT IN ('Grade 11', 'Grade 12')
-         OR firstSection.stream <=> secondSection.stream)
+       AND (${normalizeGradeSql('secondSummary.grade_level')} NOT IN ('11', '12')
+         OR firstSection.stream COLLATE utf8mb4_unicode_ci
+           <=> secondSection.stream COLLATE utf8mb4_unicode_ci)
      ORDER BY academicYear.start_date DESC, secondSummary.grade_level,
        secondSummary.section_name, student.full_name`,
     [schoolId]
@@ -147,11 +154,37 @@ async function getAnnualPromotionStudents(schoolId) {
   ]))
   const academicYearIds = [...new Set(annualStudents.map((student) => Number(student.academicYearId)))]
   const yearPlaceholders = academicYearIds.map(() => '?').join(', ')
+  const sectionIds = [...new Set(annualStudents.flatMap((student) => [
+    Number(student.sectionId), Number(student.semester1SectionId),
+  ]))]
+  const sectionPlaceholders = sectionIds.map(() => '?').join(', ')
+  const [expectedSubjects] = sectionIds.length
+    ? await pool.execute(
+      `SELECT assignment.section_id AS sectionId, subject.id AS subjectId,
+              subject.name, subject.department
+       FROM section_subject_teachers assignment
+       JOIN school_subjects subject ON subject.id = assignment.subject_id
+         AND subject.school_id = assignment.school_id
+       WHERE assignment.school_id = ? AND assignment.academic_year_id IN (${yearPlaceholders})
+         AND assignment.section_id IN (${sectionPlaceholders})`,
+      [schoolId, ...academicYearIds, ...sectionIds]
+    )
+    : [[]]
+  const expectedSubjectsBySection = new Map()
+  for (const subject of expectedSubjects) {
+    const subjects = expectedSubjectsBySection.get(Number(subject.sectionId)) || new Map()
+    subjects.set(Number(subject.subjectId), {
+      subjectId: Number(subject.subjectId),
+      name: subject.name,
+      department: subject.department || null,
+    })
+    expectedSubjectsBySection.set(Number(subject.sectionId), subjects)
+  }
   const [scoreRows] = await pool.execute(
     `SELECT grade.student_id AS studentId,
             grade.academic_year_id AS academicYearId,
-            grade.term_id AS termId, assignment.subject,
-            subject.department, grade.total_100 AS total
+            grade.term_id AS termId, subject.id AS subjectId,
+            assignment.subject, subject.department, grade.total_100 AS total
      FROM student_grades grade
      JOIN approved_student_term_summaries summary
        ON summary.school_id = grade.school_id
@@ -161,7 +194,7 @@ async function getAnnualPromotionStudents(schoolId) {
      JOIN section_result_submissions submission
        ON submission.id = summary.submission_id
        AND submission.school_id = summary.school_id
-       AND submission.status IN ('approved', 'published')
+       AND submission.status IN ('approved_by_principal', 'published')
      JOIN academic_terms term ON term.id = grade.term_id
        AND term.school_id = grade.school_id
        AND LOWER(REPLACE(term.name, ' ', '')) IN ('semester1', 'term1', 'semister1',
@@ -169,7 +202,7 @@ async function getAnnualPromotionStudents(schoolId) {
      JOIN teacher_class_assignments assignment
        ON assignment.id = grade.assignment_id AND assignment.school_id = grade.school_id
        AND assignment.section_id = summary.section_id
-     LEFT JOIN school_subjects subject
+     JOIN school_subjects subject
        ON subject.school_id = assignment.school_id
        AND subject.name COLLATE utf8mb4_unicode_ci = assignment.subject COLLATE utf8mb4_unicode_ci
      WHERE grade.school_id = ? AND grade.academic_year_id IN (${yearPlaceholders})`,
@@ -183,8 +216,9 @@ async function getAnnualPromotionStudents(schoolId) {
     const termId = Number(row.termId)
     if (!termIds || (termId !== termIds.semester1TermId && termId !== termIds.semester2TermId)) continue
     const subjects = marksByStudentYear.get(key) || new Map()
-    const subjectKey = String(row.subject).trim().toLowerCase()
+    const subjectKey = Number(row.subjectId)
     const subjectMarks = subjects.get(subjectKey) || {
+      subjectId: subjectKey,
       name: row.subject,
       department: row.department || null,
       semester1: null,
@@ -199,18 +233,28 @@ async function getAnnualPromotionStudents(schoolId) {
   const students = []
   for (const student of annualStudents) {
     const key = `${Number(student.studentId)}:${Number(student.academicYearId)}`
-    const subjects = [...(marksByStudentYear.get(key)?.values() || [])]
-      .filter((subject) => Number.isFinite(subject.semester1)
-        && Number.isFinite(subject.semester2))
-      .map((subject) => ({
-        name: subject.name,
-        department: subject.department,
-        average: Math.round(((subject.semester1 + subject.semester2) / 2) * 100) / 100,
-      }))
-    const decision = evaluatePromotion(subjects.map((subject) => subject.average))
+    const subjectMarks = marksByStudentYear.get(key) || new Map()
+    const expectedById = new Map([
+      ...(expectedSubjectsBySection.get(Number(student.semester1SectionId))?.entries() || []),
+      ...(expectedSubjectsBySection.get(Number(student.sectionId))?.entries() || []),
+    ])
+    const expected = [...expectedById.values()]
+    const annualDecision = evaluateAnnualPromotion(expected.map((subject) => ({
+      ...subject,
+      semester1: subjectMarks.get(Number(subject.subjectId))?.semester1 ?? null,
+      semester2: subjectMarks.get(Number(subject.subjectId))?.semester2 ?? null,
+    })))
+    if (!annualDecision.complete) continue
+    const subjects = annualDecision.subjects.map((subject) => ({
+      name: subject.name,
+      department: subject.department,
+      average: subject.annualMark,
+      isFailing: subject.isFailing,
+    }))
+    const decision = annualDecision
     if (!decision.promotionStatus) continue
     const failedSubjects = subjects
-      .filter((subject) => subject.average < 50)
+      .filter((subject) => subject.isFailing)
       .map((subject) => subject.name)
 
     students.push({
@@ -330,7 +374,7 @@ export async function getPrincipalPromotionStatus(req, res, next) {
     if (requestedMode === undefined) {
       return res.status(400).json({ message: 'Choose Annual, Semester 1, or Semester 2.' })
     }
-    const activeSemester = await getActiveSemesterMode(schoolId)
+    const activeSemester = await getActiveSemesterMode(schoolId, req)
     let semester = requestedMode || activeSemester
     let students = semester === 'annual'
       ? await getAnnualPromotionStudents(schoolId)

@@ -15,6 +15,8 @@ import {
   searchRegistrarTranscriptStudents,
   getRegistrarSectionSubmission,
   getRegistrarSectionReportCards,
+  returnRegistrarSectionSubmission,
+  submitRegistrarSectionSubmission,
   getTeacherAdvisorSectionResults,
   getTeacherClassGrades,
   markRegistrarStudentTransferredOut,
@@ -112,10 +114,10 @@ router.post('/registrar/section-allocation/:studentId/unassign', authenticateUse
 router.post('/registrar/section-allocation/cleanup-premature', authenticateUser, authorizeRoles('Registrar'), cleanupPrematureGrade10Sections)
 router.get('/registrar/re-enrollment', authenticateUser, authorizeRoles('Registrar'), listRegistrarReEnrollment)
 router.post('/registrar/re-enrollment/:id/check-in', authenticateUser, authorizeRoles('Registrar'), checkInRegistrarStudent)
-router.get('/unit-leader/sections', authenticateUser, authorizeRoles('Unit Leader'), listUnitLeaderSections)
-router.get('/unit-leader/sections/:id/results', authenticateUser, authorizeRoles('Unit Leader'), getUnitLeaderSectionResults)
-router.post('/unit-leader/sections/:id/subjects/:assignmentId/return', authenticateUser, authorizeRoles('Unit Leader'), returnUnitLeaderSubject)
-router.post('/unit-leader/sections/:id/submit', authenticateUser, authorizeRoles('Unit Leader'), submitUnitLeaderSectionResults)
+router.get('/unit-leader/sections', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), listUnitLeaderSections)
+router.get('/unit-leader/sections/:id/results', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), getUnitLeaderSectionResults)
+router.post('/unit-leader/sections/:id/subjects/:assignmentId/return', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), returnUnitLeaderSubject)
+router.post('/unit-leader/sections/:id/submit', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), submitUnitLeaderSectionResults)
 router.get('/teacher/classes/:id/grades', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), getTeacherClassGrades)
 router.put('/teacher/classes/:id/grades', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), saveTeacherClassGrades)
 router.post('/teacher/classes/:id/submit', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), submitTeacherClassGrades)
@@ -123,6 +125,8 @@ router.delete('/teacher/classes/:id/grades/:studentId', authenticateUser, author
 router.get('/registrar/section-results', authenticateUser, authorizeRoles('Registrar'), listRegistrarSectionSubmissions)
 router.get('/registrar/section-results/:id', authenticateUser, authorizeRoles('Registrar'), getRegistrarSectionSubmission)
 router.get('/registrar/section-results/:id/report-cards', authenticateUser, authorizeRoles('Registrar'), getRegistrarSectionReportCards)
+router.post('/registrar/section-results/:id/submit-to-principal', authenticateUser, authorizeRoles('Registrar'), submitRegistrarSectionSubmission)
+router.post('/registrar/section-results/:id/return-for-correction', authenticateUser, authorizeRoles('Registrar'), returnRegistrarSectionSubmission)
 router.post('/registrar/section-results/:id/publish', authenticateUser, authorizeRoles('Registrar'), publishRegistrarSectionSubmission)
 router.get('/students', authenticateUser, authorizeRoles('School Admin', 'Registrar'), listStudents)
 const studentBulkUpload = multer({

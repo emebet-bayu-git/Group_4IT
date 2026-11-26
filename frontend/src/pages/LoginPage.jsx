@@ -2,8 +2,9 @@ import React, { useState } from 'react'
 import { ArrowLeft, Eye, EyeOff, GraduationCap, LoaderCircle, LockKeyhole } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import { normalizeRole } from '../../../shared/roles.js'
 
-const validRoles = ['Super Admin', 'School Admin', 'Registrar', 'Teacher', 'Student', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader']
+const normalizeRoles = (roles) => [...new Set(roles.map(normalizeRole).filter(Boolean))]
 
 export function readSessionToken() {
   return localStorage.getItem('sims_auth_token') || sessionStorage.getItem('sims_auth_token')
@@ -15,16 +16,17 @@ export function updateSessionToken(token) {
   storage.setItem('sims_auth_token', token)
 }
 
-export function updateSessionRole(role, roles) {
+export function updateSessionRole(role, effectiveRoles) {
   const storage = localStorage.getItem('sims_auth_token') ? localStorage : sessionStorage
   const savedUser = storage.getItem('sims_auth_user')
   if (!savedUser) return
   const user = JSON.parse(savedUser)
   storage.setItem('sims_auth_user', JSON.stringify({
     ...user,
-    role,
-    systemRole: role,
-    roles: Array.isArray(roles) ? roles : user.roles,
+    role: normalizeRole(role),
+    systemRole: normalizeRole(role),
+    effectiveRoles: Array.isArray(effectiveRoles) ? normalizeRoles(effectiveRoles) : [],
+    assignedRoles: Array.isArray(effectiveRoles) ? normalizeRoles(effectiveRoles) : [],
   }))
 }
 
@@ -65,13 +67,13 @@ export function readSessionUser() {
 
     try {
       const user = JSON.parse(savedUser)
-      if (validRoles.includes(user.role)) {
+      const role = normalizeRole(user.role)
+      if (role) {
         return {
-          role: user.role,
-          systemRole: typeof user.systemRole === 'string' ? user.systemRole : '',
-          roles: Array.isArray(user.roles) && user.roles.every((role) => validRoles.includes(role))
-            ? [...new Set(user.roles)]
-            : [user.role],
+          role,
+          systemRole: normalizeRole(user.systemRole) || role,
+          effectiveRoles: [],
+          assignedRoles: [],
           name: typeof user.name === 'string' ? user.name : '',
           identifier: typeof user.identifier === 'string' ? user.identifier : '',
           avatarPath: typeof user.avatarPath === 'string' ? user.avatarPath : '',
@@ -87,16 +89,24 @@ export function readSessionUser() {
 
 export function storeSessionToken(token, rememberMe, user) {
   if (!token) return
-  if (!user || !validRoles.includes(user.role)) throw new Error('Invalid authentication role.')
+  const role = normalizeRole(user?.role)
+  const effectiveRoles = Array.isArray(user?.effectiveRoles) ? normalizeRoles(user.effectiveRoles) : []
+  if (!user || !role
+    || !Array.isArray(user.effectiveRoles)
+    || user.effectiveRoles.some((assignedRole) => !normalizeRole(assignedRole))
+    || !effectiveRoles.includes(role)) {
+    throw new Error('Invalid authentication role assignment.')
+  }
   const storage = rememberMe ? localStorage : sessionStorage
   const otherStorage = rememberMe ? sessionStorage : localStorage
   otherStorage.removeItem('sims_auth_token')
   otherStorage.removeItem('sims_auth_user')
   storage.setItem('sims_auth_token', token)
   storage.setItem('sims_auth_user', JSON.stringify({
-    role: user.role,
-    systemRole: user.systemRole || '',
-    roles: Array.isArray(user.roles) ? [...new Set(user.roles.filter((role) => validRoles.includes(role)))] : [user.role],
+    role,
+    systemRole: normalizeRole(user.systemRole) || role,
+    effectiveRoles,
+    assignedRoles: effectiveRoles,
     name: user.name || user.identifier || '',
     identifier: user.identifier || '',
     avatarPath: user.avatarPath || '',
@@ -142,13 +152,20 @@ export default function LoginPage({ onLogin, onBack }) {
         password: form.password,
         rememberMe: form.remember,
       })
-      if (!result?.token || !validRoles.includes(result.role)) throw new Error(t('Invalid authentication response.'))
-      const role = result.role
-      if (!validRoles.includes(role)) throw new Error(t('Invalid authentication role.'))
+      const role = normalizeRole(result?.role)
+      const effectiveRoles = Array.isArray(result?.effectiveRoles)
+        ? normalizeRoles(result.effectiveRoles)
+        : []
+      if (!result?.token || !role
+        || !Array.isArray(result.effectiveRoles)
+        || result.effectiveRoles.some((assignedRole) => !normalizeRole(assignedRole))
+        || !effectiveRoles.includes(role)) {
+        throw new Error(t('Invalid authentication response.'))
+      }
       storeSessionToken(result.token, form.remember, {
         role,
-        systemRole: result.systemRole,
-        roles: Array.isArray(result.roles) ? result.roles : [role],
+        systemRole: normalizeRole(result.systemRole) || role,
+        effectiveRoles,
         name: result.name || identifier,
         identifier: result.identifier || identifier,
         avatarPath: result.avatarPath || '',

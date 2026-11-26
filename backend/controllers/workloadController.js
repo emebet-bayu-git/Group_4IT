@@ -1,7 +1,38 @@
 import { pool } from '../config/db.js'
+import { getActiveAcademicPeriod } from '../utils/activeAcademicPeriod.js'
 
 const validId = (value) => /^\d+$/.test(String(value)) && Number.isSafeInteger(Number(value)) && Number(value) > 0
 const grades = new Set(['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12'])
+
+function sectionIdentity(section) {
+  const normalize = (value) => String(value ?? '').trim().toLowerCase().replace(/^section\s*/, '')
+  const grade = normalize(section.gradeLevel).replace(/^grade\s*/, '')
+  return [
+    grade,
+    normalize(section.sectionName),
+    ['11', '12'].includes(grade) ? normalize(section.stream) : '',
+  ].join('\u0000')
+}
+
+function deduplicateSections(rows, termId) {
+  const sectionsByIdentity = new Map()
+  for (const section of rows) {
+    const key = sectionIdentity(section)
+    const current = sectionsByIdentity.get(key)
+    const isCurrentTerm = Number(section.academicTermId) === Number(termId)
+    const currentIsCurrentTerm = Number(current?.academicTermId) === Number(termId)
+    if (!current || (isCurrentTerm && !currentIsCurrentTerm)) {
+      sectionsByIdentity.set(key, section)
+    } else if (!current.homeroomTeacherId && section.homeroomTeacherId) {
+      sectionsByIdentity.set(key, {
+        ...current,
+        homeroomTeacherId: section.homeroomTeacherId,
+        homeroomTeacherName: section.homeroomTeacherName,
+      })
+    }
+  }
+  return [...sectionsByIdentity.values()].map(({ academicTermId, ...section }) => section)
+}
 
 async function getVicePrincipalSchoolId(userId) {
   const [[user]] = await pool.execute(
@@ -19,28 +50,27 @@ async function getVicePrincipalSchoolId(userId) {
 }
 
 async function getActivePeriod(executor, schoolId) {
-  const [[period]] = await executor.execute(
-    `SELECT year.id AS academicYearId, term.id AS termId
-     FROM academic_years year
-     JOIN academic_terms term ON term.academic_year_id = year.id AND term.school_id = year.school_id
-     WHERE year.school_id = ? AND year.is_active = TRUE AND term.is_current = TRUE
-     ORDER BY year.start_date DESC, term.start_date DESC LIMIT 1`,
-    [period.academicYearId, schoolId]
-  )
-  return period
+  return getActiveAcademicPeriod(executor, schoolId)
 }
 
 async function getPeriodSections(executor, schoolId, period) {
   const [sections] = await executor.execute(
-    `SELECT id, grade_level AS gradeLevel, section_name AS sectionName, stream
-     FROM school_sections
-     WHERE school_id = ? AND is_active = TRUE
-       AND ((academic_year_id = ? AND academic_term_id = ?)
-         OR (academic_year_id IS NULL AND academic_term_id IS NULL))
-     ORDER BY grade_level, section_name`,
+    `SELECT section.id, section.grade_level AS gradeLevel,
+            section.section_name AS sectionName, section.stream,
+            section.academic_term_id AS academicTermId,
+            section.homeroom_teacher_id AS homeroomTeacherId,
+            homeroom.full_name AS homeroomTeacherName
+     FROM school_sections section
+     LEFT JOIN users homeroom ON homeroom.id = section.homeroom_teacher_id
+       AND homeroom.school_id = section.school_id AND homeroom.is_active = TRUE
+     WHERE section.school_id = ? AND section.is_active = TRUE
+       AND section.academic_year_id = ?
+     ORDER BY (section.academic_term_id = ?) DESC,
+              (section.academic_term_id IS NULL) DESC,
+              section.id DESC`,
     [schoolId, period.academicYearId, period.termId]
   )
-  return sections
+  return deduplicateSections(sections, period.termId)
 }
 
 async function hasUnarchivedGrades(executor, assignmentIds) {
@@ -115,29 +145,38 @@ export async function getVicePrincipalWorkload(req, res, next) {
       )
       if (!teacher) return res.status(404).json({ message: 'Teacher not found in your school.' })
       const [rows] = await pool.execute(
-        `SELECT assignment.section_id AS sectionId, assignment.grade_level AS gradeLevel,
-                assignment.subject_id AS subjectId, subject.name AS subject
+        `SELECT assignment.section_id AS sectionId,
+                section.grade_level AS gradeLevel, section.section_name AS sectionName,
+                section.stream, assignment.subject_id AS subjectId, subject.name AS subject
          FROM teacher_subject_assignments assignment
          JOIN school_subjects subject ON subject.id = assignment.subject_id
            AND subject.school_id = assignment.school_id
          JOIN school_sections section ON section.id = assignment.section_id
            AND section.school_id = assignment.school_id AND section.is_active = TRUE
          WHERE assignment.teacher_id = ? AND assignment.school_id = ?
-           AND ((section.academic_year_id = ? AND section.academic_term_id = ?)
-             OR (section.academic_year_id IS NULL AND section.academic_term_id IS NULL))
+           AND section.academic_year_id = ?
          ORDER BY assignment.grade_level, section.section_name, subject.name`,
-        [teacherId, schoolId, period.academicYearId, period.termId]
+        [teacherId, schoolId, period.academicYearId]
       )
-      assignments = rows
-      const [[advisor]] = await pool.execute(
-        `SELECT id FROM school_sections
-         WHERE school_id = ? AND homeroom_teacher_id = ? AND is_active = TRUE
-           AND ((academic_year_id = ? AND academic_term_id = ?)
-             OR (academic_year_id IS NULL AND academic_term_id IS NULL))
-         ORDER BY id LIMIT 1`,
-        [schoolId, teacherId, period.academicYearId, period.termId]
-      )
-      homeroomSectionId = advisor?.id ?? null
+      const sectionByIdentity = new Map(sections.map((section) => [sectionIdentity(section), section]))
+      const assignmentsByKey = new Map()
+      for (const row of rows) {
+        const section = sectionByIdentity.get(sectionIdentity(row))
+        if (!section) continue
+        const key = `${section.id}:${row.subjectId}`
+        if (!assignmentsByKey.has(key)) {
+          assignmentsByKey.set(key, {
+            sectionId: section.id,
+            gradeLevel: section.gradeLevel,
+            subjectId: row.subjectId,
+            subject: row.subject,
+          })
+        }
+      }
+      assignments = [...assignmentsByKey.values()]
+      homeroomSectionId = sections.find((section) =>
+        Number(section.homeroomTeacherId) === Number(teacherId)
+      )?.id ?? null
     }
     return res.json({
       academicYearId: period.academicYearId,
@@ -155,7 +194,7 @@ export async function getVicePrincipalWorkload(req, res, next) {
 export async function saveVicePrincipalWorkload(req, res, next) {
   const teacherId = req.params.teacherId
   const assignments = req.body?.assignments
-  const homeroomSectionId = req.body?.homeroomSectionId === '' || req.body?.homeroomSectionId == null
+  let homeroomSectionId = req.body?.homeroomSectionId === '' || req.body?.homeroomSectionId == null
     ? null
     : req.body.homeroomSectionId
   if (!validId(teacherId)) return res.status(400).json({ message: 'Provide a valid teacher ID.' })
@@ -216,17 +255,65 @@ export async function saveVicePrincipalWorkload(req, res, next) {
         `SELECT id, grade_level AS gradeLevel, section_name AS sectionName, stream
          FROM school_sections
          WHERE school_id = ? AND is_active = TRUE AND id IN (${sectionIds.map(() => '?').join(', ')})
-           AND ((academic_year_id = ? AND academic_term_id = ?)
-             OR (academic_year_id IS NULL AND academic_term_id IS NULL))
+           AND academic_year_id = ?
          FOR UPDATE`,
-        [schoolId, ...sectionIds, period.academicYearId, period.termId]
+        [schoolId, ...sectionIds, period.academicYearId]
       )
       : [[]]
     if (sections.length !== sectionIds.length) {
       await connection.rollback()
-      return res.status(400).json({ message: 'Choose active sections from the current academic year and semester.' })
+      return res.status(400).json({ message: 'Choose active sections from the current academic year.' })
     }
     const sectionById = new Map(sections.map((section) => [Number(section.id), section]))
+
+    const [existingAssignments] = await connection.execute(
+      `SELECT assignment.id, assignment.section_id AS sectionId, assignment.subject,
+              section.grade_level AS gradeLevel, section.section_name AS sectionName,
+              section.stream
+       FROM teacher_class_assignments assignment
+       JOIN school_sections section ON section.id = assignment.section_id
+         AND section.school_id = assignment.school_id AND section.is_active = TRUE
+       WHERE assignment.teacher_id = ? AND assignment.school_id = ?
+         AND section.academic_year_id = ?
+       FOR UPDATE`,
+      [teacherId, schoolId, period.academicYearId]
+    )
+    for (const assignment of normalized) {
+      const selectedSection = sectionById.get(assignment.sectionId)
+      const inheritedAssignment = existingAssignments.find((existing) =>
+        sectionIdentity(existing) === sectionIdentity(selectedSection)
+        && existing.subject.toLowerCase() === assignment.subject.toLowerCase())
+      if (inheritedAssignment) {
+        assignment.sectionId = Number(inheritedAssignment.sectionId)
+        sectionById.set(Number(inheritedAssignment.sectionId), {
+          id: Number(inheritedAssignment.sectionId),
+          gradeLevel: inheritedAssignment.gradeLevel,
+          sectionName: inheritedAssignment.sectionName,
+          stream: inheritedAssignment.stream,
+        })
+      }
+    }
+
+    if (homeroomSectionId !== null) {
+      const selectedSection = sectionById.get(Number(homeroomSectionId))
+      const [inheritedHomeroomSections] = await connection.execute(
+        `SELECT id, grade_level AS gradeLevel, section_name AS sectionName, stream
+         FROM school_sections
+         WHERE school_id = ? AND homeroom_teacher_id = ? AND is_active = TRUE
+           AND academic_year_id = ?
+         FOR UPDATE`,
+        [schoolId, teacherId, period.academicYearId]
+      )
+      const inheritedHomeroom = inheritedHomeroomSections.find((section) =>
+        sectionIdentity(section) === sectionIdentity(selectedSection))
+      if (inheritedHomeroom) homeroomSectionId = Number(inheritedHomeroom.id)
+    }
+
+    const remappedKeys = normalized.map((item) => `${item.sectionId}:${item.subject.toLowerCase()}`)
+    if (new Set(remappedKeys).size !== remappedKeys.length) {
+      await connection.rollback()
+      return res.status(400).json({ message: 'Duplicate subject assignments are not allowed.' })
+    }
     if (normalized.some((item) => !grades.has(sectionById.get(item.sectionId)?.gradeLevel))) {
       await connection.rollback()
       return res.status(400).json({ message: 'Subject assignments must use a supported Grade 9–12 section.' })
@@ -263,17 +350,6 @@ export async function saveVicePrincipalWorkload(req, res, next) {
       }
     }
 
-    const [existingAssignments] = await connection.execute(
-      `SELECT assignment.id, assignment.section_id AS sectionId, assignment.subject
-       FROM teacher_class_assignments assignment
-       JOIN school_sections section ON section.id = assignment.section_id
-         AND section.school_id = assignment.school_id AND section.is_active = TRUE
-       WHERE assignment.teacher_id = ? AND assignment.school_id = ?
-         AND ((section.academic_year_id = ? AND section.academic_term_id = ?)
-           OR (section.academic_year_id IS NULL AND section.academic_term_id IS NULL))
-       FOR UPDATE`,
-      [teacherId, schoolId, period.academicYearId, period.termId]
-    )
     const existingByKey = new Map(existingAssignments.map((assignment) => [
       `${assignment.sectionId}:${assignment.subject.toLowerCase()}`,
       assignment,
@@ -309,10 +385,9 @@ export async function saveVicePrincipalWorkload(req, res, next) {
          AND section_id IN (
            SELECT id FROM school_sections
            WHERE school_id = ? AND is_active = TRUE
-             AND ((academic_year_id = ? AND academic_term_id = ?)
-               OR (academic_year_id IS NULL AND academic_term_id IS NULL))
+             AND academic_year_id = ?
          )`,
-      [teacherId, schoolId, schoolId, period.academicYearId, period.termId]
+      [teacherId, schoolId, schoolId, period.academicYearId]
     )
     for (const assignment of normalized) {
       const section = sectionById.get(assignment.sectionId)
@@ -341,9 +416,8 @@ export async function saveVicePrincipalWorkload(req, res, next) {
       `UPDATE school_sections
        SET homeroom_teacher_id = NULL
        WHERE school_id = ? AND homeroom_teacher_id = ?
-         AND ((academic_year_id = ? AND academic_term_id = ?)
-           OR (academic_year_id IS NULL AND academic_term_id IS NULL))`,
-      [schoolId, teacherId, period.academicYearId, period.termId]
+         AND academic_year_id = ?`,
+      [schoolId, teacherId, period.academicYearId]
     )
     if (homeroomSectionId !== null) {
       await connection.execute(

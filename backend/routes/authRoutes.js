@@ -18,6 +18,13 @@ const profilePhotoUpload = multer({
 })
 
 router.post('/login', login)
+router.get('/me', authenticateUser, (req, res) => res.json({
+  id: req.user.id,
+  name: req.user.name,
+  role: req.user.role,
+  effectiveRoles: req.user.effectiveRoles,
+  assignedRoles: req.user.assignedRoles,
+}))
 router.post('/activate-role', authenticateUser, activateRole)
 router.post('/logout', authenticateUser, logout)
 router.post('/change-password', authenticateUser, changeTemporaryPassword)

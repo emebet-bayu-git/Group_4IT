@@ -1,5 +1,6 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import axios from 'axios'
+import { normalizeRole } from '../../../shared/roles.js'
 
 const AcademicContext = createContext(null)
 
@@ -20,10 +21,11 @@ function getCachedPeriod(userId) {
 
 export function AcademicProvider({ user, children }) {
   const userId = user.identifier
-  const isSchoolWorkspace = user.role !== 'Super Admin'
+  const isSchoolWorkspace = normalizeRole(user.role || user.systemRole) !== 'Super Admin'
   const [period, setPeriod] = useState(null)
   const [loading, setLoading] = useState(isSchoolWorkspace)
   const [error, setError] = useState('')
+  const refreshRequestRef = useRef(null)
 
   const refresh = useCallback(async () => {
     if (!isSchoolWorkspace) {
@@ -33,32 +35,48 @@ export function AcademicProvider({ user, children }) {
       return null
     }
 
-    setLoading(true)
-    try {
-      const token = localStorage.getItem('sims_auth_token') || sessionStorage.getItem('sims_auth_token')
-      const { data } = await axios.get('/api/academic/active-context', {
-        headers: { Authorization: `Bearer ${token}` },
-      })
-      setPeriod(data)
-      setError('')
-      const storage = getSessionStorage()
-      if (data) storage.setItem(`sims_academic_context_${userId}`, JSON.stringify(data))
-      else storage.removeItem(`sims_academic_context_${userId}`)
-      return data
-    } catch (requestError) {
-      setError(requestError.response?.status === 403
-        ? 'Academic period unavailable'
-        : 'Academic period could not be refreshed')
-      console.error('Unable to load the active academic context:', {
-        status: requestError.response?.status,
-        response: requestError.response?.data,
-        message: requestError.message,
-        code: requestError.code,
-      })
-      return null
-    } finally {
-      setLoading(false)
+    if (refreshRequestRef.current?.userId === userId) {
+      return refreshRequestRef.current.promise
     }
+
+    const request = { userId, promise: null }
+    refreshRequestRef.current = request
+    setLoading(true)
+    request.promise = (async () => {
+      try {
+        const token = localStorage.getItem('sims_auth_token') || sessionStorage.getItem('sims_auth_token')
+        const { data } = await axios.get('/api/academic/active-context', {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+        if (refreshRequestRef.current === request) {
+          setPeriod(data)
+          setError('')
+          const storage = getSessionStorage()
+          if (data) storage.setItem(`sims_academic_context_${userId}`, JSON.stringify(data))
+          else storage.removeItem(`sims_academic_context_${userId}`)
+        }
+        return data
+      } catch (requestError) {
+        if (refreshRequestRef.current === request) {
+          setError(requestError.response?.status === 403
+            ? 'Academic period unavailable'
+            : 'Academic period could not be refreshed')
+          console.error('Unable to load the active academic context:', {
+            status: requestError.response?.status,
+            response: requestError.response?.data,
+            message: requestError.message,
+            code: requestError.code,
+          })
+        }
+        return null
+      } finally {
+        if (refreshRequestRef.current === request) {
+          refreshRequestRef.current = null
+          setLoading(false)
+        }
+      }
+    })()
+    return request.promise
   }, [isSchoolWorkspace, userId])
 
   useEffect(() => {

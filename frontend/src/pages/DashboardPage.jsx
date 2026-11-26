@@ -25,6 +25,7 @@ import UnitLeaderResultsView from '../components/UnitLeaderResultsView.jsx'
 import RegisterStaffView from '../components/RegisterStaffView.jsx'
 import { readSessionToken } from './LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import { normalizeRole } from '../../../shared/roles.js'
 
 const taskDetails = {
   'Super Admin': {
@@ -46,8 +47,9 @@ const taskDetails = {
   Admin: {},
   Registrar: {},
   Teacher: {
-    'grade-entry': ['Grade Entry', 'Enter and review grades for your assigned classes.'],
+    'grade-entry': ['Marks Entry', 'Enter and review marks for your assigned classes.'],
     roster: ['Student Roster', 'View students assigned to your classes.'],
+    'section-results': ['Section Results Review', 'Review marks for every subject in your homeroom section and submit them to the Registrar.'],
   },
   Principal: {
     overview: ['Leadership Overview', 'Review your school leadership responsibilities.'],
@@ -70,7 +72,7 @@ const taskDetails = {
     'assigned-classes': ['Assigned Classes & Grades', 'View the classes, grades, and subjects assigned to you.'],
     'student-list': ['Student List', 'View students in one of your assigned classes.'],
     'submit-marks': ['Submit Marks', 'Review and submit marks to the Registrar.'],
-    'received-results': ['Received Marks & Results', 'Receive subject marks and consolidate them before Registrar submission.'],
+    'received-results': ['Section Results Review & Submission', 'Review marks for every subject in your assigned section and submit them to the Registrar.'],
   },
   Student: {
     schedule: ['Class Schedule', 'Check your classes and daily schedule.'],
@@ -102,21 +104,7 @@ export default function DashboardPage({ user, onLogout, onUserUpdated, onRoleCha
   const [dashboardStats, setDashboardStats] = useState(null)
   const [dashboardStatsLoading, setDashboardStatsLoading] = useState(false)
   const [dashboardStatsError, setDashboardStatsError] = useState('')
-  const [academicPeriod, setAcademicPeriod] = useState(null)
-  const role = user.role || user.systemRole
-  const refreshAcademicPeriod = async () => {
-    try {
-      const { data } = await axios.get('/api/workspace-academic-period', {
-        headers: { Authorization: `Bearer ${readSessionToken()}` },
-      })
-      setAcademicPeriod(data)
-    } catch {
-      setAcademicPeriod(null)
-    }
-  }
-  const refreshAcademicConfiguration = async () => {
-    await Promise.all([refreshDashboardStats(), refreshAcademicPeriod()])
-  }
+  const role = normalizeRole(user.role || user.systemRole) || user.role || user.systemRole
   const refreshDashboardStats = async () => {
     setDashboardStatsLoading(true)
     setDashboardStatsError('')
@@ -130,6 +118,7 @@ export default function DashboardPage({ user, onLogout, onUserUpdated, onRoleCha
     }
     setDashboardStatsLoading(false)
   }
+  const refreshAcademicConfiguration = () => refreshDashboardStats()
   const roleTasks = dashboardMenuByRole[role] ?? []
   const initialTask = roleTasks[0]?.id || 'overview'
   const legacyTask = role === 'Vice Principal'
@@ -154,30 +143,6 @@ export default function DashboardPage({ user, onLogout, onUserUpdated, onRoleCha
     }
     refreshDashboardStats()
     return undefined
-  }, [role])
-  useEffect(() => {
-    const handleAcademicContextChange = () => refreshAcademicPeriod()
-    window.addEventListener('academic-context-changed', handleAcademicContextChange)
-    let channel
-    if ('BroadcastChannel' in window) {
-      channel = new BroadcastChannel('academic-context')
-      channel.addEventListener('message', handleAcademicContextChange)
-    }
-    return () => {
-      window.removeEventListener('academic-context-changed', handleAcademicContextChange)
-      channel?.close()
-    }
-  }, [role])
-  useEffect(() => {
-    let active = true
-    axios.get('/api/workspace-academic-period', {
-      headers: { Authorization: `Bearer ${readSessionToken()}` },
-    }).then(({ data }) => {
-      if (active) setAcademicPeriod(data)
-    }).catch(() => {
-      if (active) setAcademicPeriod(null)
-    })
-    return () => { active = false }
   }, [role])
   useEffect(() => {
     if (role !== 'Student') return undefined
@@ -273,6 +238,8 @@ export default function DashboardPage({ user, onLogout, onUserUpdated, onRoleCha
       />
     } else if (currentTask === 'grade-entry' || currentTask === 'roster') {
       content = <GradeEntryView initialAssignmentId={selectedTeacherClassId} readOnly={currentTask === 'roster'} />
+    } else if (currentTask === 'section-results') {
+      content = <UnitLeaderResultsView />
     }
   } else if (role === 'Unit Leader') {
     if (currentTask === 'overview') {

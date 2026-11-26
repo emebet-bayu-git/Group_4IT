@@ -11,12 +11,13 @@ const authConfig = () => ({ headers: { Authorization: 'Bearer ' + readSessionTok
 
 export default function ReEnrollmentView() {
   const { t } = useTranslation()
-  const { period: activePeriod, refresh: refreshAcademicPeriod } = useAcademicContext()
+  const { period: activePeriod } = useAcademicContext()
   const [search, setSearch] = useState('')
   const [students, setStudents] = useState([])
   const [academicYear, setAcademicYear] = useState('')
   const [semester, setSemester] = useState('')
   const [transitionReady, setTransitionReady] = useState(false)
+  const [academicSetupRequired, setAcademicSetupRequired] = useState(false)
   const [loading, setLoading] = useState(true)
   const [checkingIn, setCheckingIn] = useState('')
   const currentAcademicYear = academicYear || activePeriod?.academicYear || ''
@@ -25,21 +26,23 @@ export default function ReEnrollmentView() {
   const load = async () => {
     setLoading(true)
     try {
-      const [{ data }, refreshedPeriod] = await Promise.all([
-        axios.get('/api/registrar/re-enrollment', {
-          ...authConfig(),
-          params: { search },
-        }),
-        refreshAcademicPeriod(),
-      ])
+      const { data } = await axios.get('/api/registrar/re-enrollment', {
+        ...authConfig(),
+        params: { search },
+      })
       setStudents(Array.isArray(data?.students) ? data.students : [])
-      setAcademicYear(refreshedPeriod?.academicYear || data?.academicYear || '')
-      setSemester(refreshedPeriod?.semester || data?.semester || '')
-      setTransitionReady(Boolean(data?.transitionReady))
+      setAcademicYear(data?.academicYear || '')
+      setSemester(data?.semester || '')
+      const periodAvailable = data?.academicPeriodAvailable ?? Boolean(data?.academicYearId)
+      setAcademicSetupRequired(Boolean(data?.academicSetupRequired ?? !periodAvailable))
+      setTransitionReady(Boolean(data?.semesterOneWorkflowOpen ?? data?.transitionReady))
     } catch (error) {
       setStudents([])
       setTransitionReady(false)
-      toast.error(t(error.response?.data?.message || 'Unable to load students awaiting check-in.'))
+      setAcademicSetupRequired(error.response?.data?.code === 'ACADEMIC_TRANSITION_REQUIRED')
+      toast.error(t(error.response?.data?.message || 'Unable to load students awaiting check-in.'), {
+        id: 'registrar-re-enrollment-load',
+      })
     } finally {
       setLoading(false)
     }
@@ -49,7 +52,9 @@ export default function ReEnrollmentView() {
 
   const checkIn = async (student) => {
     if (!transitionReady) {
-      toast.error(t('School Admin must first set and activate the new Academic Year and Semester 1 in Academic Infrastructure before student re-enrollment or section allocation can proceed.'))
+      toast.error(t(academicSetupRequired
+        ? 'School Admin must first set and activate the new Academic Year and Semester 1 in Academic Infrastructure before student re-enrollment or section allocation can proceed.'
+        : 'New student check-in and section allocation are available in Semester 1. Existing section assignments remain active across semesters in the same academic year.'))
       return
     }
     if (!window.confirm(t('Confirm that {name} has completed re-enrollment for {year}?', {
@@ -75,7 +80,8 @@ export default function ReEnrollmentView() {
         <h1 id="reenrollment-heading" className="mt-1 text-2xl font-bold text-slate-900">{t('Student Re-Enrollment / Check-In')}</h1>
         <p className="mt-1 text-sm text-slate-500">{t('Confirm returning and promoted students for the active academic year before section assignment.')}</p>
         <p className="mt-2 text-sm font-semibold text-primary-800">{t('Active academic period')}: {currentAcademicYear || t('No active academic period')}{currentSemester ? ` · ${t(currentSemester)}` : ''}</p>
-        {!transitionReady && <p role="status" className="mt-2 rounded-md border border-warning-200 bg-warning-50 p-3 text-sm text-warning-800">{t('School Admin must first set and activate the new Academic Year and Semester 1 in Academic Infrastructure before student re-enrollment or section allocation can proceed.')}</p>}
+        {academicSetupRequired && <p role="status" className="mt-2 rounded-md border border-warning-200 bg-warning-50 p-3 text-sm text-warning-800">{t('School Admin must first set and activate the new Academic Year and Semester 1 in Academic Infrastructure before student re-enrollment or section allocation can proceed.')}</p>}
+        {!loading && !academicSetupRequired && !transitionReady && <p role="status" className="mt-2 rounded-md border border-primary-200 bg-primary-50 p-3 text-sm text-primary-800">{t('New student check-in and section allocation are available in Semester 1. Existing section assignments remain active across semesters in the same academic year.')}</p>}
       </header>
 
       <label className="relative block max-w-xl">

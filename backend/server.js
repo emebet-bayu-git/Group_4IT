@@ -6,6 +6,7 @@ import { pool } from './config/db.js'
 import { ensureAuthenticationSchema } from './config/ensureAuthenticationSchema.js'
 import { ensureAdminWorkspaceSchema } from './config/ensureAdminWorkspaceSchema.js'
 import { ensureLocalDefaultAdmin } from './config/ensureLocalDefaultAdmin.js'
+import { isSystemAdminReadRouteAvailableDuringStartup } from './utils/workspaceReadiness.js'
 import authRoutes from './routes/authRoutes.js'
 import dashboardRoutes from './routes/dashboardRoutes.js'
 import adminRoutes from './routes/adminRoutes.js'
@@ -39,7 +40,8 @@ app.get('/api/health', async (_req, res) => {
   })
 })
 app.use('/api', (_req, res, next) => {
-  if (authenticationReady && (_req.path.startsWith('/auth') || workspaceReady)) return next()
+  const readOnlySystemAdminRoute = isSystemAdminReadRouteAvailableDuringStartup(_req.method, _req.path)
+  if (authenticationReady && (_req.path.startsWith('/auth') || workspaceReady || readOnlySystemAdminRoute)) return next()
   return res.status(503).json({
     message: !authenticationReady
       ? 'The authentication service is temporarily unavailable.'

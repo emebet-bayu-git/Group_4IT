@@ -32,7 +32,7 @@ export default function RoleAssignView() {
     setError('')
     try {
       const { data } = await axios.get('/api/admin/users', requestConfig)
-      setStaff(data.filter((user) => user.isActive && (Array.isArray(user.roles) ? user.roles : [user.role])
+      setStaff(data.filter((user) => user.isActive && (Array.isArray(user.assignedRoles) ? user.assignedRoles : [user.role])
         .some((role) => staffRoles.includes(role))))
     } catch (requestError) {
       const message = requestError.response?.data?.message || 'Unable to load teachers and registrars.'
@@ -97,7 +97,7 @@ export default function RoleAssignView() {
     }
   }
 
-  const leadershipStaff = staff.filter((user) => (user.roles || [user.role])
+  const leadershipStaff = staff.filter((user) => (user.assignedRoles || [user.role])
     .some((role) => leadershipRoles.some(({ value }) => value === role)))
 
   return (
@@ -126,7 +126,7 @@ export default function RoleAssignView() {
           >
             <option value="">{loading ? t('Loading staff…') : t('Select a staff member')}</option>
             {staff.map((user) => (
-              <option key={user.id} value={user.id}>{user.name} · {(user.roles || [user.role]).map((role) => t(role)).join(', ')}</option>
+              <option key={user.id} value={user.id}>{user.name} · {(user.assignedRoles || [user.role]).map((role) => t(role)).join(', ')}</option>
             ))}
           </select>
         </label>
@@ -209,7 +209,7 @@ export default function RoleAssignView() {
                 {leadershipStaff.map((member) => (
                   <tr key={member.id} className="border-t border-slate-200">
                     <td className="px-4 py-3 font-medium text-slate-800">{member.name}</td>
-                    <td className="px-4 py-3">{(member.roles || [member.role])
+                    <td className="px-4 py-3">{(member.assignedRoles || [member.role])
                       .filter((role) => leadershipRoles.some(({ value }) => value === role))
                       .map((role) => t(role)).join(', ')}</td>
                     <td className="px-4 py-3">{Number(member.assignedClassCount || 0)}</td>

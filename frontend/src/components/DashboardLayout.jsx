@@ -5,6 +5,7 @@ import ProfileView from './ProfileView.jsx'
 import { toast } from 'react-hot-toast'
 import { useSchoolProfile } from './SchoolIdentity.jsx'
 import { useAcademicContext } from '../contexts/AcademicContext.jsx'
+import { normalizeRole } from '../../../shared/roles.js'
 import {
   Bell,
   BadgeCheck,
@@ -61,8 +62,9 @@ export const dashboardMenuByRole = {
   ],
   Teacher: [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-    { id: 'grade-entry', label: 'Grade Entry', icon: GraduationCap },
+    { id: 'grade-entry', label: 'Marks Entry', icon: GraduationCap },
     { id: 'roster', label: 'Student Roster', icon: Users },
+    { id: 'section-results', label: 'Section Results Review', icon: ClipboardCheck },
   ],
   'Vice Principal': [
     { id: 'overview', label: 'Academic Overview', icon: LayoutDashboard },
@@ -81,7 +83,7 @@ export const dashboardMenuByRole = {
     { id: 'assigned-classes', label: 'Assigned Classes & Grades', icon: GraduationCap },
     { id: 'student-list', label: 'Student List', icon: Users },
     { id: 'submit-marks', label: 'Submit Marks', icon: ClipboardCheck },
-    { id: 'received-results', label: 'Received Marks & Results', icon: ClipboardCheck },
+    { id: 'received-results', label: 'Section Results Review & Submission', icon: ClipboardCheck },
   ],
   Student: [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -109,8 +111,10 @@ export default function DashboardLayout({
   const { period: activeAcademicPeriod, loading: academicPeriodLoading, error: academicPeriodError } = useAcademicContext()
   const { t } = useTranslation()
   const schoolName = activeAcademicPeriod?.schoolName || school.school_name || t('Amhara Region Secondary School')
-  const role = user.role || user.systemRole
-  const roles = Array.isArray(user.roles) ? user.roles : [role]
+  const role = normalizeRole(user.role || user.systemRole) || user.role || user.systemRole
+  const effectiveRoles = Array.isArray(user.effectiveRoles)
+    ? [...new Set(user.effectiveRoles.map(normalizeRole).filter(Boolean))]
+    : []
   const userName = user.name || user.identifier || role
   const canEditProfile = ['Super Admin', 'School Admin', 'Registrar', 'Teacher', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader'].includes(role)
   const seenTaskIds = new Set()
@@ -176,7 +180,7 @@ export default function DashboardLayout({
           <div className="flex items-center gap-1 sm:gap-3">
             <button className="relative rounded-md p-2 text-emerald-50 hover:bg-emerald-800" aria-label={t('Notifications')}><Bell className="h-5 w-5" /><span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-danger-500 ring-2 ring-emerald-700" /></button>
             <LanguageSwitcher />
-            {roles.length > 1 && <select
+            {effectiveRoles.length > 1 && <select
               aria-label={t('Switch workspace role')}
               value={role}
               disabled={roleSwitching}
@@ -194,7 +198,7 @@ export default function DashboardLayout({
               }}
               className="max-w-36 rounded-md border border-emerald-500 bg-emerald-800 px-2 py-1.5 text-xs font-semibold text-white outline-none disabled:opacity-60 sm:max-w-44 sm:text-sm"
             >
-              {roles.map((assignedRole) => <option key={assignedRole} value={assignedRole} className="text-slate-900">{t(assignedRole)}</option>)}
+              {effectiveRoles.map((effectiveRole) => <option key={effectiveRole} value={effectiveRole} className="text-slate-900">{t(effectiveRole)}</option>)}
             </select>}
             <div className="relative"><button type="button" onClick={() => setMenuOpen(!menuOpen)} className="flex items-center gap-2 rounded-md p-1.5 hover:bg-emerald-800" aria-label={t('Open account menu')} aria-expanded={menuOpen}><div className="grid h-8 w-8 place-items-center overflow-hidden rounded-full bg-white text-xs font-bold text-emerald-800">{user.avatarPath ? <img src={user.avatarPath} alt="" className="h-full w-full object-cover" /> : initials}</div><ChevronDown className="hidden h-4 w-4 text-emerald-100 sm:block" /></button>{menuOpen && <div className="absolute right-0 mt-2 w-56 rounded-md border border-slate-200 bg-white p-1.5 text-slate-900 shadow-panel"><div className="px-3 py-2"><p className="truncate text-sm font-semibold">{userName}</p><p className="text-xs text-slate-500">{t(role)}</p></div>{canEditProfile && <button type="button" onClick={() => { setMenuOpen(false); setProfileOpen(true) }} className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-100"><UserRound className="h-4 w-4" />{t('My Profile')}</button>}</div>}</div>
             <button onClick={onLogout} className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm font-semibold text-white hover:bg-emerald-800" aria-label={t('Log out')}><LogOut className="h-4 w-4" /><span className="hidden sm:inline">{t('Logout')}</span></button>

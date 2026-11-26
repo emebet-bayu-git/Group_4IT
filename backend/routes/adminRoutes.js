@@ -100,11 +100,11 @@ router.post('/schools', requireSuperAdmin, assetUpload.fields([
     const logoPath = files.logo?.[0] ? `/uploads/school-assets/${files.logo[0].filename}` : null
     const [result] = await pool.execute(
       `INSERT INTO schools
-        (name, code, address, region, zone, wereda, contact, stamp_url, logo_url,
+        (name, code, address, region, zone, wereda, contact, school_stamp_url, stamp_url, logo_url,
          contact_details, stamp_path, logo_path, is_active, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, 'active')`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE, 'active')`,
       [name, code, `${region}${zone ? `, ${zone}` : ''}${wereda ? `, ${wereda}` : ''}`.slice(0, 255) || null,
-        region || null, zone || null, wereda || null, contactDetails || null, stampPath, logoPath,
+        region || null, zone || null, wereda || null, contactDetails || null, stampPath, stampPath, logoPath,
         contactDetails || null, stampPath, logoPath]
     )
     await pool.execute(

@@ -72,10 +72,21 @@ function getStudentAge(dateOfBirth) {
 
 function RegistrarTranscriptDocument({ school: schoolProfile, student, records, subjectRows, grades, t }) {
   const school = schoolProfile || {}
-  const schoolName = school.school_name || records.find((record) => record.schoolName)?.schoolName || t('School')
-  const director = records.find((record) => record.principalName)?.principalName || ''
-  const seal = school.stamp_path || records.find((record) => record.stampPath)?.stampPath
-  const signature = school.signature_path || records.find((record) => record.signaturePath)?.signaturePath
+  const latestRecord = records[0] || {}
+  const schoolName = latestRecord.schoolName || school.school_name || t('School')
+  const director = latestRecord.approvedByName || latestRecord.principalName || ''
+  const approverRole = latestRecord.approvedByRole || 'Principal'
+  const seal = latestRecord.stampPath || school.school_stamp_url || school.stamp_path
+  const signature = latestRecord.signaturePath || school.principal_signature_url || school.signature_path
+  const registrarSignature = latestRecord.registrarSignaturePath || school.registrar_signature_url
+  const logo = latestRecord.logoPath || school.logo_path
+  const schoolAddress = latestRecord.schoolAddress || school.address
+  const schoolRegion = latestRecord.schoolRegion || school.region
+  const schoolZone = latestRecord.schoolZone || school.zone
+  const schoolWereda = latestRecord.schoolWereda || school.wereda
+  const schoolContact = latestRecord.schoolContact || school.contact || school.contact_details
+  const approvedAt = latestRecord.approvedAt ? new Date(latestRecord.approvedAt).toLocaleDateString() : '—'
+  const printedAt = new Date().toLocaleDateString()
   const infoCell = (label, value, className = '') => (
     <div className={`border-b border-r border-slate-500 px-2 py-1 ${className}`}>
       <strong>{label}</strong> {value || '\u00a0'}
@@ -85,12 +96,16 @@ function RegistrarTranscriptDocument({ school: schoolProfile, student, records, 
     if (row === 'total') return [grade.semester1Total, grade.semester2Total, grade.annualTotal]
     if (row === 'average') return [grade.semester1Average, grade.semester2Average, grade.annualAverage]
     if (row === 'rank') return [grade.semester1Rank, grade.semester2Rank, grade.annualRank]
+    if (row === 'gpa') return [grade.semester1?.sgpa, grade.semester2?.sgpa, grade.semester2?.cgpa ?? grade.semester1?.cgpa]
+    if (row === 'promotion') return ['', '', grade.promotionStatus]
     return ['', '', '']
   }
   const summaryRows = [
     ['TOTAL', 'total'],
     ['AVERAGE', 'average'],
     ['RANK', 'rank'],
+    ['GPA (SGPA / CGPA)', 'gpa'],
+    ['PROMOTION STATUS', 'promotion'],
     ['CONDUCT', 'conduct'],
   ]
 
@@ -100,15 +115,17 @@ function RegistrarTranscriptDocument({ school: schoolProfile, student, records, 
   return <article className="anrs-transcript-document mx-auto w-full max-w-[1100px] bg-white p-3 text-slate-900">
     <header className="relative flex items-center justify-center border-b border-slate-700 pb-2 text-center">
       <TranscriptImage
-        key={`logo-${school.logo_path || ''}`}
-        src={school.logo_path}
+        key={`logo-${logo || ''}`}
+        src={logo}
         alt={t('School logo')}
         className="absolute left-0 top-0 h-10 w-10 object-contain"
       />
       <div>
         <h1 className="text-sm font-bold uppercase tracking-wide">A.N.R.S. EDUCATION BUREAU</h1>
         <h2 className="mt-1 text-base font-bold uppercase">REGULAR STUDENT TRANSCRIPT</h2>
-        <p className="mt-1 text-[9px] font-semibold">{schoolName}</p>
+        <p className="mt-1 text-[9px] font-semibold">{schoolName}{latestRecord.schoolCode || school.school_code ? ` · ${latestRecord.schoolCode || school.school_code}` : ''}</p>
+        <p className="text-[8px]">{[schoolAddress, schoolRegion, schoolZone, schoolWereda, schoolContact].filter(Boolean).join(' · ')}</p>
+        <p className="mt-1 text-[8px] font-bold text-emerald-800">OFFICIALLY APPROVED · {approverRole} · {approvedAt}</p>
       </div>
       <div className="absolute right-0 top-0 text-[8px]">
         <strong>Serial No.</strong> {student.studentNumber || '__________'}
@@ -118,17 +135,19 @@ function RegistrarTranscriptDocument({ school: schoolProfile, student, records, 
     <section className="mt-2 grid grid-cols-12 border-l border-t border-slate-500 text-[8px] leading-tight">
       <div className="col-span-10 grid grid-cols-10">
         {infoCell('SCHOOL:', schoolName, 'col-span-4')}
-        {infoCell('ADM. ZONE:', school.zone, 'col-span-2')}
-        {infoCell('TOWN:', school.wereda, 'col-span-2')}
-        {infoCell('TEL. NO:', school.contact || school.contact_details, 'col-span-2')}
+        {infoCell('ADM. ZONE:', schoolZone, 'col-span-2')}
+        {infoCell('TOWN:', schoolWereda, 'col-span-2')}
+        {infoCell('TEL. NO:', schoolContact, 'col-span-2')}
         {infoCell('FULL NAME OF THE STUDENT:', student.name, 'col-span-5')}
         {infoCell('P.O. BOX:', school.po_box, 'col-span-2')}
         {infoCell('SEX:', student.sex, 'col-span-1')}
         {infoCell('AGE:', getStudentAge(student.dateOfBirth), 'col-span-2')}
         {infoCell('DATE OF ADMISSION (E.C.):', formatEthiopianDate(student.admissionDate), 'col-span-5')}
         {infoCell('DATE OF LEAVING (E.C.):', '', 'col-span-5')}
+        {infoCell('PARENT / GUARDIAN:', student.guardianName, 'col-span-5')}
+        {infoCell('STUDENT ADDRESS:', student.address, 'col-span-5')}
       </div>
-      <div className="col-span-2 row-span-3 grid grid-rows-2">
+      <div className="col-span-2 row-span-4 grid grid-rows-2">
         <div className="flex min-h-12 items-center justify-center border-b border-r border-slate-500">
           <TranscriptImage
             key={`photo-${student.photoUrl || ''}`}
@@ -177,24 +196,39 @@ function RegistrarTranscriptDocument({ school: schoolProfile, student, records, 
         </tr>
       </thead>
       <tbody>
-        {subjectRows.map((subject, index) => <tr key={subject || `blank-${index}`}>
-          <td className="border border-slate-600 px-1 py-1">{index + 1}</td>
-          <td className="border border-slate-600 px-1 py-1 text-left uppercase">{subject || '\u00a0'}</td>
-          {grades.flatMap((grade) => {
+        {subjectRows.map((subject, index) => {
+          const subjectMarks = grades.map((grade) => {
             const first = subject ? grade.findMark(grade.semester1, subject) : null
             const second = subject ? grade.findMark(grade.semester2, subject) : null
-            const average = first !== null && second !== null ? (Number(first) + Number(second)) / 2 : null
-            return [
-              <td key={`${grade.gradeLevel}-${index}-1`} className="border border-slate-600 px-1 py-1">{formatTranscriptMark(first) || '\u00a0'}</td>,
-              <td key={`${grade.gradeLevel}-${index}-2`} className="border border-slate-600 px-1 py-1">{formatTranscriptMark(second) || '\u00a0'}</td>,
-              <td key={`${grade.gradeLevel}-${index}-av`} className="border border-slate-600 px-1 py-1">{formatTranscriptMark(average) || '\u00a0'}</td>,
-            ]
-          })}
-          <td className="border border-slate-600 px-1 py-1">&nbsp;</td>
-        </tr>)}
+            return first !== null && second !== null ? (Number(first) + Number(second)) / 2 : first ?? second
+          }).filter((mark) => mark !== null)
+          const subjectRemark = subjectMarks.length
+            ? subjectMarks.every((mark) => mark >= 50) ? 'PASS' : 'FAIL'
+            : ''
+          return <tr key={subject || `blank-${index}`}>
+            <td className="border border-slate-600 px-1 py-1">{index + 1}</td>
+            <td className="border border-slate-600 px-1 py-1 text-left uppercase">{subject || '\u00a0'}</td>
+            {grades.flatMap((grade) => {
+              const first = subject ? grade.findMark(grade.semester1, subject) : null
+              const second = subject ? grade.findMark(grade.semester2, subject) : null
+              const average = first !== null && second !== null ? (Number(first) + Number(second)) / 2 : null
+              return [
+                <td key={`${grade.gradeLevel}-${index}-1`} className="border border-slate-600 px-1 py-1">{formatTranscriptMark(first) || '\u00a0'}</td>,
+                <td key={`${grade.gradeLevel}-${index}-2`} className="border border-slate-600 px-1 py-1">{formatTranscriptMark(second) || '\u00a0'}</td>,
+                <td key={`${grade.gradeLevel}-${index}-av`} className="border border-slate-600 px-1 py-1">{formatTranscriptMark(average) || '\u00a0'}</td>,
+              ]
+            })}
+            <td className="border border-slate-600 px-1 py-1">{subjectRemark || '\u00a0'}</td>
+          </tr>
+        })}
         {summaryRows.map(([label, row]) => <tr key={row}>
           <th colSpan={2} className="border border-slate-700 px-1 py-1 text-left">{label}</th>
-          {grades.flatMap((grade) => gradeSummaryValue(grade, row).map((value, index) => <td key={`${grade.gradeLevel}-${row}-${index}`} className="border border-slate-600 px-1 py-1">{(row === 'rank' ? transcriptNumber(value)?.toString() : formatTranscriptMark(value)) || '\u00a0'}</td>))}
+          {grades.flatMap((grade) => gradeSummaryValue(grade, row).map((value, index) => {
+            const displayValue = row === 'rank' ? transcriptNumber(value)?.toString()
+              : row === 'promotion' ? value
+                : formatTranscriptMark(value)
+            return <td key={`${grade.gradeLevel}-${row}-${index}`} className="border border-slate-600 px-1 py-1">{displayValue || '\u00a0'}</td>
+          }))}
           <td className="border border-slate-600 px-1 py-1">&nbsp;</td>
         </tr>)}
       </tbody>
@@ -204,8 +238,11 @@ function RegistrarTranscriptDocument({ school: schoolProfile, student, records, 
       <p><strong>IMPORTANT</strong> 1. This transcript prepared by ____________________ sign __________ date __________</p>
       <p>1. The student’s academic record shows he/she has ____________________________________</p>
       <p>2. This transcript is valid only when it has no alteration or erasures and bears the seal of the school on the photograph.</p>
+      <p className="font-bold text-emerald-800">APPROVED BY {approverRole.toUpperCase()}: {director || '—'} · APPROVAL DATE: {approvedAt} · PRINT DATE: {printedAt}</p>
     </section>
-    <footer className="mt-4 flex min-h-12 items-end justify-between text-center text-[9px]">
+    <p className="mt-2 text-[8px]">HOMEROOM / UNIT LEADER: {latestRecord.homeroomTeacherName || '________________'} &nbsp; SIGNATURE: __________________ &nbsp; DATE: __________</p>
+    <p className="mt-1 text-[8px]">PARENT / GUARDIAN: {student.guardianName || '________________'} &nbsp; SIGNATURE: __________________ &nbsp; DATE: __________</p>
+    <footer className="mt-4 grid min-h-12 grid-cols-3 items-end gap-3 text-center text-[9px]">
       <div className="flex h-12 w-12 items-center justify-center">
         <TranscriptImage
           key={`footer-seal-${seal || ''}`}
@@ -217,13 +254,23 @@ function RegistrarTranscriptDocument({ school: schoolProfile, student, records, 
       </div>
       <div className="min-w-52">
         <TranscriptImage
+          key={`registrar-signature-${registrarSignature || ''}`}
+          src={registrarSignature}
+          alt={t('Registrar digital signature')}
+          className="mx-auto h-8 max-w-32 object-contain"
+        />
+        <p className="mt-1 border-t border-slate-700 pt-1 font-semibold">{t('Registrar')}</p>
+        <p className="font-bold uppercase">REGISTRAR SIGNATURE</p>
+      </div>
+      <div className="min-w-52">
+        <TranscriptImage
           key={`signature-${signature || ''}`}
           src={signature}
-          alt={t('Principal digital signature')}
+          alt={t('{role} digital signature', { role: t(approverRole) })}
           className="mx-auto h-8 max-w-32 object-contain"
         />
         <p className="mt-1 border-t border-slate-700 pt-1 font-semibold">{director || '\u00a0'}</p>
-        <p className="font-bold uppercase">DIRECTOR’S NAME AND SIGNATURE</p>
+        <p className="font-bold uppercase">{approverRole.toUpperCase()} NAME AND SIGNATURE</p>
       </div>
     </footer>
   </article>
@@ -328,8 +375,20 @@ export default function TranscriptView({ onBack, registrarMode = false }) {
   const toggle = (key) => setOpenPeriods((current) => current.includes(key)
     ? current.filter((item) => item !== key) : [...current, key])
   const latest = records[0]
+  const archivedSchool = {
+    ...school,
+    school_name: latest?.schoolName || school.school_name,
+    school_code: latest?.schoolCode || school.school_code,
+    address: latest?.schoolAddress || school.address,
+    region: latest?.schoolRegion || school.region,
+    zone: latest?.schoolZone || school.zone,
+    wereda: latest?.schoolWereda || school.wereda,
+    contact: latest?.schoolContact || school.contact || school.contact_details,
+    logo_path: latest?.logoPath || school.logo_path,
+    stamp_path: latest?.stampPath || school.school_stamp_url || school.stamp_path,
+  }
   const coursesCount = records.reduce((sum, item) => sum + item.subjects.length, 0)
-  const transcriptCanPrint = registrarMode ? Boolean(transcriptStudent) : records.length > 0
+  const transcriptCanPrint = registrarMode ? Boolean(transcriptStudent && records.length) : records.length > 0
   const transcriptSubjectNames = [...TRANSCRIPT_SUBJECTS]
   for (const record of records) {
     for (const subject of record.subjects) {
@@ -393,6 +452,7 @@ export default function TranscriptView({ onBack, registrarMode = false }) {
       semester1Rank: semester1?.sectionRank ?? null,
       semester2Rank: semester2?.sectionRank ?? null,
       annualRank: annualStreamConsistent && semester1 && semester2 ? semester2.annualRank ?? null : null,
+      promotionStatus: semester2?.promotionStatus || semester1?.promotionStatus || '',
       findMark,
     }
   })
@@ -475,7 +535,7 @@ export default function TranscriptView({ onBack, registrarMode = false }) {
       </form>}
       {loading ? <p role="status" className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">{t(registrarMode ? 'Loading transcript…' : 'Loading archived academic records…')}</p>
         : registrarMode
-          ? transcriptStudent
+          ? transcriptStudent && records.length
             ? <RegistrarTranscriptDocument
               school={transcriptSchool || school}
               student={transcriptStudent}
@@ -484,18 +544,28 @@ export default function TranscriptView({ onBack, registrarMode = false }) {
               grades={transcriptGrades}
               t={t}
             />
+            : transcriptStudent
+              ? <p role="status" className="rounded-md border border-amber-200 bg-amber-50 p-5 text-sm text-amber-900">{t('No approved and archived academic results are available. The transcript can be issued after the Registrar archives Principal-approved results.')}</p>
             : accessError ? <p role="alert" className="rounded-md border border-red-200 bg-white p-5 text-sm text-red-700">{t(accessError)}</p> : null
           : !records.length ? <p className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">{t(accessError || 'No permanently archived academic records are available.')}</p>
           : <div className="transcript-document">
             <header className="flex items-center gap-4 border-b-2 border-primary-900 pb-5 text-center">
-              <SchoolMark school={{ ...school, school_name: latest.schoolName || school.school_name }} />
-              <div className="flex-1"><h1 className="text-xl font-bold uppercase tracking-wide">{latest.schoolName || school.school_name || t('School')}</h1><p className="mt-1 text-xs text-slate-600"><SchoolAddress school={school} /></p><p className="mt-1 text-sm font-semibold">{t('Grade 9–12 Official Transcript')}</p></div>
-              {(latest.stampPath || school.stamp_path) && <img src={latest.stampPath || school.stamp_path} alt={t('Official school stamp')} className="h-16 w-16 shrink-0 object-contain" />}
+              <SchoolMark school={archivedSchool} />
+              <div className="flex-1"><h1 className="text-xl font-bold uppercase tracking-wide">{archivedSchool.school_name || t('School')}</h1><p className="mt-1 text-xs text-slate-600"><SchoolAddress school={archivedSchool} /></p><p className="text-xs text-slate-600">{[archivedSchool.address, archivedSchool.contact].filter(Boolean).join(' · ')}</p><p className="mt-1 text-sm font-semibold">{t('Grade 9–12 Official Transcript')}</p><p className="mt-1 text-xs font-bold text-emerald-800">{t('Officially Approved')} · {t(latest.approvedByRole || 'Principal')} · {latest.approvedAt ? new Date(latest.approvedAt).toLocaleDateString() : '—'}</p></div>
+              {archivedSchool.stamp_path && <img src={archivedSchool.stamp_path} alt={t('Official school stamp')} className="h-16 w-16 shrink-0 object-contain" />}
             </header>
             <div className="mt-4 grid grid-cols-1 gap-3 border border-slate-300 p-4 text-sm sm:grid-cols-3">
               <div><p className="text-xs text-slate-500">{t('Student name')}</p><p className="mt-1 font-bold">{latest.studentName}</p></div>
               <div><p className="text-xs text-slate-500">{t('Student ID')}</p><p className="mt-1 font-bold">{latest.studentNumber}</p></div>
               <div><p className="text-xs text-slate-500">{t('Transcript through academic year')}</p><p className="mt-1 font-bold">{academicYears.find((year) => String(year.id) === requestedAcademicYearId)?.name || latest.academicYear}</p></div>
+              {transcriptStudent?.photoUrl && <div><p className="text-xs text-slate-500">{t('Student photo')}</p><img src={transcriptStudent.photoUrl} alt={t('Student photo')} className="mt-1 h-20 w-16 object-cover" /></div>}
+              <div><p className="text-xs text-slate-500">{t('Sex / Age')}</p><p className="mt-1 font-bold">{[transcriptStudent?.sex, getStudentAge(transcriptStudent?.dateOfBirth)].filter(Boolean).join(' / ') || '—'}</p></div>
+              <div><p className="text-xs text-slate-500">{t('Admission date')}</p><p className="mt-1 font-bold">{transcriptStudent?.admissionDate ? formatEthiopianDate(transcriptStudent.admissionDate) : '—'}</p></div>
+              <div><p className="text-xs text-slate-500">{t('Parent / Guardian')}</p><p className="mt-1 font-bold">{transcriptStudent?.guardianName || '—'}{transcriptStudent?.guardianPhone ? ` · ${transcriptStudent.guardianPhone}` : ''}</p></div>
+              <div className="sm:col-span-3"><p className="text-xs text-slate-500">{t('Student address')}</p><p className="mt-1 font-bold">{transcriptStudent?.address || '—'}</p></div>
+              <div><p className="text-xs text-slate-500">{t('Grade / Section')}</p><p className="mt-1 font-bold">{t(latest.gradeLevel)} · {t(latest.sectionName)}</p></div>
+              <div><p className="text-xs text-slate-500">{t('Homeroom Teacher')}</p><p className="mt-1 font-bold">{latest.homeroomTeacherName || '—'}</p></div>
+              <div><p className="text-xs text-slate-500">{t('Registrar')}</p><p className="mt-1 font-bold">{t('Officially archived')}</p></div>
             </div>
             <div className="mt-5 grid grid-cols-3 border border-slate-300 py-4 text-center">
               <div><p className="text-xs text-slate-500">{t('Cumulative GPA')}</p><p className="mt-1 text-xl font-bold">{Number(latest.cgpa).toFixed(2)}</p></div>
@@ -527,19 +597,21 @@ export default function TranscriptView({ onBack, registrarMode = false }) {
                 </article>
               })}
             </section>
-            <div className="mt-12 grid grid-cols-3 gap-5 text-center text-xs">
+            <div className="mt-12 grid grid-cols-2 gap-5 text-center text-xs sm:grid-cols-4">
               {[
-                ['Homeroom Teacher', ''],
-                ['Registrar', ''],
-                ['School Principal', latest.principalName],
-              ].map(([label, name]) => <div key={label} className="pt-8">
+                ['Homeroom Teacher', latest.homeroomTeacherName, null],
+                ['Registrar', '', latest.registrarSignaturePath],
+                [latest.approvedByRole === 'Vice Principal' ? 'Vice Principal' : 'School Principal', latest.approvedByName || latest.principalName, latest.signaturePath],
+              ].map(([label, name, signaturePath]) => <div key={label} className="pt-8">
+                {signaturePath && <img src={signaturePath} alt={t('{role} digital signature', { role: t(label) })} className="mx-auto mb-1 h-10 max-w-32 object-contain" />}
                 <p className="border-b border-slate-500 pb-1 font-semibold">{name || '\u00a0'}</p>
                 <p className="mt-2 font-semibold uppercase">{t(label)}</p>
                 <p className="mt-4 border-b border-slate-500 pb-1">&nbsp;</p>
                 <p className="mt-1 uppercase">{t('Date')}</p>
               </div>)}
             </div>
-            {latest.signaturePath && <div className="mt-3 flex justify-end"><img src={latest.signaturePath} alt={t('Principal digital signature')} className="h-12 max-w-36 object-contain" /></div>}
+            <p className="mt-4 text-xs">{t('Parent / Guardian name and signature')}: {transcriptStudent?.guardianName || '________________'} &nbsp; ____________________ &nbsp; {t('Date')}: __________</p>
+            <p className="mt-4 text-right text-xs text-slate-600">{t('Approved: {date}', { date: latest.approvedAt ? new Date(latest.approvedAt).toLocaleDateString() : '—' })} · {t('Printed: {date}', { date: new Date().toLocaleDateString() })}</p>
           </div>}
     </div>
   )

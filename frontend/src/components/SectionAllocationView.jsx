@@ -31,6 +31,7 @@ export default function SectionAllocationView() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [periodUnavailable, setPeriodUnavailable] = useState(false)
+  const [semesterOneWorkflowOpen, setSemesterOneWorkflowOpen] = useState(false)
   const [allocationPreview, setAllocationPreview] = useState(null)
   const [transferTargets, setTransferTargets] = useState({})
 
@@ -49,7 +50,8 @@ export default function SectionAllocationView() {
       setAcademicYear(data?.academicYear || '')
       setAcademicYearId(String(data?.academicYearId || ''))
       setSemester(data?.semester || '')
-      setPeriodUnavailable(!data?.transitionReady)
+      setPeriodUnavailable(!(data?.academicPeriodAvailable ?? Boolean(data?.academicYearId)))
+      setSemesterOneWorkflowOpen(Boolean(data?.semesterOneWorkflowOpen ?? data?.transitionReady))
       setSelectedIds([])
       setTransferTargets({})
       setTargetSection((current) => availableSections.some((item) => String(item.id) === current)
@@ -62,9 +64,11 @@ export default function SectionAllocationView() {
       setAcademicYear('')
       setAcademicYearId('')
       setSemester('')
-      if (error.response?.status === 409) {
+      setSemesterOneWorkflowOpen(false)
+      if (error.response?.data?.code === 'ACADEMIC_TRANSITION_REQUIRED') {
         setPeriodUnavailable(true)
       } else {
+        setPeriodUnavailable(false)
         toast.error(t(error.response?.data?.message || 'Unable to load section allocation data.'), { id: 'section-allocation-load' })
       }
     } finally {
@@ -83,6 +87,7 @@ export default function SectionAllocationView() {
   const capacityValue = Number(capacity)
   const validCapacity = Number.isInteger(capacityValue) && capacityValue >= 1 && capacityValue <= 200
   const canAutoAllocate = students.length > 0 && validCapacity
+  const allocationWindowOpen = !periodUnavailable && semesterOneWorkflowOpen
   const allocationSettingsLocked = busy || Boolean(allocationPreview)
   const toggleStudent = (studentId) => setSelectedIds((current) => current.includes(studentId)
     ? current.filter((id) => id !== studentId) : [...current, studentId])
@@ -90,7 +95,7 @@ export default function SectionAllocationView() {
     ? [] : students.map((student) => student.id))
 
   const previewAllocation = async () => {
-    if (periodUnavailable) return
+    if (!allocationWindowOpen) return
     setBusy(true)
     try {
       const { data } = await axios.post('/api/registrar/section-allocation/preview', {
@@ -107,7 +112,7 @@ export default function SectionAllocationView() {
   }
 
   const allocate = async (mode) => {
-    if (periodUnavailable) return
+    if (!allocationWindowOpen) return
     setBusy(true)
     try {
       const payload = {
@@ -130,7 +135,7 @@ export default function SectionAllocationView() {
 
   const transferStudent = async (student) => {
     const sectionId = transferTargets[student.id]
-    if (!sectionId || periodUnavailable) return
+    if (!sectionId || !allocationWindowOpen) return
     setBusy(true)
     try {
       await axios.post(`/api/registrar/section-allocation/${student.userId}/transfer`, {
@@ -193,6 +198,7 @@ export default function SectionAllocationView() {
       </header>
 
       {periodUnavailable && <p role="status" className="rounded-md border border-warning-200 bg-warning-50 p-3 text-sm text-warning-800">{t('School Admin must first set and activate the new Academic Year and Semester 1 in Academic Infrastructure before student re-enrollment or section allocation can proceed.')}</p>}
+      {!loading && !periodUnavailable && !semesterOneWorkflowOpen && <p role="status" className="rounded-md border border-primary-200 bg-primary-50 p-3 text-sm text-primary-800">{t('New student check-in and section allocation are available in Semester 1. Existing section assignments remain active across semesters in the same academic year.')}</p>}
 
       <div className="grid gap-3 rounded-lg border border-slate-200 bg-white p-4 shadow-panel sm:grid-cols-3">
         <label className="text-sm font-medium text-slate-700">{t('Grade level')}
@@ -235,7 +241,7 @@ export default function SectionAllocationView() {
       <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-panel">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-4">
           <div><h2 className="font-bold text-slate-900">{t('Distribute Students')}</h2><p className="mt-1 text-xs text-slate-500">{t('{count} confirmed students are awaiting section assignment in {grade}.', { count: students.length, grade: t(grade) })}</p></div>
-          <Button disabled={busy || loading || periodUnavailable || !canAutoAllocate} loading={busy} onClick={previewAllocation}>{t('Auto-Allocate')}</Button>
+          <Button disabled={busy || loading || !allocationWindowOpen || !canAutoAllocate} loading={busy} onClick={previewAllocation}>{t('Auto-Allocate')}</Button>
         </div>
         {loading ? <p role="status" className="p-5 text-sm text-slate-500">{t('Loading students…')}</p>
           : !students.length ? <p className="p-5 text-sm text-slate-600">{t('There are no unassigned students in this grade.')}</p>
@@ -260,7 +266,7 @@ export default function SectionAllocationView() {
               })}
             </select>
           </label>
-          <Button variant="secondary" disabled={busy || periodUnavailable || !selectedCount || !target || !validCapacity || target.studentCount + selectedCount > capacityValue} loading={busy} onClick={() => allocate('manual')}>{t('Assign selected ({count})', { count: selectedCount })}</Button>
+          <Button variant="secondary" disabled={busy || !allocationWindowOpen || !selectedCount || !target || !validCapacity || target.studentCount + selectedCount > capacityValue} loading={busy} onClick={() => allocate('manual')}>{t('Assign selected ({count})', { count: selectedCount })}</Button>
         </div>}
       </div>
       {assignedStudents.length > 0 && <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-panel">
@@ -269,7 +275,7 @@ export default function SectionAllocationView() {
             <h2 className="font-bold text-slate-900">{t('Section transfers')}</h2>
             <p className="mt-1 text-xs text-slate-500">{t('Move an assigned student to another section in this grade.')}</p>
           </div>
-          {prematureGrade10Count > 0 && <Button variant="danger" disabled={busy} loading={busy} onClick={resetPrematureGrade10Allocations}>
+          {prematureGrade10Count > 0 && <Button variant="danger" disabled={busy || !allocationWindowOpen} loading={busy} onClick={resetPrematureGrade10Allocations}>
             {t('Reset premature Grade 10 allocations')} ({prematureGrade10Count})
           </Button>}
         </div>
@@ -288,13 +294,13 @@ export default function SectionAllocationView() {
                 <td className="px-4 py-3 text-slate-600">{student.userId}</td>
                 <td className="px-4 py-3 text-slate-600">{t(student.sectionName)}</td>
                 <td className="px-4 py-3 text-slate-600">{t(premature ? 'Pending Re-Enrollment' : student.sectionStatus || 'Pending Check-In')}</td>
-                <td className="px-4 py-3">{confirmed && <select value={transferTargets[student.id] || ''} onChange={(event) => setTransferTargets((current) => ({ ...current, [student.id]: event.target.value }))} disabled={busy || periodUnavailable} className="h-9 rounded-md border border-slate-300 bg-white px-2">
+                <td className="px-4 py-3">{confirmed && <select value={transferTargets[student.id] || ''} onChange={(event) => setTransferTargets((current) => ({ ...current, [student.id]: event.target.value }))} disabled={busy || !allocationWindowOpen} className="h-9 rounded-md border border-slate-300 bg-white px-2">
                   <option value="">{t('Select section')}</option>
                   {destinationOptions.map((section) => <option key={section.id} value={section.id}>{t(section.sectionName)} · {Math.max(0, capacityValue - Number(section.studentCount))} {t('seats available')}</option>)}
                 </select>}</td>
                 <td className="px-4 py-3">
                   <div className="flex gap-2">
-                    {confirmed && <Button variant="secondary" disabled={busy || periodUnavailable || !transferTargets[student.id] || !validCapacity} onClick={() => transferStudent(student)}>{t('Transfer')}</Button>}
+                    {confirmed && <Button variant="secondary" disabled={busy || !allocationWindowOpen || !transferTargets[student.id] || !validCapacity} onClick={() => transferStudent(student)}>{t('Transfer')}</Button>}
                     <Button variant="danger" disabled={busy} onClick={() => unassignStudent(student)}><Unlink className="h-4 w-4" />{t('Unassign section')}</Button>
                   </div>
                 </td>
@@ -315,7 +321,7 @@ export default function SectionAllocationView() {
         }) : ''}
         footer={<>
           <Button variant="secondary" disabled={busy} onClick={() => setAllocationPreview(null)}>{t('Cancel')}</Button>
-          <Button disabled={busy || periodUnavailable || !allocationPreview?.assignments.length} loading={busy} onClick={() => allocate('batch')}>{t('Confirm allocation')}</Button>
+          <Button disabled={busy || !allocationWindowOpen || !allocationPreview?.assignments.length} loading={busy} onClick={() => allocate('batch')}>{t('Confirm allocation')}</Button>
         </>}
       >
         {allocationPreview && <div className="max-h-[55vh] overflow-auto">

@@ -92,7 +92,8 @@ router.put('/:id', assetUpload.fields([
     await connection.beginTransaction()
     transactionStarted = true
     const [schools] = await connection.execute(
-      'SELECT stamp_path, logo_path FROM schools WHERE id = ? FOR UPDATE',
+      `SELECT COALESCE(school_stamp_url, stamp_path, stamp_url) AS stamp_path,
+              logo_path FROM schools WHERE id = ? FOR UPDATE`,
       [id]
     )
     if (!schools.length) {
@@ -107,12 +108,12 @@ router.put('/:id', assetUpload.fields([
     await connection.execute(
       `UPDATE schools
        SET name = ?, code = ?, address = ?, region = ?, zone = ?, wereda = ?,
-           contact = ?, contact_details = ?, stamp_url = ?, stamp_path = ?,
+           contact = ?, contact_details = ?, school_stamp_url = ?, stamp_url = ?, stamp_path = ?,
            logo_url = ?, logo_path = ?
        WHERE id = ?`,
       [name, code, `${region}${zone ? `, ${zone}` : ''}${wereda ? `, ${wereda}` : ''}`.slice(0, 255) || null,
         region || null, zone || null, wereda || null, contactDetails || null, contactDetails || null,
-        stampPath, stampPath, logoPath, logoPath, id]
+        stampPath, stampPath, stampPath, logoPath, logoPath, id]
     )
     await connection.execute(
       `INSERT INTO activity_logs (actor_id, actor_role, ip_address, action, module, details)
@@ -135,6 +136,17 @@ router.put('/:id', assetUpload.fields([
                     WHERE school_id = ? AND approval_stamp_path = ?) AS approvedReference,
              EXISTS(SELECT 1 FROM permanent_academic_records
                     WHERE school_id = ? AND stamp_path = ?) AS archiveReference`,
+          [id, asset, id, asset]
+        )
+        if (references.approvedReference || references.archiveReference) continue
+      }
+      if (asset === schools[0].logo_path && asset) {
+        const [[references]] = await pool.execute(
+          `SELECT
+             EXISTS(SELECT 1 FROM section_result_submissions
+                    WHERE school_id = ? AND approval_school_logo_path = ?) AS approvedReference,
+             EXISTS(SELECT 1 FROM permanent_academic_records
+                    WHERE school_id = ? AND logo_path = ?) AS archiveReference`,
           [id, asset, id, asset]
         )
         if (references.approvedReference || references.archiveReference) continue

@@ -4,7 +4,7 @@ import { toast } from 'react-hot-toast'
 import { ArrowLeft, Send } from 'lucide-react'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
-import { evaluatePromotion, isFailingMark } from '../../../shared/promotionRules.js'
+import { isFailingMark } from '../../../shared/promotionRules.js'
 
 const authConfig = () => ({ headers: { Authorization: `Bearer ${readSessionToken()}` } })
 
@@ -61,14 +61,15 @@ export default function AdvisorAggregationView() {
   useEffect(() => { loadResults(selectedId) }, [selectedId])
 
   const submitResults = async () => {
-    if (!results?.readyToForward || results.submission) return
-    if (!window.confirm(t('Submit this section marksheet for Principal approval?'))) return
+    const isReturned = results?.submission?.status === 'returned_to_unit_leader'
+    if (!results?.readyToForward || (results.submission && !isReturned)) return
+    if (!window.confirm(t(isReturned ? 'Resubmit corrected section results to the Registrar?' : 'Submit this section marksheet to the Registrar?'))) return
     setBusy(true)
     try {
       await axios.post(`/api/teacher/advisor/sections/${selectedId}/submit`, {}, authConfig())
       await loadSections()
       await loadResults(selectedId)
-      toast.success(t('Section results submitted for Principal approval.'))
+      toast.success(t('Section results submitted to the Registrar.'))
     } catch (requestError) {
       toast.error(t(requestError.response?.data?.message || 'Unable to submit section results.'))
     } finally {
@@ -77,6 +78,13 @@ export default function AdvisorAggregationView() {
   }
 
   const currentSection = sections.find((section) => String(section.id) === selectedId)
+  const submissionStatusLabel = (status) => ({
+    submitted_to_registrar: 'Awaiting Registrar review',
+    submitted_to_principal: 'Awaiting Principal approval',
+    approved_by_principal: 'Approved · returned to Registrar',
+    returned_to_unit_leader: 'Returned for correction',
+    published: 'Permanently archived',
+  }[status] || status)
 
   return (
     <section className="space-y-5" aria-labelledby="advisor-results-heading">
@@ -98,11 +106,23 @@ export default function AdvisorAggregationView() {
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-4">
                 <div><h2 className="font-bold text-slate-900">{currentSection ? `${t(currentSection.gradeLevel)} · ${t(currentSection.sectionName)}` : ''}</h2><p className="mt-1 text-xs text-slate-500">{results.students.length} {t('students')} · {results.subjects.length} {t('subject assignments')}</p><p className="mt-1 text-xs text-slate-600">{t('Homeroom Teacher')}: {results.section?.homeroomTeacherName || t('Unassigned')}</p></div>
                 <div className="flex items-center gap-2">
-                  {results.submission
-                    ? <span className="rounded-full bg-success-50 px-3 py-1 text-xs font-semibold text-success-700">{t(results.submission.status === 'published' ? 'Permanently archived' : results.submission.status === 'approved' ? 'Approved · ready to archive' : 'Awaiting Principal approval')}</span>
-                    : <button type="button" disabled={!results.readyToForward || busy} onClick={submitResults} className="inline-flex items-center gap-2 rounded-md bg-primary-800 px-3 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"><Send className="h-4 w-4" />{busy ? t('Submitting…') : t('Submit for Principal approval')}</button>}
+                  {results.submission && (
+                    <span className={`rounded-full px-3 py-1 text-xs font-semibold ${['approved_by_principal', 'published'].includes(results.submission.status) ? 'bg-success-50 text-success-700' : 'bg-warning-50 text-warning-800'}`}>
+                      {t(submissionStatusLabel(results.submission.status))}
+                    </span>
+                  )}
+                  {(!results.submission || results.submission.status === 'returned_to_unit_leader') && (
+                    <button type="button" disabled={!results.readyToForward || busy} onClick={submitResults} className="inline-flex items-center gap-2 rounded-md bg-primary-800 px-3 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">
+                      <Send className="h-4 w-4" />{busy ? t('Submitting…') : t(results.submission ? 'Resubmit to Registrar' : 'Submit to Registrar')}
+                    </button>
+                  )}
                 </div>
               </div>
+              {results.submission?.status === 'returned_to_unit_leader' && results.submission.returnNote && (
+                <p className="border-b border-warning-200 bg-warning-50 px-4 py-3 text-sm text-warning-900">
+                  {t('Registrar correction note:')} {results.submission.returnNote}
+                </p>
+              )}
               <div className="grid gap-3 border-b border-slate-200 p-4 sm:grid-cols-2 xl:grid-cols-3">
                 {results.subjects.map((subject) => <div key={subject.assignmentId} className="rounded-md border border-slate-200 p-3">
                   <p className="font-semibold text-slate-900">{t(subject.subject)}</p>
@@ -118,19 +138,24 @@ export default function AdvisorAggregationView() {
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[900px] text-left text-sm">
-                  <thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-4 py-3">{t('Student')}</th>{results.subjects.map((subject) => <th key={subject.assignmentId} className="px-4 py-3">{t(subject.subject)}</th>)}<th className="px-4 py-3">{t('Failed subjects')}</th><th className="px-4 py-3">{t('Promotion status')}</th></tr></thead>
+                  <thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-4 py-3">{t('Student')}</th>{results.subjects.map((subject) => <th key={subject.assignmentId} className="px-4 py-3">{t(subject.subject)}</th>)}<th className="px-4 py-3">{t('Failed subjects')}</th><th className="px-4 py-3">{t('Average (%)')}</th><th className="px-4 py-3">{t('Promotion status')}</th></tr></thead>
                   <tbody className="divide-y divide-slate-100">{results.students.map((student) => {
-                    const decision = evaluatePromotion(student.results.map((result) => result.total100))
+                    const decision = {
+                      average: student.averageScore,
+                      failedSubjectCount: student.failedCount,
+                      promotionStatus: student.promotionStatus,
+                    }
                     return <tr key={student.id}>
                       <td className="px-4 py-3 font-semibold text-slate-900">{student.name}</td>
                       {student.results.map((result) => <td key={result.assignmentId} className={`px-4 py-3 tabular-nums ${isFailingMark(result.total100) ? 'font-bold text-red-700' : 'text-slate-700'}`}>
                         {result.total100 === null ? '—' : `${Number(result.total100).toFixed(2)} (${Number(result.assessment40).toFixed(2)} + ${Number(result.final60).toFixed(2)})`}
                       </td>)}
-                      <td className="px-4 py-3">{decision.promotionStatus ? decision.failedSubjectCount : '—'}</td>
-                      <td className={`px-4 py-3 font-semibold ${decision.promotionStatus === 'Detained' ? 'text-red-700' : decision.promotionStatus === 'Promoted' ? 'text-success-700' : 'text-slate-500'}`}>{t(decision.promotionStatus || '—')}</td>
+                      <td className="px-4 py-3">{decision.failedSubjectCount}</td>
+                      <td className="px-4 py-3 tabular-nums">{decision.average === null ? '—' : `${decision.average.toFixed(2)}%`}</td>
+                      <td className={`px-4 py-3 font-semibold ${decision.promotionStatus === 'Retained' ? 'text-red-700' : decision.promotionStatus === 'Promoted' ? 'text-success-700' : 'text-slate-500'}`}>{t(decision.promotionStatus || '—')}</td>
                     </tr>
                   })}
-                    {!results.students.length && <tr><td colSpan={Math.max(1, results.subjects.length + 3)} className="px-4 py-8 text-center text-slate-500">{t('No active students are enrolled in this section.')}</td></tr>}
+                    {!results.students.length && <tr><td colSpan={Math.max(1, results.subjects.length + 4)} className="px-4 py-8 text-center text-slate-500">{t('No active students are enrolled in this section.')}</td></tr>}
                   </tbody>
                 </table>
               </div>

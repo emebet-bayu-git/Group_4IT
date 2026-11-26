@@ -30,7 +30,11 @@ export default function TeacherDashboard({
       setClasses(Array.isArray(data?.classes) ? data.classes : [])
       setPeriod(data?.period ?? null)
     }).catch((requestError) => {
-      if (active) toast.error(t(requestError.response?.data?.message || 'Unable to load your assigned classes.'))
+      if (active) {
+        toast.error(t(requestError.response?.data?.message || 'Unable to load your assigned classes.'), {
+          id: 'teacher-assigned-classes-load',
+        })
+      }
     }).finally(() => {
       if (active) setLoading(false)
     })

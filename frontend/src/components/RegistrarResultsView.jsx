@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import axios from 'axios'
-import { ArrowLeft, CheckCircle2, Printer } from 'lucide-react'
+import { ArrowLeft, CheckCircle2, Printer, RotateCcw, Send } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
@@ -35,10 +35,6 @@ function getSectionClassName(gradeLevel, sectionName) {
 function getSectionDisplayName(gradeLevel, sectionName, t) {
   const className = getSectionClassName(gradeLevel, sectionName)
   return `${t(gradeLevel)} · ${t(className || sectionName)}`
-}
-
-function isUnitLeaderRole(role) {
-  return String(role || '').trim().toUpperCase().replace(/[\s-]+/g, '_') === 'UNIT_LEADER'
 }
 
 export default function RegistrarResultsView() {
@@ -86,17 +82,23 @@ export default function RegistrarResultsView() {
     !selectedStudentId || String(student.id) === selectedStudentId
   )) || []
   const canPreviewReports = detailsAreCurrent
-    && ['SUBMITTED_TO_REGISTRAR', 'awaiting_principal_approval', 'approved', 'published'].includes(details?.submission.status)
-  const canArchiveResults = detailsAreCurrent && details?.submission.status === 'approved'
+    && ['approved_by_principal', 'published'].includes(details?.submission.status)
+  const canArchiveResults = detailsAreCurrent && details?.submission.status === 'approved_by_principal'
     && Boolean(details.submission.hasApprovalHistory)
+  const canReviewSubmission = detailsAreCurrent && details?.submission.status === 'submitted_to_registrar'
+  const statusLabel = (status) => ({
+    submitted_to_registrar: 'Awaiting Registrar review',
+    submitted_to_principal: 'Awaiting Principal approval',
+    approved_by_principal: 'Approved · ready to archive',
+    returned_to_unit_leader: 'Returned for correction',
+    published: 'Archived',
+  }[status] || status)
 
   const loadSubmissions = async () => {
     setLoading(true)
     try {
       const { data } = await axios.get('/api/registrar/section-results', authConfig())
-      const available = (data.submissions || []).filter((submission) => (
-        isUnitLeaderRole(submission.submittedByRole)
-      ))
+      const available = data.submissions || []
       setSubmissions(available)
       setSelectedId((current) => available.some((submission) => String(submission.id) === current)
         ? current
@@ -137,7 +139,7 @@ export default function RegistrarResultsView() {
   }, [selectedSubmission?.id])
   const publish = async () => {
     if (!detailsAreCurrent || !selectedSubmission
-      || details.submission.status !== 'approved'
+      || details.submission.status !== 'approved_by_principal'
       || !details.complete) return
     if (!window.confirm(t('Archive these Principal-approved results and calculate GPA?'))) return
     setBusy(true)
@@ -154,6 +156,46 @@ export default function RegistrarResultsView() {
           ? 'Could not reach the server while archiving results. Check your connection and try again.'
           : 'Unable to publish section results.')
       toast.error(t(message))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const submitToPrincipal = async () => {
+    if (!canReviewSubmission || !selectedSubmission || !details.complete) return
+    if (!window.confirm(t('Submit these verified section results to the Principal?'))) return
+    setBusy(true)
+    try {
+      await axios.post(`/api/registrar/section-results/${selectedSubmission.id}/submit-to-principal`, {}, authConfig())
+      toast.success(t('Section results submitted to the Principal.'))
+      await loadSubmissions()
+    } catch (requestError) {
+      toast.error(t(requestError.response?.data?.message || 'Unable to submit section results to the Principal.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const returnForCorrection = async () => {
+    if (!canReviewSubmission || !selectedSubmission) return
+    const reason = window.prompt(t('Enter the correction note for the Unit Leader (up to 500 characters).'))
+    if (reason === null) return
+    if (!reason.trim()) {
+      toast.error(t('A correction note is required.'))
+      return
+    }
+    setBusy(true)
+    try {
+      await axios.post(
+        `/api/registrar/section-results/${selectedSubmission.id}/return-for-correction`,
+        { reason },
+        authConfig()
+      )
+      toast.success(t('Section results returned to the Unit Leader for correction.'))
+      await loadSubmissions()
+      await loadDetails(String(selectedSubmission.id))
+    } catch (requestError) {
+      toast.error(t(requestError.response?.data?.message || 'Unable to return section results for correction.'))
     } finally {
       setBusy(false)
     }
@@ -202,7 +244,7 @@ export default function RegistrarResultsView() {
       <header>
         <p className="text-sm font-semibold text-primary-700">{t('Registrar workspace')}</p>
         <h1 id="registrar-results-heading" className="mt-1 text-2xl font-bold text-slate-900">{t('Submitted Section Results')}</h1>
-        <p className="mt-1 text-sm text-slate-500">{t('Review Unit Leader submissions. Principal approval is required before the Registrar can archive results. Archived results create transcript records and calculate GPA.')}</p>
+        <p className="mt-1 text-sm text-slate-500">{t('Review Unit Leader submissions, submit verified results to the Principal, then archive Principal-approved results to create transcripts and report cards.')}</p>
         <p className="mt-1 text-xs text-slate-500">{t('GPA scale: 90+ = 4.0, 80–89 = 3.0, 70–79 = 2.0, 60–69 = 1.0, below 60 = 0.0; subjects are equally weighted.')}</p>
       </header>
       {loading ? <p role="status" className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-500">{t('Loading submitted results…')}</p>
@@ -263,7 +305,7 @@ export default function RegistrarResultsView() {
               : <div className="grid gap-5 xl:grid-cols-[minmax(240px,0.8fr)_minmax(0,2fr)]">
                 <div className="space-y-2">
                   {filteredSubmissions.map((submission) => <button key={submission.id} type="button" onClick={() => setSelectedId(String(submission.id))} className={`w-full rounded-lg border p-4 text-left shadow-panel ${selectedSubmission?.id === submission.id ? 'border-primary-400 bg-primary-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`}>
-                    <span className="flex items-start justify-between gap-2"><span className="font-bold text-slate-900">{getSectionDisplayName(submission.gradeLevel, submission.sectionName, t)}</span><span className="rounded-full bg-success-50 px-2 py-0.5 text-xs font-semibold text-success-700">{t(submission.status === 'published' ? 'Archived' : submission.status === 'approved' ? 'Approved · ready to archive' : 'Awaiting Principal approval')}</span></span>
+                    <span className="flex items-start justify-between gap-2"><span className="font-bold text-slate-900">{getSectionDisplayName(submission.gradeLevel, submission.sectionName, t)}</span><span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${['approved_by_principal', 'published'].includes(submission.status) ? 'bg-success-50 text-success-700' : 'bg-warning-50 text-warning-800'}`}>{t(statusLabel(submission.status))}</span></span>
                     <span className="mt-2 block text-xs text-slate-600">{t(submission.semester)} · {submission.academicYear}</span>
                     <span className="mt-1 block text-xs text-slate-500">{t('Submitted by {name}', { name: submission.submittedBy })}</span>
                   </button>)}
@@ -272,38 +314,51 @@ export default function RegistrarResultsView() {
                 {details && detailsAreCurrent && <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-panel">
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-4">
                     <div><h2 className="font-bold text-slate-900">{getSectionDisplayName(selectedSubmission.gradeLevel, selectedSubmission.sectionName, t)}</h2><p className="mt-1 text-xs text-slate-500">{t(details.submission.semester)} · {details.submission.academicYear} · {visibleStudents.length} {t('students')}</p></div>
-                    {['SUBMITTED_TO_REGISTRAR', 'awaiting_principal_approval', 'approved'].includes(details.submission.status)
+                    {['submitted_to_registrar', 'approved_by_principal', 'returned_to_unit_leader'].includes(details.submission.status)
                       ? <div className="flex flex-wrap items-center gap-2">
+                        {canReviewSubmission && <button type="button" disabled={busy || !details.complete} onClick={submitToPrincipal} className="inline-flex items-center gap-2 rounded-md bg-primary-800 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"><Send className="h-4 w-4" />{busy ? t('Submitting…') : t('Submit to Principal')}</button>}
+                        {canReviewSubmission && <button type="button" disabled={busy} onClick={returnForCorrection} className="inline-flex items-center gap-2 rounded-md border border-warning-300 px-3 py-2 text-sm font-semibold text-warning-800 disabled:opacity-50"><RotateCcw className="h-4 w-4" />{t('Return for Correction')}</button>}
                         {canArchiveResults && details.complete
                           ? <button type="button" disabled={busy} onClick={publish} className="inline-flex items-center gap-2 rounded-md bg-primary-800 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"><CheckCircle2 className="h-4 w-4" />{busy ? t('Archiving…') : t('Archive Approved Results')}</button>
-                          : details.submission.status !== 'approved'
-                            ? <span className="rounded-full bg-warning-50 px-3 py-1 text-xs font-semibold text-warning-800">{t('Awaiting Principal approval before archive.')}</span>
-                            : !details.submission.hasApprovalHistory
-                              ? <span className="rounded-full bg-warning-50 px-3 py-1 text-xs font-semibold text-warning-800">{t('Approval audit record is unavailable; ask the Principal to review this submission.')}</span>
-                              : <span className="rounded-full bg-warning-50 px-3 py-1 text-xs font-semibold text-warning-800">{t('Incomplete results cannot be archived until all subject grades are present.')}</span>}
-                        <button type="button" onClick={() => openReportPreview('all')} className="inline-flex items-center gap-2 rounded-md border border-primary-200 px-3 py-2 text-sm font-semibold text-primary-800 hover:bg-primary-50"><Printer className="h-4 w-4" />{t('Print All Report Cards')}</button>
+                          : details.submission.status === 'returned_to_unit_leader'
+                            ? <span className="rounded-full bg-warning-50 px-3 py-1 text-xs font-semibold text-warning-800">{t('Returned to the Unit Leader for correction.')}</span>
+                            : details.submission.status === 'approved_by_principal'
+                              ? !details.submission.hasApprovalHistory
+                                ? <span className="rounded-full bg-warning-50 px-3 py-1 text-xs font-semibold text-warning-800">{t('Approval audit record is unavailable; ask the Principal to review this submission.')}</span>
+                                : <span className="rounded-full bg-warning-50 px-3 py-1 text-xs font-semibold text-warning-800">{t('Incomplete results cannot be archived until all subject grades are present.')}</span>
+                              : null}
+                        {canReviewSubmission && !details.complete
+                          ? <span className="rounded-full bg-warning-50 px-3 py-1 text-xs font-semibold text-warning-800">{t('Incomplete results cannot be submitted to the Principal.')}</span>
+                          : null}
+                        {canPreviewReports && <button type="button" onClick={() => openReportPreview('all')} className="inline-flex items-center gap-2 rounded-md border border-primary-200 px-3 py-2 text-sm font-semibold text-primary-800 hover:bg-primary-50"><Printer className="h-4 w-4" />{t('Print All Report Cards')}</button>}
                       </div>
                       : details.submission.status === 'published'
                         ? <div className="flex flex-wrap items-center gap-2"><span className="rounded-full bg-success-50 px-3 py-1 text-xs font-semibold text-success-700">{t('Archived')}</span><button type="button" onClick={() => openReportPreview('all')} className="inline-flex items-center gap-2 rounded-md bg-primary-800 px-3 py-2 text-sm font-semibold text-white hover:bg-primary-900"><Printer className="h-4 w-4" />{t('Print All Report Cards')}</button></div>
-                        : <span className="rounded-full bg-warning-50 px-3 py-1 text-xs font-semibold text-warning-800">{t('Awaiting Principal approval')}</span>}
+                        : <span className="rounded-full bg-warning-50 px-3 py-1 text-xs font-semibold text-warning-800">{t(statusLabel(details.submission.status))}</span>}
                   </div>
                   {details.submission.approvalContext && <p className="border-b border-slate-100 px-4 py-2 text-xs text-slate-600">{details.submission.approvalContext}{details.submission.delegatedByName ? ` · ${t('Delegated by {name}', { name: details.submission.delegatedByName })}` : ''}</p>}
+                  {details.submission.returnNote && <p className="border-b border-warning-200 bg-warning-50 px-4 py-3 text-sm text-warning-900">{t('Registrar correction note:')} {details.submission.returnNote}</p>}
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[900px] text-left text-sm">
-                      <thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-4 py-3">{t('Student')}</th>{details.subjects.map((subject) => <th key={subject.assignmentId} className="px-4 py-3">{t(subject.subject)}</th>)}<th className="px-4 py-3">{t('Failed subjects')}</th><th className="px-4 py-3">{t('Promotion status')}</th>{canPreviewReports && <th className="px-4 py-3 text-right">{t('Actions')}</th>}</tr></thead>
+                      <thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-4 py-3">{t('Student')}</th>{details.subjects.map((subject) => <th key={subject.assignmentId} className="px-4 py-3">{t(subject.subject)}</th>)}<th className="px-4 py-3">{t('Failed subjects')}</th><th className="px-4 py-3">{t('Average (%)')}</th><th className="px-4 py-3">{t('Promotion status')}</th>{canPreviewReports && <th className="px-4 py-3 text-right">{t('Actions')}</th>}</tr></thead>
                       <tbody className="divide-y divide-slate-100">{visibleStudents.map((student) => {
-                        const decision = evaluatePromotion(student.results.map((result) => result.total100))
+                        const decision = {
+                          average: student.averageScore,
+                          failedSubjectCount: student.failedCount,
+                          promotionStatus: student.promotionStatus,
+                        }
                         return <tr key={student.id}>
                           <td className="px-4 py-3 font-semibold text-slate-900">{student.name}</td>
                           {student.results.map((result) => <td key={result.assignmentId} className={`px-4 py-3 tabular-nums ${isFailingMark(result.total100) ? 'font-bold text-red-700' : 'text-slate-700'}`}>
                             {result.total100 === null ? '—' : `${Number(result.total100).toFixed(2)} (${Number(result.assessment40).toFixed(2)} + ${Number(result.final60).toFixed(2)})`}
                           </td>)}
-                          <td className="px-4 py-3">{decision.promotionStatus ? decision.failedSubjectCount : '—'}</td>
-                          <td className={`px-4 py-3 font-semibold ${decision.promotionStatus === 'Detained' ? 'text-red-700' : decision.promotionStatus === 'Promoted' ? 'text-success-700' : 'text-slate-500'}`}>{t(decision.promotionStatus || '—')}</td>
+                          <td className="px-4 py-3">{decision.failedSubjectCount}</td>
+                          <td className="px-4 py-3 tabular-nums">{decision.average === null ? '—' : `${decision.average.toFixed(2)}%`}</td>
+                          <td className={`px-4 py-3 font-semibold ${decision.promotionStatus === 'Retained' ? 'text-red-700' : decision.promotionStatus === 'Promoted' ? 'text-success-700' : 'text-slate-500'}`}>{t(decision.promotionStatus || '—')}</td>
                           {canPreviewReports && <td className="px-4 py-3 text-right"><button type="button" onClick={() => openReportPreview(String(student.id))} className="inline-flex items-center gap-1 rounded-md border border-primary-200 px-2 py-1.5 text-xs font-semibold text-primary-800 hover:bg-primary-50"><Printer className="h-3.5 w-3.5" />{t('Print Card')}</button></td>}
                         </tr>
                       })}
-                        {!visibleStudents.length && <tr><td colSpan={Math.max(1, details.subjects.length + 3 + (canPreviewReports ? 1 : 0))} className="px-4 py-8 text-center text-slate-500">{t(selectedStudentId ? 'No students match this filter.' : 'No active students are enrolled in this section.')}</td></tr>}
+                        {!visibleStudents.length && <tr><td colSpan={Math.max(1, details.subjects.length + 4 + (canPreviewReports ? 1 : 0))} className="px-4 py-8 text-center text-slate-500">{t(selectedStudentId ? 'No students match this filter.' : 'No active students are enrolled in this section.')}</td></tr>}
                       </tbody>
                     </table>
                   </div>
@@ -386,21 +441,43 @@ export default function RegistrarResultsView() {
                         ? t(card.semester)
                         : card.semester1 && card.semester2 ? `${t('1')} / ${t('2')}`
                           : card.semester1 ? t('1') : card.semester2 ? t('2') : '—'
-                      const directorName = card.principalName || details?.submission?.principalName
+                      const approverName = card.approvedByName || card.principalName || details?.submission?.principalName
+                      const approverRole = card.approvedByRole || 'Principal'
                       const signaturePath = card.signaturePath || details?.submission?.signaturePath
+                      const registrarSignaturePath = card.registrarSignaturePath || details?.submission?.registrarSignaturePath
                       const stampPath = card.stampPath || details?.submission?.stampPath
                       const homeroomTeacherName = card.homeroomTeacherName
                         || details?.submission?.homeroomTeacherName
+                      const approvalStatus = card.approvalStatus || details?.submission?.status
+                      const approvedAt = card.approvedAt || details?.submission?.approvedAt
+                      const schoolCode = card.schoolCode || details?.submission?.schoolCode
+                      const schoolAddress = card.schoolAddress || details?.submission?.schoolAddress
+                      const schoolRegion = card.schoolRegion || details?.submission?.schoolRegion
+                      const schoolZone = card.schoolZone || details?.submission?.schoolZone
+                      const schoolWereda = card.schoolWereda || details?.submission?.schoolWereda
+                      const schoolContact = card.schoolContact || details?.submission?.schoolContact
                       const blankField = <span className="report-card-blank-box" aria-hidden="true" />
                       return <article key={card.student.id} className="registrar-report-card-page mx-auto w-full min-w-[1100px] border border-slate-300 bg-white p-4 text-slate-900 shadow-panel sm:p-6">
-                        <header className="border-b-2 border-black pb-2 text-center">
+                        <header className="relative border-b-2 border-black pb-2 text-center">
+                          {card.logoPath && <img src={card.logoPath} alt={t('School logo')} className="absolute left-0 top-0 h-12 w-12 object-contain" />}
+                          {card.student.photoUrl && <img src={card.student.photoUrl} alt={t('Student photo')} className="absolute right-0 top-0 h-14 w-12 object-cover" />}
                           <h3 className="text-lg font-bold">{schoolName} — {gradeTitle} {t('Student Report Card')}</h3>
+                          <p className="text-[9px]">{[schoolCode && `${t('School code')}: ${schoolCode}`, schoolAddress, schoolRegion, schoolZone, schoolWereda, schoolContact].filter(Boolean).join(' · ')}</p>
+                          <p className={`mt-1 text-[9px] font-bold ${['approved_by_principal', 'published'].includes(approvalStatus) ? 'text-emerald-800' : 'text-amber-800'}`}>
+                            {t(['approved_by_principal', 'published'].includes(approvalStatus) ? 'Officially Approved' : 'Pending approval — not an official document')}
+                            {approverName ? ` · ${t('Approved by {name} ({role})', { name: approverName, role: t(approverRole) })}` : ''}
+                            {approvedAt ? ` · ${new Date(approvedAt).toLocaleDateString()}` : ''}
+                          </p>
                           <div className="mt-2 grid grid-cols-5 gap-x-3 gap-y-1 text-left text-[10px]">
                             <p><strong>{t('Academic Yr.')}:</strong> {card.academicYear || details?.submission?.academicYear || selectedSubmission?.academicYear || '—'}</p>
                             <p><strong>{t('Semester')}:</strong> {semesterDisplay || '—'}</p>
                             <p><strong>{t('Grade & Section')}:</strong> {t(gradeLevel)} - {t(getSectionClassName(gradeLevel, sectionName) || sectionName)}{card.stream ? ` (${t(card.stream)})` : ''}</p>
                             <p><strong>{t('Student ID')}:</strong> {studentId}</p>
-                            <p><strong>{t('Submitted by Unit Leader')}:</strong> {submittedBy}</p>
+                            <p><strong>{t('Submitted by Unit Leader / Homeroom Teacher')}:</strong> {submittedBy}</p>
+                            <p><strong>{t('Sex / Age')}:</strong> {card.student.sex ? t(card.student.sex) : '—'} / {card.student.age ?? '—'}</p>
+                            <p><strong>{t('Admission date')}:</strong> {card.student.admissionDate ? new Date(card.student.admissionDate).toLocaleDateString() : '—'}</p>
+                            <p><strong>{t('Parent / Guardian')}:</strong> {card.student.guardianName || '—'}{card.student.guardianPhone ? ` · ${card.student.guardianPhone}` : ''}</p>
+                            <p className="col-span-2"><strong>{t('Address')}:</strong> {card.student.address || '—'}</p>
                           </div>
                         </header>
                         <div className="mt-3 overflow-x-auto">
@@ -473,12 +550,18 @@ export default function RegistrarResultsView() {
                           <p><strong>የክፍል ኃላፊ መምህር ስም / Name of Home Room Teacher:</strong> {homeroomTeacherName || '________________'} &nbsp; Sign: ________ &nbsp; Date: ________</p>
                           <p><strong>የወላጅ ወይም የአሳዳጊ ስምና ፊርማ / Name &amp; Sign of Parent or Guardian:</strong> __________________</p>
                           <div className="grid grid-cols-4 gap-3 pt-2">
-                            <p className="border-t border-black pt-1">{t('Unit Leader Signature')}</p>
-                            <p className="border-t border-black pt-1">{t('Registrar Signature')}</p>
                             <div className="border-t border-black pt-1">
-                              <p><strong>የር/መምሩ ስም / Director&apos;s Name:</strong></p>
-                              <p className="mt-1">{directorName || '________________'}</p>
-                              {signaturePath && <img src={signaturePath} alt={t('Director signature')} className="mt-1 h-7 max-w-28 object-contain" />}
+                              <p>{t('Unit Leader Signature')}</p>
+                              <p className="mt-1">{homeroomTeacherName || '________________'}</p>
+                            </div>
+                            <div className="border-t border-black pt-1">
+                              {registrarSignaturePath && <img src={registrarSignaturePath} alt={t('Registrar digital signature')} className="h-7 max-w-28 object-contain" />}
+                              <p>{t('Registrar Signature')}</p>
+                            </div>
+                            <div className="border-t border-black pt-1">
+                              <p><strong>{t(approverRole)}:</strong></p>
+                              <p className="mt-1">{approverName || '________________'}</p>
+                              {signaturePath && <img src={signaturePath} alt={t('{role} digital signature', { role: t(approverRole) })} className="mt-1 h-7 max-w-28 object-contain" />}
                             </div>
                             <div className="flex items-start justify-between gap-2 border-t border-black pt-1">
                               <strong>የት/ቤቱ ማህተም / School Seal</strong>
@@ -487,6 +570,7 @@ export default function RegistrarResultsView() {
                                 : <span className="report-card-blank-box mt-1" />}
                             </div>
                           </div>
+                          <p className="pt-1 text-right">{t('Approved: {date}', { date: approvedAt ? new Date(approvedAt).toLocaleDateString() : '—' })} · {t('Printed: {date}', { date: new Date().toLocaleDateString() })}</p>
                         </footer>
                       </article>
                     })}

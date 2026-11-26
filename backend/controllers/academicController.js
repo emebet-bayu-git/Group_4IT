@@ -1,4 +1,9 @@
 import { pool } from '../config/db.js'
+import {
+  getAcademicPeriodHint,
+  getActiveAcademicPeriod as resolveActiveAcademicPeriod,
+  normalizeSemesterNumber,
+} from '../utils/activeAcademicPeriod.js'
 
 const grades = ['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12']
 const validId = (value) => /^\d+$/.test(String(value)) && Number.isSafeInteger(Number(value)) && Number(value) > 0
@@ -69,7 +74,8 @@ export const listAcademicTerms = (req, res, next) => listRows(
 
 function formatSemesterName(name) {
   if (!name) return null
-  return String(name).trim().replace(/^(?:term|semester|semister)\s*/i, 'Semester ').trim()
+  const semesterNumber = normalizeSemesterNumber(name)
+  return semesterNumber ? `Semester ${semesterNumber}` : String(name).trim()
 }
 
 async function getAcademicSection(executor, sectionId, schoolId) {
@@ -219,29 +225,23 @@ export async function getActiveAcademicPeriod(req, res, next) {
   try {
     const schoolId = await requireSchoolId(req, res)
     if (!schoolId) return
-    const [rows] = await pool.execute(
-      `SELECT school.id AS schoolId, school.name AS schoolName,
-              year.id AS academicYearId, year.name AS academicYear,
-              year.start_date AS yearStartDate, year.end_date AS yearEndDate,
-              term.id AS semesterId, term.name AS semester
-       FROM schools school
-       LEFT JOIN academic_years year ON year.school_id = school.id AND year.is_active = TRUE
-       LEFT JOIN academic_terms term ON term.academic_year_id = year.id
-         AND term.school_id = year.school_id AND term.is_current = TRUE
-       WHERE school.id = ?
-       ORDER BY year.start_date DESC, term.start_date DESC LIMIT 1`,
+    const [[school]] = await pool.execute(
+      'SELECT id AS schoolId, name AS schoolName FROM schools WHERE id = ? LIMIT 1',
       [schoolId]
     )
-    if (!rows.length) return res.status(404).json({ message: 'Your assigned school could not be found.' })
+    if (!school) return res.status(404).json({ message: 'Your assigned school could not be found.' })
+    const period = await resolveActiveAcademicPeriod(
+      pool, schoolId, getAcademicPeriodHint(req), { requireTerm: false }
+    )
     return res.json({
-      schoolId: rows[0].schoolId,
-      schoolName: rows[0].schoolName,
-      academicYearId: rows[0].academicYearId || null,
-      academicYear: rows[0].academicYear || null,
-      semesterId: rows[0].semesterId || null,
-      semester: formatSemesterName(rows[0].semester),
-      yearStartDate: rows[0].yearStartDate,
-      yearEndDate: rows[0].yearEndDate,
+      schoolId: school.schoolId,
+      schoolName: school.schoolName,
+      academicYearId: period?.academicYearId ?? null,
+      academicYear: period?.academicYear ?? null,
+      semesterId: period?.termId ?? null,
+      semester: formatSemesterName(period?.semester),
+      yearStartDate: period?.yearStartDate ?? null,
+      yearEndDate: period?.yearEndDate ?? null,
     })
   } catch (error) {
     return next(error)

@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken'
 import { pool } from '../config/db.js'
+import { getEffectiveRoles, normalizeRole } from '../utils/effectiveRoles.js'
 
 export async function authenticateUser(req, res, next) {
   const authorization = req.get('authorization') || ''
@@ -21,7 +22,7 @@ export async function authenticateUser(req, res, next) {
       return res.status(401).json({ message: 'Invalid authentication token.' })
     }
     const [users] = await pool.execute(
-      `SELECT u.id, u.full_name, u.role, u.previous_role, u.is_active, u.token_version,
+      `SELECT u.id, u.full_name, u.role, u.school_id, u.is_active, u.token_version,
               u.must_change_password,
               p.session_timeout_minutes
        FROM users u CROSS JOIN system_security_policy p
@@ -36,23 +37,16 @@ export async function authenticateUser(req, res, next) {
       || Date.now() >= (payload.iat + Number(users[0].session_timeout_minutes) * 60) * 1000) {
       return res.status(401).json({ message: 'Your session has expired. Sign in again.' })
     }
-    const [roleRows] = await pool.execute(
-      'SELECT role FROM user_roles WHERE user_id = ? AND is_active = TRUE',
-      [userId]
-    )
-    const roles = [...new Set([
-      users[0].role,
-      users[0].previous_role,
-      ...roleRows.map(({ role }) => role),
-    ].filter(Boolean))]
-    const activeRole = typeof payload.role === 'string' ? payload.role : users[0].role
-    if (!roles.includes(activeRole)) {
+    const effectiveRoles = await getEffectiveRoles({ id: userId }, pool)
+    const activeRole = normalizeRole(payload.role) || normalizeRole(users[0].role)
+    if (!effectiveRoles.includes(activeRole)) {
       return res.status(401).json({ message: 'Your active role is no longer assigned. Sign in again.' })
     }
     req.user = {
       id: users[0].id,
       role: activeRole,
-      roles,
+      effectiveRoles,
+      assignedRoles: effectiveRoles,
       name: users[0].full_name,
       mustChangePassword: Boolean(users[0].must_change_password),
     }
@@ -73,11 +67,13 @@ export async function authenticateUser(req, res, next) {
 }
 
 export function authorizeRoles(...allowedRoles) {
+  const normalizedAllowedRoles = new Set(allowedRoles.map(normalizeRole).filter(Boolean))
   return (req, res, next) => {
     if (!req.user) {
       return res.status(401).json({ message: 'Authentication required.' })
     }
-    if (!allowedRoles.includes(req.user.role)) {
+    const activeRole = normalizeRole(req.user.role)
+    if (!activeRole || !normalizedAllowedRoles.has(activeRole)) {
       return res.status(403).json({ message: `This action requires one of the following roles: ${allowedRoles.join(', ')}` })
     }
     return next()
@@ -86,7 +82,7 @@ export function authorizeRoles(...allowedRoles) {
 
 export function requireAdmin(req, res, next) {
   return authenticateUser(req, res, () => {
-    if (!['Super Admin', 'School Admin', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader', 'Teacher'].includes(req.user.role)) {
+    if (!['Super Admin', 'School Admin', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader', 'Teacher'].includes(normalizeRole(req.user.role))) {
       return res.status(403).json({ message: 'Administrator access required.' })
     }
     return next()
@@ -95,7 +91,7 @@ export function requireAdmin(req, res, next) {
 
 export function requireSchoolAdmin(req, res, next) {
   return authenticateUser(req, res, () => {
-    if (req.user.role !== 'School Admin') {
+    if (normalizeRole(req.user.role) !== 'School Admin') {
       return res.status(403).json({ message: 'School administrator access required.' })
     }
     return next()

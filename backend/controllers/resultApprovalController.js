@@ -65,10 +65,13 @@ export async function getResultApprovalAuthority(executor, schoolId, userId, for
        ))
      JOIN users grantor ON grantor.id = delegation.delegated_by_user_id
        AND grantor.is_active = TRUE
-       AND (grantor.role = delegation.delegated_by_role OR EXISTS (
+       AND (grantor.role COLLATE utf8mb4_unicode_ci
+         = delegation.delegated_by_role COLLATE utf8mb4_unicode_ci OR EXISTS (
          SELECT 1 FROM user_roles grantorRole
          WHERE grantorRole.user_id = grantor.id
-           AND grantorRole.role = delegation.delegated_by_role AND grantorRole.is_active = TRUE
+           AND grantorRole.role COLLATE utf8mb4_unicode_ci
+             = delegation.delegated_by_role COLLATE utf8mb4_unicode_ci
+           AND grantorRole.is_active = TRUE
        ))
        AND delegation.delegated_by_role IN ('Principal', 'School Admin')
      LEFT JOIN school_admin_assignments grantorAssignment

@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import axios from 'axios'
 import { toast } from 'react-hot-toast'
 import { Building2, GraduationCap, School, Users } from 'lucide-react'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import { normalizeRole } from '../../../shared/roles.js'
 
 const capabilities = ['users', 'setup', 'security', 'health', 'delegations', 'archive']
 const capabilityLabels = {
@@ -18,7 +19,7 @@ const grades = ['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12']
 const blankYear = { name: '', startDate: '', endDate: '', isActive: false }
 const blankTerm = { academicYearId: '', name: '', startDate: '', endDate: '', isActive: false }
 const blankSection = { gradeLevel: 'Grade 9', sectionName: '', isActive: true }
-const blankSchool = { school_id: '', school_name: '', school_code: '', region: '', zone: '', wereda: '', contact: '', contact_details: '', stamp_path: '', logo_path: '' }
+const blankSchool = { school_id: '', school_name: '', school_code: '', address: '', region: '', zone: '', wereda: '', contact: '', contact_details: '', school_stamp_url: '', logo_path: '', principal_signature_url: '', vice_principal_signature_url: '', registrar_signature_url: '' }
 const blankRegisteredSchool = { name: '', code: '', region: '', zone: '', wereda: '', contactDetails: '', stamp: null, logo: null, stampPath: '', logoPath: '' }
 const blankUser = { name: '', email: '', role: 'School Admin', schoolId: '' }
 const auditRoleOptions = [
@@ -156,6 +157,7 @@ export default function AdminWorkspace({ activeTask, user }) {
   const [error, setError] = useState('')
   const [systemStatus, setSystemStatus] = useState({ isSystemActive: true, closureMessage: '' })
   const [closureMessage, setClosureMessage] = useState('')
+  const loadRequestRef = useRef(null)
 
   const request = async (method, url, data) => axios({
     method,
@@ -171,60 +173,82 @@ export default function AdminWorkspace({ activeTask, user }) {
   })
 
   const isProtectedDefaultAdmin = (user) => (
-    user?.role === 'Super Admin' && String(user.email || '').trim().toLowerCase() === 'admin@gmail.com'
+    normalizeRole(user?.role) === 'Super Admin' && String(user.email || '').trim().toLowerCase() === 'admin@gmail.com'
   )
 
-  const load = async (section = activeTask) => {
+  const load = (section = activeTask) => {
+    if (loadRequestRef.current?.section === section) {
+      return loadRequestRef.current.promise
+    }
+
+    const pendingLoad = { section, promise: null }
+    loadRequestRef.current = pendingLoad
     setLoading(true)
     setError('')
-    try {
-      const { data: accessData } = await request('get', '/access')
-      setAccess(accessData)
-      const granted = new Set(accessData.isSuperAdmin ? capabilities : accessData.permissions || [])
-      const tasks = []
-      if (section === 'overview' && accessData.isSuperAdmin) {
-        tasks.push(request('get', '/system-overview').then(({ data }) => setSystemOverview(data)))
+    pendingLoad.promise = (async () => {
+      try {
+        const { data: rawAccessData } = await request('get', '/access')
+        if (!rawAccessData || typeof rawAccessData !== 'object'
+          || (rawAccessData.isSuperAdmin !== true && !normalizeRole(rawAccessData.role))) {
+          throw new Error('The administrative access response was invalid.')
+        }
+        const accessRole = normalizeRole(rawAccessData?.role)
+        const accessData = {
+          ...rawAccessData,
+          role: accessRole || rawAccessData?.role,
+          isSuperAdmin: rawAccessData?.isSuperAdmin === true || accessRole === 'Super Admin',
+        }
+        setAccess(accessData)
+        const granted = new Set(accessData.isSuperAdmin ? capabilities : accessData.permissions || [])
+        const tasks = []
+        if (section === 'overview' && accessData.isSuperAdmin) {
+          tasks.push(request('get', '/system-overview').then(({ data }) => setSystemOverview(data)))
+        }
+        if (section === 'schools' && accessData.isSuperAdmin) {
+          tasks.push(request('get', '/schools').then(({ data }) => setSchools(data)))
+        }
+        if (section === 'system-access' && accessData.isSuperAdmin) {
+          tasks.push(axios.get('/api/system-admin/status', { headers: { Authorization: `Bearer ${readSessionToken()}` } }).then(({ data }) => {
+            const active = data.isSystemActive !== false
+            setSystemStatus({ isSystemActive: active, closureMessage: data.closureMessage || '' })
+            setClosureMessage(data.closureMessage || '')
+          }))
+        }
+        if (section === 'all-users') {
+          tasks.push(request('get', '/schools').then(({ data }) => setSchools(data)))
+        }
+        if (section === 'view-users' && accessData.isSuperAdmin) {
+          tasks.push(request('get', '/school-admins').then(({ data }) => setUsers(data)))
+        }
+        if (section === 'audit-logs' && accessData.isSuperAdmin) {
+          tasks.push(request('get', '/activity-logs').then(({ data }) => setActivityLogs(data)))
+        }
+        if (['academic-infrastructure', 'school-profile', 'staff-registration'].includes(section)
+          && (granted.has('setup') || accessData.role === 'School Admin')) {
+          tasks.push(request('get', '/setup').then(({ data }) => setSetup({
+            ...data,
+            school: { ...blankSchool, ...data.school },
+            years: data.years.map((item) => ({ ...item, isActive: Boolean(item.isActive) })),
+            terms: data.terms.map((item) => ({ ...item, name: String(item.name || '').replace(/^(?:term|semester|semister)\s*/i, 'Semester ').trim(), isActive: Boolean(item.isActive) })),
+            sections: data.sections.map((item) => ({ ...item, isActive: Boolean(item.isActive) })),
+          })))
+        }
+        if (['audit-logs', 'infrastructure'].includes(section) && granted.has('health')) {
+          tasks.push(request('get', '/health').then(({ data }) => setHealth(data)))
+        }
+        await Promise.all(tasks)
+      } catch (requestError) {
+        const message = getWorkspaceErrorMessage(requestError, 'Unable to load administrative workspace.')
+        setError(message)
+        toast.error(t(message), { id: 'admin-workspace-load' })
+      } finally {
+        if (loadRequestRef.current === pendingLoad) {
+          loadRequestRef.current = null
+          setLoading(false)
+        }
       }
-      if (section === 'schools' && accessData.isSuperAdmin) {
-        tasks.push(request('get', '/schools').then(({ data }) => setSchools(data)))
-      }
-      if (section === 'system-access' && accessData.isSuperAdmin) {
-        tasks.push(axios.get('/api/system-admin/status', { headers: { Authorization: `Bearer ${readSessionToken()}` } }).then(({ data }) => {
-          const active = data.isSystemActive !== false
-          setSystemStatus({ isSystemActive: active, closureMessage: data.closureMessage || '' })
-          setClosureMessage(data.closureMessage || '')
-        }))
-      }
-      if (section === 'all-users') {
-        tasks.push(request('get', '/schools').then(({ data }) => setSchools(data)))
-      }
-      if (section === 'view-users' && accessData.isSuperAdmin) {
-        tasks.push(request('get', '/school-admins').then(({ data }) => setUsers(data)))
-      }
-      if (section === 'audit-logs' && accessData.isSuperAdmin) {
-        tasks.push(request('get', '/activity-logs').then(({ data }) => setActivityLogs(data)))
-      }
-      if (['academic-infrastructure', 'school-profile', 'staff-registration'].includes(section)
-        && (granted.has('setup') || accessData.role === 'School Admin')) {
-        tasks.push(request('get', '/setup').then(({ data }) => setSetup({
-          ...data,
-          school: { ...blankSchool, ...data.school },
-          years: data.years.map((item) => ({ ...item, isActive: Boolean(item.isActive) })),
-          terms: data.terms.map((item) => ({ ...item, name: String(item.name || '').replace(/^(?:term|semester|semister)\s*/i, 'Semester ').trim(), isActive: Boolean(item.isActive) })),
-          sections: data.sections.map((item) => ({ ...item, isActive: Boolean(item.isActive) })),
-        })))
-      }
-      if (['audit-logs', 'infrastructure'].includes(section) && granted.has('health')) {
-        tasks.push(request('get', '/health').then(({ data }) => setHealth(data)))
-      }
-      await Promise.all(tasks)
-    } catch (requestError) {
-      const message = getWorkspaceErrorMessage(requestError, 'Unable to load administrative workspace.')
-      setError(message)
-      toast.error(t(message))
-    } finally {
-      setLoading(false)
-    }
+    })()
+    return pendingLoad.promise
   }
 
   useEffect(() => { load() }, [activeTask])
@@ -272,8 +296,10 @@ export default function AdminWorkspace({ activeTask, user }) {
         && (!auditActionFilter || actionLabel === auditActionFilter)
     })
   }, [activityLogs, auditActionFilter, auditRoleFilter, auditSearch])
-  const isSuperAdmin = access?.isSuperAdmin === true
-  const isSchoolAdmin = access?.role === 'School Admin'
+  const isSuperAdmin = Boolean(access && (
+    access.isSuperAdmin === true || normalizeRole(access.role) === 'Super Admin'
+  ))
+  const isSchoolAdmin = normalizeRole(access?.role) === 'School Admin'
   const canManageSetup = (permitted.has('setup') || isSchoolAdmin) && ['academic-infrastructure', 'school-profile'].includes(activeTask)
   const canRegisterUsers = permitted.has('users') && activeTask === 'all-users'
     || isSchoolAdmin && activeTask === 'staff-registration'
@@ -373,7 +399,14 @@ export default function AdminWorkspace({ activeTask, user }) {
     try {
       const { data } = await request('post', '/school-assets', formData)
       updateSchool(data.settingKey, data.path)
-      const assetLabel = type === 'logo' ? 'School logo' : type === 'stamp' ? 'Official stamp' : 'Principal signature'
+      const assetLabels = {
+        logo: 'School logo',
+        stamp: 'Official stamp',
+        'principal-signature': 'Principal signature',
+        'vice-principal-signature': 'Vice Principal signature',
+        'registrar-signature': 'Registrar signature',
+      }
+      const assetLabel = assetLabels[type] || 'School asset'
       const message = t('{asset} uploaded.', { asset: t(assetLabel) })
       toast.success(message)
     } catch (requestError) {
@@ -393,7 +426,7 @@ export default function AdminWorkspace({ activeTask, user }) {
       </div>
       {verificationCode && <p className="rounded-md border border-primary-200 bg-primary-50 p-3 text-sm text-primary-900">{t('Transcript verification code')}: <strong className="select-all font-mono">{verificationCode}</strong></p>}
       {!access && !error && <p role="status" className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">{t('Loading workspace…')}</p>}
-      {!isSuperAdmin && ['schools', 'all-users', 'view-users', 'audit-logs', 'infrastructure'].includes(activeTask) && <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">{t('This system-level workspace is available to Super Admins only.')}</p>}
+      {access && !isSuperAdmin && ['schools', 'all-users', 'view-users', 'audit-logs', 'infrastructure'].includes(activeTask) && <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">{t('This system-level workspace is available to Super Admins only.')}</p>}
 
       {isSuperAdmin && activeTask === 'overview' && <>
         <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label={t('System metrics')}>
@@ -584,6 +617,7 @@ export default function AdminWorkspace({ activeTask, user }) {
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <Field label="School name" required maxLength={150} value={setup.school.school_name || ''} onChange={(event) => updateSchool('school_name', event.target.value)} />
             <Field label="School code" value={setup.school.school_code || ''} readOnly />
+            <Field label="School address" maxLength={255} value={setup.school.address || ''} onChange={(event) => updateSchool('address', event.target.value)} />
             <Field label="Region" maxLength={100} value={setup.school.region || ''} onChange={(event) => updateSchool('region', event.target.value)} />
             <Field label="Zone" maxLength={100} value={setup.school.zone || ''} onChange={(event) => updateSchool('zone', event.target.value)} />
             <Field label="Woreda" maxLength={100} value={setup.school.wereda || ''} onChange={(event) => updateSchool('wereda', event.target.value)} />
@@ -596,19 +630,29 @@ export default function AdminWorkspace({ activeTask, user }) {
               {setup.school.logo_path && <img src={setup.school.logo_path} alt={t('School logo')} className="h-16 max-w-48 object-contain" />}
             </div>
             <div className="space-y-3">
-              <Field label="Official stamp URL" maxLength={500} value={setup.school.stamp_path || ''} onChange={(event) => updateSchool('stamp_path', event.target.value)} />
+              <Field label="Official stamp URL" maxLength={500} value={setup.school.school_stamp_url || ''} onChange={(event) => updateSchool('school_stamp_url', event.target.value)} />
               <label className="block text-sm font-medium text-slate-700">{t('Upload official stamp (JPEG, PNG, WebP; max 3 MB)')}<input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={(event) => uploadAsset('stamp', event.target.files?.[0])} className="mt-1 block w-full text-sm" /></label>
-              {setup.school.stamp_path && <img src={setup.school.stamp_path} alt={t('Official school stamp')} className="h-16 max-w-48 object-contain" />}
+              {setup.school.school_stamp_url && <img src={setup.school.school_stamp_url} alt={t('Official school stamp')} className="h-16 max-w-48 object-contain" />}
             </div>
             <div className="space-y-3">
-              <Field label="Principal signature URL" maxLength={500} value={setup.school.signature_path || ''} onChange={(event) => updateSchool('signature_path', event.target.value)} />
-              <label className="block text-sm font-medium text-slate-700">{t('Upload principal digital signature (JPEG, PNG, WebP; max 3 MB)')}<input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={(event) => uploadAsset('signature', event.target.files?.[0])} className="mt-1 block w-full text-sm" /></label>
-              {setup.school.signature_path && <img src={setup.school.signature_path} alt={t('Principal digital signature')} className="h-16 max-w-48 object-contain" />}
+              <Field label="Principal signature URL" maxLength={500} value={setup.school.principal_signature_url || ''} onChange={(event) => updateSchool('principal_signature_url', event.target.value)} />
+              <label className="block text-sm font-medium text-slate-700">{t('Upload principal digital signature (JPEG, PNG, WebP; max 3 MB)')}<input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={(event) => uploadAsset('principal-signature', event.target.files?.[0])} className="mt-1 block w-full text-sm" /></label>
+              {setup.school.principal_signature_url && <img src={setup.school.principal_signature_url} alt={t('Principal digital signature')} className="h-16 max-w-48 object-contain" />}
+            </div>
+            <div className="space-y-3">
+              <Field label="Vice Principal signature URL" maxLength={500} value={setup.school.vice_principal_signature_url || ''} onChange={(event) => updateSchool('vice_principal_signature_url', event.target.value)} />
+              <label className="block text-sm font-medium text-slate-700">{t('Upload Vice Principal digital signature (JPEG, PNG, WebP; max 3 MB)')}<input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={(event) => uploadAsset('vice-principal-signature', event.target.files?.[0])} className="mt-1 block w-full text-sm" /></label>
+              {setup.school.vice_principal_signature_url && <img src={setup.school.vice_principal_signature_url} alt={t('Vice Principal digital signature')} className="h-16 max-w-48 object-contain" />}
+            </div>
+            <div className="space-y-3">
+              <Field label="Registrar signature URL" maxLength={500} value={setup.school.registrar_signature_url || ''} onChange={(event) => updateSchool('registrar_signature_url', event.target.value)} />
+              <label className="block text-sm font-medium text-slate-700">{t('Upload Registrar digital signature (JPEG, PNG, WebP; max 3 MB)')}<input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={(event) => uploadAsset('registrar-signature', event.target.files?.[0])} className="mt-1 block w-full text-sm" /></label>
+              {setup.school.registrar_signature_url && <img src={setup.school.registrar_signature_url} alt={t('Registrar digital signature')} className="h-16 max-w-48 object-contain" />}
             </div>
           </div>
           <button disabled={busy} onClick={() => {
-            const { school_name, region, zone, wereda, contact_details, logo_path, stamp_path, signature_path } = setup.school
-            doAction(() => request('put', '/setup', { school: { school_name, region, zone, wereda, contact_details, logo_path, stamp_path, signature_path } }), 'School profile saved.')
+            const { school_name, address, region, zone, wereda, contact_details, logo_path, school_stamp_url, principal_signature_url, vice_principal_signature_url, registrar_signature_url } = setup.school
+            doAction(() => request('put', '/setup', { school: { school_name, address, region, zone, wereda, contact_details, logo_path, school_stamp_url, principal_signature_url, vice_principal_signature_url, registrar_signature_url } }), 'School profile saved.')
           }} className="rounded-md bg-primary-800 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{t('Save school profile')}</button>
         </div> : <div className="w-full space-y-6">
           {activeTask === 'system-access' && <>

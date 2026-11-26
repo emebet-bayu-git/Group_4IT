@@ -18,6 +18,7 @@ function OfficialSchoolHeader({ school, name, stampPath, t }) {
       <div className="flex-1 text-center">
         <h1 className="text-xl font-bold uppercase tracking-wide sm:text-2xl">{officialSchool.school_name || t('School')}</h1>
         <p className="mt-1 text-xs text-slate-600"><SchoolAddress school={school} /></p>
+        {(officialSchool.school_code || officialSchool.contact) && <p className="mt-1 text-xs text-slate-600">{[officialSchool.school_code && `${t('School code')}: ${officialSchool.school_code}`, officialSchool.contact].filter(Boolean).join(' · ')}</p>}
         <p className="mt-1 text-xs text-slate-600">{t('Annual Report Card')}</p>
       </div>
       {(stampPath || school.stamp_path) && <img src={stampPath || school.stamp_path} alt={t('Official school stamp')} className="h-16 w-16 shrink-0 object-contain" />}
@@ -25,21 +26,39 @@ function OfficialSchoolHeader({ school, name, stampPath, t }) {
   )
 }
 
-function SignatureLines({ principalName, homeroomTeacherName, t }) {
+function SignatureLines({
+  approverName,
+  approverRole,
+  approverSignaturePath,
+  registrarSignaturePath,
+  homeroomTeacherName,
+  homeroomSignaturePath,
+  approvedAt,
+  schoolStampPath,
+  t,
+}) {
+  const approverTitle = approverRole === 'Vice Principal' ? 'Vice Principal' : 'School Principal'
+  const approvalDate = approvedAt ? new Date(approvedAt).toLocaleDateString() : ''
   return (
-    <div className="mt-12 grid grid-cols-3 gap-5 text-center text-xs">
+    <div className="mt-8 space-y-6 text-xs">
+      <p className="border-t border-slate-400 pt-2">{t('Parent / Guardian name and signature')}: ___________________________________________</p>
+      <div className="grid grid-cols-2 gap-4 text-center sm:grid-cols-4">
       {[
-        ['Homeroom Teacher', homeroomTeacherName],
-        ['Registrar', ''],
-        ['School Principal', principalName],
-      ].map(([label, name]) => (
+        ['Homeroom Teacher', homeroomTeacherName, homeroomSignaturePath],
+        ['Registrar', '', registrarSignaturePath],
+        [approverTitle, approverName, approverSignaturePath],
+        ['School Seal', '', schoolStampPath],
+      ].map(([label, name, signaturePath]) => (
         <div key={label} className="pt-8">
+          {signaturePath && <img src={signaturePath} alt={t('{role} digital signature', { role: t(label) })} className="mx-auto mb-1 h-10 max-w-32 object-contain" />}
           <p className="border-b border-slate-500 pb-1 font-semibold">{name || '\u00a0'}</p>
           <p className="mt-2 font-semibold uppercase">{t(label)}</p>
           <p className="mt-4 border-b border-slate-500 pb-1">&nbsp;</p>
           <p className="mt-1 uppercase">{t('Date')}</p>
         </div>
       ))}
+      </div>
+      <p className="text-right text-[10px] text-slate-600">{t('Approved: {date}', { date: approvalDate || '—' })} · {t('Printed: {date}', { date: new Date().toLocaleDateString() })}</p>
     </div>
   )
 }
@@ -80,20 +99,45 @@ export default function ReportCardView({ onBack }) {
       </div>
 
       {annualReport && <article className="report-document mx-auto max-w-4xl bg-white px-5 py-8 text-slate-900 shadow-panel sm:px-10 sm:py-10">
-        <OfficialSchoolHeader school={school} name={annualReport.approval.schoolName} stampPath={annualReport.approval.stampPath} t={t} />
+        <OfficialSchoolHeader
+          school={{
+            ...school,
+            school_name: annualReport.approval.schoolName || school.school_name,
+            school_code: annualReport.approval.schoolCode || school.school_code,
+            address: annualReport.approval.schoolAddress || school.address,
+            region: annualReport.approval.schoolRegion || school.region,
+            zone: annualReport.approval.schoolZone || school.zone,
+            wereda: annualReport.approval.schoolWereda || school.wereda,
+            contact: annualReport.approval.schoolContact || school.contact,
+            logo_path: annualReport.approval.logoPath || school.logo_path,
+          }}
+          name={annualReport.approval.schoolName}
+          stampPath={annualReport.approval.stampPath || school.school_stamp_url || school.stamp_path}
+          t={t}
+        />
         <div className="mt-5 text-center">
           <h2 className="text-lg font-bold uppercase">{t('Annual Report Card')}</h2>
           <p className="mt-1 text-sm font-semibold text-primary-800">{academicYear}</p>
+          <p className={`mt-2 inline-flex rounded-full px-3 py-1 text-xs font-bold ${['approved_by_principal', 'published'].includes(annualReport.approval.status) ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+            {t(['approved_by_principal', 'published'].includes(annualReport.approval.status) ? 'Officially Approved' : 'Pending approval — not an official document')}
+          </p>
         </div>
         <dl className="mt-5 grid grid-cols-2 border border-slate-400 text-sm sm:grid-cols-4">
           <div className="border-b border-r border-slate-300 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Student name')}</dt><dd className="mt-1 font-bold">{student.name}</dd></div>
           <div className="border-b border-r border-slate-300 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Student ID')}</dt><dd className="mt-1 font-bold">{student.studentNumber || student.id}</dd></div>
           <div className="border-b border-r border-slate-300 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Grade')}</dt><dd className="mt-1 font-bold">{t(annualReport.gradeLevel || semesters[1]?.gradeLevel || student.gradeLevel)}</dd></div>
           <div className="border-b border-slate-300 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Yearly Average')}</dt><dd className="mt-1 font-bold">{Number(annualReport.annualAverage).toFixed(2)}%</dd></div>
+          <div className="border-b border-r border-slate-300 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Sex')}</dt><dd className="mt-1 font-bold">{t(student.sex || '—')}</dd></div>
+          <div className="border-b border-r border-slate-300 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Age')}</dt><dd className="mt-1 font-bold">{student.age ?? '—'}</dd></div>
+          <div className="border-b border-r border-slate-300 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Admission date')}</dt><dd className="mt-1 font-bold">{student.admissionDate ? new Date(student.admissionDate).toLocaleDateString() : '—'}</dd></div>
+          <div className="border-b border-slate-300 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Date of birth')}</dt><dd className="mt-1 font-bold">{student.dateOfBirth ? new Date(student.dateOfBirth).toLocaleDateString() : '—'}</dd></div>
+          <div className="border-b border-slate-300 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Parent / Guardian')}</dt><dd className="mt-1 font-bold">{student.guardianName || '—'}{student.guardianPhone ? ` · ${student.guardianPhone}` : ''}</dd></div>
           <div className="border-r border-slate-300 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Final yearly rank')}</dt><dd className="mt-1 font-bold">{annualReport.sectionRank ?? '—'}</dd></div>
           <div className="border-r border-slate-300 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Promotion status')}</dt><dd className="mt-1 font-bold">{t(annualReport.promotionStatus || '—')}</dd></div>
           <div className="border-r border-slate-300 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Failed subjects')}</dt><dd className="mt-1 font-bold">{annualReport.promotionStatus ? annualReport.failedSubjectCount : '—'}</dd></div>
-          <div className="col-span-2 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Class / Section')}</dt><dd className="mt-1 font-bold">{t(annualReport.sectionName || semesters[1]?.sectionName || '—')}{annualReport.stream ? ` · ${t(annualReport.stream)}` : ''}</dd></div>
+          <div className="col-span-2 border-t border-slate-300 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Class / Section')}</dt><dd className="mt-1 font-bold">{t(annualReport.sectionName || semesters[1]?.sectionName || '—')}{annualReport.stream ? ` · ${t(annualReport.stream)}` : ''}</dd></div>
+          <div className="col-span-2 border-t border-slate-300 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Address')}</dt><dd className="mt-1 font-bold">{student.address || '—'}</dd></div>
+          {student.photoUrl && <div className="border-t border-slate-300 p-3"><dt className="text-xs font-semibold uppercase text-slate-500">{t('Student photo')}</dt><dd className="mt-1"><img src={student.photoUrl} alt={t('Student photo')} className="h-20 w-16 object-cover" /></dd></div>}
         </dl>
         <div className="mt-6 overflow-x-auto">
           <table className="w-full min-w-[560px] border-collapse border border-slate-400 text-sm">
@@ -112,10 +156,15 @@ export default function ReportCardView({ onBack }) {
           </table>
         </div>
         <div className="mt-4 flex justify-end text-sm font-bold">{t('Yearly Average')}: {Number(annualReport.annualAverage).toFixed(2)}%</div>
-        {annualReport.approval.signaturePath && <div className="mt-4 flex justify-end"><img src={annualReport.approval.signaturePath} alt={t('Principal digital signature')} className="h-14 max-w-40 object-contain" /></div>}
         <SignatureLines
-          principalName={annualReport.approval.principalName}
+          approverName={annualReport.approval.approvedByName || annualReport.approval.principalName}
+          approverRole={annualReport.approval.approvedByRole}
+          approverSignaturePath={annualReport.approval.signaturePath}
+          registrarSignaturePath={annualReport.approval.registrarSignaturePath}
           homeroomTeacherName={annualReport.homeroomTeacherName}
+          homeroomSignaturePath={annualReport.approval.homeroomSignaturePath}
+          approvedAt={annualReport.approval.approvedAt}
+          schoolStampPath={annualReport.approval.stampPath}
           t={t}
         />
         {(annualReport.approval.approvalContext || annualReport.approval.delegatedByName) && <div className="mt-5 border-t border-slate-300 pt-3 text-right text-xs text-slate-600">

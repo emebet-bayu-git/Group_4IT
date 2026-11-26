@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { pool } from '../config/db.js'
 import { DEFAULT_TEMPORARY_PASSWORD } from '../utils/accountDefaults.js'
 import { recordActivity } from '../utils/activityLog.js'
+import { normalizeRole } from '../../shared/roles.js'
 
 const directory = path.dirname(fileURLToPath(import.meta.url))
 const studentPhotoDirectory = path.resolve(directory, '../../uploads/students')
@@ -39,7 +40,9 @@ export async function getSystemStatus(_req, res, next) {
     const [rows] = await pool.execute(
       `SELECT setting_key AS settingKey, setting_value AS settingValue
        FROM school_settings
-       WHERE setting_key IN ('is_system_active', 'closure_message')`
+       WHERE setting_key COLLATE utf8mb4_unicode_ci
+         IN ('is_system_active' COLLATE utf8mb4_unicode_ci,
+             'closure_message' COLLATE utf8mb4_unicode_ci)`
     )
     const settings = Object.fromEntries(rows.map((row) => [row.settingKey, row.settingValue]))
     res.json({
@@ -47,7 +50,8 @@ export async function getSystemStatus(_req, res, next) {
       closureMessage: settings.closure_message || '',
     })
   } catch (error) {
-    next(error)
+    console.error('Unable to load System Admin status:', { code: error.code, message: error.message })
+    return next(error)
   }
 }
 
@@ -92,7 +96,9 @@ export async function toggleSystemStatus(req, res, next) {
 }
 
 export async function getSystemAccess(req, res, next) {
-  if (req.user.role === 'Super Admin') return res.json({ isSuperAdmin: true, role: req.user.role, permissions })
+  const role = normalizeRole(req.user.role)
+  if (role === 'Super Admin') return res.json({ isSuperAdmin: true, role, permissions })
+  if (!role) return res.status(403).json({ message: 'A supported workspace role is required.' })
   try {
     const [rows] = await pool.execute(
       `SELECT permissions FROM admin_delegations
@@ -109,8 +115,11 @@ export async function getSystemAccess(req, res, next) {
         continue
       }
     }
-    return res.json({ isSuperAdmin: false, role: req.user.role, permissions: [...granted] })
-  } catch (error) { return next(error) }
+    return res.json({ isSuperAdmin: false, role, permissions: [...granted] })
+  } catch (error) {
+    console.error('Unable to load administrative access:', { code: error.code, message: error.message })
+    return next(error)
+  }
 }
 
 async function getAssignedSchoolId(userId) {
@@ -287,13 +296,17 @@ function isProtectedDefaultAdminUser(user) {
 export async function listUsers(req, res, next) {
   try {
     let rows
-    if (req.user.role === 'School Admin') {
+    const role = normalizeRole(req.user.role)
+    if (!['Super Admin', 'School Admin'].includes(role)) {
+      return res.status(403).json({ message: 'This action requires a Super Admin or School Admin role.' })
+    }
+    if (role === 'School Admin') {
       const schoolId = await getAssignedSchoolId(req.user.id)
       if (!validId(schoolId)) {
         return res.status(403).json({ message: 'Your account is not assigned to a school. Contact a Super Admin.' })
       }
       ;[rows] = await pool.execute(
-        `SELECT u.id, u.full_name AS name, u.email, u.role, u.previous_role AS previousRole,
+        `SELECT u.id, u.full_name AS name, u.email, u.role,
                 u.grade_level AS gradeLevel,
                 u.is_active AS isActive, u.failed_login_attempts AS failedLoginAttempts,
                 u.locked_until AS lockedUntil, u.created_at AS createdAt,
@@ -314,16 +327,27 @@ export async function listUsers(req, res, next) {
                 is_active AS isActive, failed_login_attempts AS failedLoginAttempts,
                 locked_until AS lockedUntil, created_at AS createdAt
          FROM users
-         WHERE role = 'School Admin'
+         WHERE role COLLATE utf8mb4_unicode_ci = 'School Admin' COLLATE utf8mb4_unicode_ci
          ORDER BY id DESC
          LIMIT 500`
       )
     }
-    if (req.user.role === 'School Admin' && rows.length) {
+    if (role === 'School Admin' && rows.length) {
       const placeholders = rows.map(() => '?').join(', ')
       const [roleRows] = await pool.execute(
-        `SELECT user_id AS userId, role FROM user_roles
-         WHERE is_active = TRUE AND user_id IN (${placeholders})`,
+        `SELECT assignedRole.user_id AS userId, assignedRole.role
+         FROM user_roles assignedRole
+         JOIN users account ON account.id = assignedRole.user_id
+         WHERE assignedRole.is_active = TRUE
+           AND assignedRole.user_id IN (${placeholders})
+           AND NOT (
+             account.previous_role IS NOT NULL
+             AND assignedRole.role COLLATE utf8mb4_unicode_ci
+               = account.previous_role COLLATE utf8mb4_unicode_ci
+             AND assignedRole.role COLLATE utf8mb4_unicode_ci
+               <> account.role COLLATE utf8mb4_unicode_ci
+             AND assignedRole.assigned_by IS NULL
+           )`,
         rows.map(({ id }) => id)
       )
       const rolesByUser = new Map()
@@ -334,11 +358,14 @@ export async function listUsers(req, res, next) {
       }
       return res.json(rows.map((user) => ({
         ...user,
-        roles: [...new Set([user.role, user.previousRole, ...(rolesByUser.get(Number(user.id)) || [])].filter(Boolean))],
+        assignedRoles: [...new Set([user.role, ...(rolesByUser.get(Number(user.id)) || [])].filter(Boolean))],
       })))
     }
     res.json(rows)
-  } catch (error) { next(error) }
+  } catch (error) {
+    console.error('Unable to list administrative users:', { code: error.code, message: error.message })
+    return next(error)
+  }
 }
 
 export async function listSchoolAdmins(_req, res, next) {
@@ -348,7 +375,7 @@ export async function listSchoolAdmins(_req, res, next) {
               is_active AS isActive, failed_login_attempts AS failedLoginAttempts,
               locked_until AS lockedUntil, created_at AS createdAt
        FROM users
-       WHERE role = 'School Admin'
+       WHERE role COLLATE utf8mb4_unicode_ci = 'School Admin' COLLATE utf8mb4_unicode_ci
        ORDER BY id DESC
        LIMIT 500`
     )
@@ -363,7 +390,8 @@ export async function listSchoolAdmins(_req, res, next) {
        FROM users u
        LEFT JOIN school_admin_assignments saa ON saa.user_id = u.id
        LEFT JOIN schools s ON s.id = COALESCE(saa.school_id, u.school_id)
-       WHERE u.role = 'School Admin' AND u.id IN (${placeholders})
+       WHERE u.role COLLATE utf8mb4_unicode_ci = 'School Admin' COLLATE utf8mb4_unicode_ci
+         AND u.id IN (${placeholders})
        ORDER BY s.name, s.id`,
       ids
     )
@@ -390,7 +418,8 @@ export async function listSchoolAdmins(_req, res, next) {
       assignedSchools: schoolsByUser.get(row.id) || [],
     })))
   } catch (error) {
-    next(error)
+    console.error('Unable to list School Admin accounts:', { code: error.code, message: error.message })
+    return next(error)
   }
 }
 
@@ -1006,7 +1035,7 @@ export async function assignStaffLeadershipRole(req, res, next) {
       'SELECT role FROM user_roles WHERE user_id = ? AND is_active = TRUE',
       [id]
     )
-    const targetRoles = new Set([target.role, target.previousRole, ...existingRoles.map(({ role }) => role)].filter(Boolean))
+    const targetRoles = new Set([target.role, ...existingRoles.map(({ role }) => role)].filter(Boolean))
     if (isProtectedDefaultAdminUser(target) || !target.isActive || Number(target.schoolId) !== Number(schoolId)
       || ![...targetRoles].some((assignedRole) => eligibleStaffRoles.includes(assignedRole) || assignedRole === 'Headmaster')) {
       return res.status(403).json({ message: 'You can only assign leadership roles to staff in your own school.' })
@@ -1079,14 +1108,6 @@ export async function assignStaffLeadershipRole(req, res, next) {
            ON DUPLICATE KEY UPDATE is_active = TRUE`,
           [id, target.role, req.user.id]
         )
-        if (target.previousRole) {
-          await connection.execute(
-            `INSERT INTO user_roles (user_id, role, is_active, assigned_by)
-             VALUES (?, ?, TRUE, ?)
-             ON DUPLICATE KEY UPDATE is_active = TRUE`,
-            [id, target.previousRole, req.user.id]
-          )
-        }
       } else {
         await connection.execute(
           `UPDATE user_roles SET is_active = FALSE, assigned_by = ?
@@ -1211,20 +1232,25 @@ export async function getSystemOverview(_req, res, next) {
        LEFT JOIN (
          SELECT membership.school_id,
                 COUNT(*) AS totalUsers,
-                SUM(account.role = 'Teacher' AND account.is_active = TRUE) AS totalActiveTeachers,
+                SUM(account.role COLLATE utf8mb4_unicode_ci = 'Teacher' COLLATE utf8mb4_unicode_ci
+                  AND account.is_active = TRUE) AS totalActiveTeachers,
                 GROUP_CONCAT(
-                  DISTINCT CASE WHEN account.role = 'School Admin' THEN account.full_name END
+                  DISTINCT CASE WHEN account.role COLLATE utf8mb4_unicode_ci
+                    = 'School Admin' COLLATE utf8mb4_unicode_ci THEN account.full_name END
                   ORDER BY account.full_name SEPARATOR ', '
                 ) AS schoolAdmins
          FROM (
            SELECT account.school_id, account.id AS user_id
            FROM users account
-           WHERE account.school_id IS NOT NULL AND account.role <> 'Super Admin'
+           WHERE account.school_id IS NOT NULL
+             AND LOWER(REPLACE(REPLACE(account.role, '_', ' '), '-', ' ')) COLLATE utf8mb4_unicode_ci
+               NOT IN ('super admin' COLLATE utf8mb4_unicode_ci, 'system admin' COLLATE utf8mb4_unicode_ci)
            UNION
            SELECT assignment.school_id, assignment.user_id
            FROM school_admin_assignments assignment
            JOIN users assigned_admin ON assigned_admin.id = assignment.user_id
-             AND assigned_admin.role = 'School Admin'
+             AND assigned_admin.role COLLATE utf8mb4_unicode_ci
+               = 'School Admin' COLLATE utf8mb4_unicode_ci
          ) membership
          JOIN users account ON account.id = membership.user_id
          GROUP BY membership.school_id
@@ -1232,7 +1258,7 @@ export async function getSystemOverview(_req, res, next) {
        LEFT JOIN (
          SELECT school_id, COUNT(*) AS totalRegisteredStudents
          FROM students
-         WHERE status <> 'Archived'
+         WHERE status COLLATE utf8mb4_unicode_ci <> 'Archived' COLLATE utf8mb4_unicode_ci
          GROUP BY school_id
        ) student_stats ON student_stats.school_id = school.id
        LEFT JOIN (
@@ -1274,6 +1300,7 @@ export async function getSystemOverview(_req, res, next) {
       semester: formatSemesterName(row.semester),
     })))
   } catch (error) {
+    console.error('Unable to load System Admin overview:', { code: error.code, message: error.message })
     return next(error)
   }
 }
@@ -1388,8 +1415,11 @@ export async function getSetup(req, res, next) {
     let school
     if (isSchoolAdmin) {
       const [rows] = await pool.execute(
-        `SELECT id AS school_id, name AS school_name, code AS school_code, region, zone, wereda,
-                contact_details, contact, stamp_path, logo_path, signature_path
+        `SELECT id AS school_id, name AS school_name, code AS school_code, address, region, zone, wereda,
+                contact_details, contact,
+                COALESCE(school_stamp_url, stamp_path, stamp_url) AS school_stamp_url,
+                logo_path, COALESCE(principal_signature_url, signature_path) AS principal_signature_url,
+                vice_principal_signature_url, registrar_signature_url
          FROM schools WHERE id = ? LIMIT 1`,
         [schoolId]
       )
@@ -1424,8 +1454,8 @@ export async function saveSetup(req, res, next) {
   }
   const isSchoolAdmin = req.user.role === 'School Admin'
   const allowedSettings = isSchoolAdmin
-    ? ['school_name', 'region', 'zone', 'wereda', 'contact_details', 'contact', 'stamp_path', 'logo_path', 'signature_path']
-    : ['school_id', 'region', 'wereda', 'school_name', 'stamp_path', 'logo_path']
+    ? ['school_name', 'address', 'region', 'zone', 'wereda', 'contact_details', 'contact', 'school_stamp_url', 'stamp_path', 'logo_path', 'signature_path', 'principal_signature_url', 'vice_principal_signature_url', 'registrar_signature_url']
+    : ['school_id', 'school_name', 'address', 'region', 'wereda', 'stamp_path', 'school_stamp_url', 'logo_path', 'signature_path', 'principal_signature_url', 'vice_principal_signature_url', 'registrar_signature_url']
   if (Object.entries(school).some(([key, value]) => !allowedSettings.includes(key)
     || typeof value !== 'string' || value.length > 1000)) {
     return res.status(400).json({ message: 'Invalid school metadata.' })
@@ -1434,9 +1464,10 @@ export async function saveSetup(req, res, next) {
     && (!school.school_name.trim() || school.school_name.length > 150)) {
     return res.status(400).json({ message: 'School name is required and must be at most 150 characters.' })
   }
-  if (isSchoolAdmin && (['region', 'zone', 'wereda'].some((key) => (school[key] || '').length > 100)
+  if (isSchoolAdmin && ((school.address || '').length > 255
+    || ['region', 'zone', 'wereda'].some((key) => (school[key] || '').length > 100)
     || ['contact', 'contact_details'].some((key) => (school[key] || '').length > 255)
-    || ['stamp_path', 'logo_path', 'signature_path'].some((key) => (school[key] || '').length > 500))) {
+    || ['school_stamp_url', 'stamp_path', 'logo_path', 'signature_path', 'principal_signature_url', 'vice_principal_signature_url', 'registrar_signature_url'].some((key) => (school[key] || '').length > 500))) {
     return res.status(400).json({ message: 'School metadata exceeds the allowed field lengths.' })
   }
   let connection
@@ -1494,6 +1525,7 @@ export async function saveSetup(req, res, next) {
         schoolValues.push(value)
       }
       addSchoolUpdate('school_name', 'name')
+      addSchoolUpdate('address', 'address')
       addSchoolUpdate('region', 'region')
       addSchoolUpdate('zone', 'zone')
       addSchoolUpdate('wereda', 'wereda')
@@ -1506,13 +1538,21 @@ export async function saveSetup(req, res, next) {
         schoolUpdates.push('logo_path = ?', 'logo_url = ?')
         schoolValues.push(school.logo_path, school.logo_path)
       }
-      if (Object.hasOwn(school, 'stamp_path')) {
-        schoolUpdates.push('stamp_path = ?', 'stamp_url = ?')
-        schoolValues.push(school.stamp_path, school.stamp_path)
+      if (Object.hasOwn(school, 'school_stamp_url') || Object.hasOwn(school, 'stamp_path')) {
+        const stampPath = school.school_stamp_url ?? school.stamp_path ?? ''
+        schoolUpdates.push('school_stamp_url = ?', 'stamp_path = ?', 'stamp_url = ?')
+        schoolValues.push(stampPath, stampPath, stampPath)
       }
-      if (Object.hasOwn(school, 'signature_path')) {
-        schoolUpdates.push('signature_path = ?')
-        schoolValues.push(school.signature_path)
+      if (Object.hasOwn(school, 'principal_signature_url') || Object.hasOwn(school, 'signature_path')) {
+        const signaturePath = school.principal_signature_url ?? school.signature_path ?? ''
+        schoolUpdates.push('principal_signature_url = ?', 'signature_path = ?')
+        schoolValues.push(signaturePath, signaturePath)
+      }
+      for (const [key, column] of [
+        ['vice_principal_signature_url', 'vice_principal_signature_url'],
+        ['registrar_signature_url', 'registrar_signature_url'],
+      ]) {
+        addSchoolUpdate(key, column)
       }
       if (schoolUpdates.length) {
         await connection.execute(
@@ -1550,11 +1590,21 @@ export async function saveSetup(req, res, next) {
 
 export async function uploadSchoolAsset(req, res, next) {
   const assetType = req.body?.assetType
-  if (!req.file || !['logo', 'stamp', 'signature'].includes(assetType)) {
-    if (req.file) await fs.unlink(req.file.path)
-    return res.status(400).json({ message: 'Select a school logo, official stamp, or principal signature image.' })
+  const assetColumns = {
+    logo: ['logo_path', 'logo_url'],
+    stamp: ['school_stamp_url', 'stamp_path', 'stamp_url'],
+    signature: ['principal_signature_url', 'signature_path'],
+    'principal-signature': ['principal_signature_url', 'signature_path'],
+    'vice-principal-signature': ['vice_principal_signature_url'],
+    'registrar-signature': ['registrar_signature_url'],
   }
-  const settingKey = assetType === 'logo' ? 'logo_path' : assetType === 'stamp' ? 'stamp_path' : 'signature_path'
+  if (!req.file || !Object.hasOwn(assetColumns, assetType)) {
+    if (req.file) await fs.unlink(req.file.path)
+    return res.status(400).json({ message: 'Select a school logo, official stamp, or authorized school signature image.' })
+  }
+  const settingKey = assetType === 'logo' ? 'logo_path'
+    : assetType === 'stamp' ? 'school_stamp_url'
+      : assetColumns[assetType][0]
   const publicPath = `/uploads/school-assets/${req.file.filename}`
   try {
     if (req.user.role === 'School Admin') {
@@ -1563,11 +1613,10 @@ export async function uploadSchoolAsset(req, res, next) {
         await fs.unlink(req.file.path)
         return res.status(403).json({ message: 'Your account is not assigned to a school.' })
       }
-      const columns = assetType === 'logo' ? ['logo_path', 'logo_url']
-        : assetType === 'stamp' ? ['stamp_path', 'stamp_url'] : ['signature_path']
+      const columns = assetColumns[assetType]
       const [result] = await pool.execute(
-        `UPDATE schools SET ${columns[0]} = ?${columns[1] ? `, ${columns[1]} = ?` : ''} WHERE id = ?`,
-        columns[1] ? [publicPath, publicPath, schoolId] : [publicPath, schoolId]
+        `UPDATE schools SET ${columns.map((column) => `${column} = ?`).join(', ')} WHERE id = ?`,
+        [...columns.map(() => publicPath), schoolId]
       )
       if (!result.affectedRows) {
         await fs.unlink(req.file.path)

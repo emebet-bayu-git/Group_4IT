@@ -17,6 +17,7 @@ import PasswordResetPage from './pages/PasswordResetPage.jsx'
 import MainLayout from './components/MainLayout.jsx'
 import { AcademicProvider } from './contexts/AcademicContext.jsx'
 import { I18nProvider } from './i18n/I18nContext.jsx'
+import { normalizeRole } from '../../shared/roles.js'
 import { toast, Toaster } from 'react-hot-toast'
 import { AlertTriangle, CheckCircle, XCircle } from 'lucide-react'
 
@@ -36,6 +37,47 @@ function readPublicView() {
 function AppContent() {
   const [authUser, setAuthUser] = useState(readSessionUser)
   const [publicView, setPublicView] = useState(readPublicView)
+  const [assignedRolesVerified, setAssignedRolesVerified] = useState(false)
+
+  useEffect(() => {
+    if (!authUser || authUser.mustChangePassword || assignedRolesVerified) return undefined
+    let active = true
+    axios.get('/api/auth/me', {
+      headers: { Authorization: `Bearer ${readSessionToken()}` },
+    }).then(({ data }) => {
+      const role = normalizeRole(data.role)
+      const effectiveRoles = Array.isArray(data.effectiveRoles)
+        ? [...new Set(data.effectiveRoles.map(normalizeRole).filter(Boolean))]
+        : []
+      if (!role
+        || !Array.isArray(data.effectiveRoles)
+        || data.effectiveRoles.some((assignedRole) => !normalizeRole(assignedRole))
+        || !effectiveRoles.includes(role)) {
+        throw new Error('Invalid authenticated role assignments.')
+      }
+      if (!active) return
+      updateSessionRole(role, effectiveRoles)
+      setAuthUser((current) => current && ({
+        ...current,
+        role,
+        systemRole: role,
+        effectiveRoles,
+        assignedRoles: effectiveRoles,
+        name: data.name || current.name,
+        identifier: String(data.id || current.identifier),
+      }))
+      setAssignedRolesVerified(true)
+    }).catch((error) => {
+      if (!active) return
+      if (error.response?.status === 401) {
+        clearSession()
+        setAuthUser(null)
+        return
+      }
+      toast.error(error.response?.data?.message || error.message || 'Unable to verify assigned workspace roles.')
+    })
+    return () => { active = false }
+  }, [authUser?.identifier, authUser?.mustChangePassword, assignedRolesVerified])
 
   useEffect(() => {
     const handlePopState = () => setPublicView(readPublicView())
@@ -48,23 +90,30 @@ function AppContent() {
       identifier: credentials.identifier,
       password: credentials.password,
     })
-    if (!data.token || !['Super Admin', 'School Admin', 'Registrar', 'Teacher', 'Student', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader'].includes(data.role)) {
+    const role = normalizeRole(data.role)
+    const effectiveRoles = Array.isArray(data.effectiveRoles)
+      ? [...new Set(data.effectiveRoles.map(normalizeRole).filter(Boolean))]
+      : []
+    if (!data.token || !role) {
       throw new Error('Invalid authentication response.')
     }
-    const roles = Array.isArray(data.roles) && data.roles.length ? data.roles : [data.role]
-    if (!roles.every((role) => ['Super Admin', 'School Admin', 'Registrar', 'Teacher', 'Student', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader'].includes(role))) {
+    if (!Array.isArray(data.effectiveRoles)
+      || data.effectiveRoles.some((assignedRole) => !normalizeRole(assignedRole))
+      || !effectiveRoles.includes(role)) {
       throw new Error('Invalid authentication response.')
     }
     const user = {
-      role: data.role,
-      systemRole: data.systemRole,
-      roles,
+      role,
+      systemRole: normalizeRole(data.systemRole) || role,
+      effectiveRoles,
+      assignedRoles: effectiveRoles,
       name: data.name,
       identifier: data.identifier || credentials.identifier,
       avatarPath: data.avatarPath || '',
       mustChangePassword: Boolean(data.mustChangePassword),
     }
     setAuthUser(user)
+    setAssignedRolesVerified(true)
     return { ...data, ...user }
   }
 
@@ -72,12 +121,26 @@ function AppContent() {
     const { data } = await axios.post('/api/auth/activate-role', { role }, {
       headers: { Authorization: `Bearer ${readSessionToken()}` },
     })
-    if (!data.token || data.role !== role || !Array.isArray(data.roles) || !data.roles.includes(role)) {
+    const activeRole = normalizeRole(data.role)
+    const effectiveRoles = Array.isArray(data.effectiveRoles)
+      ? [...new Set(data.effectiveRoles.map(normalizeRole).filter(Boolean))]
+      : []
+    if (!data.token || activeRole !== normalizeRole(role)
+      || !Array.isArray(data.effectiveRoles)
+      || data.effectiveRoles.some((assignedRole) => !normalizeRole(assignedRole))
+      || !effectiveRoles.includes(activeRole)) {
       throw new Error('Invalid role switch response.')
     }
     updateSessionToken(data.token)
-    updateSessionRole(data.role, data.roles)
-    setAuthUser((current) => ({ ...current, role: data.role, systemRole: data.role, roles: data.roles }))
+    updateSessionRole(activeRole, effectiveRoles)
+    setAuthUser((current) => ({
+      ...current,
+      role: activeRole,
+      systemRole: activeRole,
+      effectiveRoles,
+      assignedRoles: effectiveRoles,
+    }))
+    setAssignedRolesVerified(true)
   }
 
   const logout = async () => {
@@ -106,6 +169,11 @@ function AppContent() {
         }}
         onLogout={logout}
       />
+    }
+    if (!assignedRolesVerified) {
+      return <main className="grid min-h-screen place-items-center bg-slate-50 p-6">
+        <p role="status" className="text-sm font-medium text-slate-600">Verifying your assigned workspace roles…</p>
+      </main>
     }
     return (
       <AcademicProvider key={`${authUser.identifier}-${authUser.role}`} user={authUser}>
