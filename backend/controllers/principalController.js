@@ -5,7 +5,12 @@ async function getPrincipalSchoolId(userId) {
   const [[principal]] = await pool.execute(
     `SELECT school_id AS schoolId
      FROM users
-     WHERE id = ? AND role = 'Principal' AND is_active = TRUE
+     WHERE id = ? AND is_active = TRUE
+       AND (role = 'Principal' OR EXISTS (
+         SELECT 1 FROM user_roles assignedRole
+         WHERE assignedRole.user_id = users.id
+           AND assignedRole.role = 'Principal' AND assignedRole.is_active = TRUE
+       ))
      LIMIT 1`,
     [userId]
   )
@@ -105,7 +110,7 @@ async function getAnnualPromotionStudents(schoolId) {
        ON firstSummary.school_id = secondSummary.school_id
        AND firstSummary.student_id = secondSummary.student_id
        AND firstSummary.academic_year_id = secondSummary.academic_year_id
-       AND firstSummary.grade_level = secondSummary.grade_level
+       AND firstSummary.grade_level COLLATE utf8mb4_unicode_ci = secondSummary.grade_level COLLATE utf8mb4_unicode_ci
      JOIN academic_terms firstTerm ON firstTerm.id = firstSummary.term_id
        AND firstTerm.school_id = firstSummary.school_id
        AND LOWER(REPLACE(firstTerm.name, ' ', '')) IN ('semester1', 'term1', 'semister1')
@@ -165,7 +170,8 @@ async function getAnnualPromotionStudents(schoolId) {
        ON assignment.id = grade.assignment_id AND assignment.school_id = grade.school_id
        AND assignment.section_id = summary.section_id
      LEFT JOIN school_subjects subject
-       ON subject.school_id = assignment.school_id AND subject.name = assignment.subject
+       ON subject.school_id = assignment.school_id
+       AND subject.name COLLATE utf8mb4_unicode_ci = assignment.subject COLLATE utf8mb4_unicode_ci
      WHERE grade.school_id = ? AND grade.academic_year_id IN (${yearPlaceholders})`,
     [schoolId, ...academicYearIds]
   )
@@ -258,7 +264,8 @@ async function getSemesterPromotionStudents(schoolId, semesterMode) {
      JOIN users account ON account.id = student.user_id
        AND account.school_id = student.school_id AND account.role = 'Student'
      LEFT JOIN school_subjects subject
-       ON subject.school_id = assignment.school_id AND subject.name = assignment.subject
+       ON subject.school_id = assignment.school_id
+       AND subject.name COLLATE utf8mb4_unicode_ci = assignment.subject COLLATE utf8mb4_unicode_ci
      WHERE grade.school_id = ?
      ORDER BY year.start_date DESC, section.grade_level, section.section_name,
        student.full_name, assignment.subject`,

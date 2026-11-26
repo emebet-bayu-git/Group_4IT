@@ -11,6 +11,7 @@ import { recordActivity } from '../utils/activityLog.js'
 const directory = path.dirname(fileURLToPath(import.meta.url))
 const studentPhotoDirectory = path.resolve(directory, '../../uploads/students')
 const roles = ['Super Admin', 'School Admin', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader', 'Teacher', 'Student']
+const singleHolderLeadershipRoles = ['Principal', 'Vice Principal', 'Supervisor']
 const permissions = ['users', 'setup', 'security', 'health', 'delegations', 'archive']
 
 async function getAssignedClassCount(executor, teacherId, schoolId) {
@@ -237,6 +238,20 @@ function validId(value) {
   return /^\d+$/.test(String(value)) && Number(value) > 0 && Number.isSafeInteger(Number(value))
 }
 
+async function findOtherActiveLeadershipHolder(executor, schoolId, role, excludedUserId) {
+  const [[holder]] = await executor.execute(
+    `SELECT DISTINCT staff.id, staff.full_name AS name
+     FROM users staff
+     LEFT JOIN user_roles assignedRole
+       ON assignedRole.user_id = staff.id AND assignedRole.role = ? AND assignedRole.is_active = TRUE
+     WHERE staff.school_id = ? AND staff.is_active = TRUE AND staff.id <> ?
+       AND (staff.role = ? OR staff.previous_role = ? OR assignedRole.user_id IS NOT NULL)
+     LIMIT 1`,
+    [role, schoolId, excludedUserId, role, role]
+  )
+  return holder
+}
+
 function validDate(value) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value))) return false
   const date = new Date(`${value}T00:00:00Z`)
@@ -278,7 +293,8 @@ export async function listUsers(req, res, next) {
         return res.status(403).json({ message: 'Your account is not assigned to a school. Contact a Super Admin.' })
       }
       ;[rows] = await pool.execute(
-        `SELECT u.id, u.full_name AS name, u.email, u.role, u.grade_level AS gradeLevel,
+        `SELECT u.id, u.full_name AS name, u.email, u.role, u.previous_role AS previousRole,
+                u.grade_level AS gradeLevel,
                 u.is_active AS isActive, u.failed_login_attempts AS failedLoginAttempts,
                 u.locked_until AS lockedUntil, u.created_at AS createdAt,
                 (SELECT COUNT(DISTINCT section_id) FROM teacher_class_assignments
@@ -302,6 +318,24 @@ export async function listUsers(req, res, next) {
          ORDER BY id DESC
          LIMIT 500`
       )
+    }
+    if (req.user.role === 'School Admin' && rows.length) {
+      const placeholders = rows.map(() => '?').join(', ')
+      const [roleRows] = await pool.execute(
+        `SELECT user_id AS userId, role FROM user_roles
+         WHERE is_active = TRUE AND user_id IN (${placeholders})`,
+        rows.map(({ id }) => id)
+      )
+      const rolesByUser = new Map()
+      for (const row of roleRows) {
+        const roles = rolesByUser.get(Number(row.userId)) || []
+        roles.push(row.role)
+        rolesByUser.set(Number(row.userId), roles)
+      }
+      return res.json(rows.map((user) => ({
+        ...user,
+        roles: [...new Set([user.role, user.previousRole, ...(rolesByUser.get(Number(user.id)) || [])].filter(Boolean))],
+      })))
     }
     res.json(rows)
   } catch (error) { next(error) }
@@ -832,7 +866,7 @@ export async function updateUser(req, res, next) {
     return res.status(400).json({ message: 'You cannot change your own role or disable your own account.' })
   }
   try {
-    const [targets] = await pool.execute('SELECT id, full_name AS name, role, email, school_id AS schoolId FROM users WHERE id = ? LIMIT 1', [id])
+    const [targets] = await pool.execute('SELECT id, full_name AS name, role, previous_role AS previousRole, email, school_id AS schoolId FROM users WHERE id = ? LIMIT 1', [id])
     if (!targets.length) return res.status(404).json({ message: 'User not found.' })
     if (isProtectedDefaultAdminUser(targets[0])) {
       return res.status(403).json({ message: 'The default Super Admin account is protected and cannot be modified.' })
@@ -840,14 +874,15 @@ export async function updateUser(req, res, next) {
     if (req.user.role === 'Super Admin' && role !== undefined) {
       return res.status(403).json({ message: 'Super Admins may create School Admin accounts; staff roles must be assigned through School Admin workflows.' })
     }
+    let assignedSchoolId = null
     if (req.user.role === 'School Admin') {
       if (role === undefined || isActive !== undefined
         || !['Principal', 'Vice Principal', 'Supervisor', 'Registrar'].includes(role)
         || !['Teacher', 'Registrar'].includes(targets[0].role)) {
         return res.status(403).json({ message: 'School Admins may assign leadership roles only to teachers and registrars.' })
       }
-      const schoolId = await getAssignedSchoolId(req.user.id)
-      if (!validId(schoolId) || Number(targets[0].schoolId) !== Number(schoolId)) {
+      assignedSchoolId = await getAssignedSchoolId(req.user.id)
+      if (!validId(assignedSchoolId) || Number(targets[0].schoolId) !== Number(assignedSchoolId)) {
         return res.status(403).json({ message: 'You can only manage staff assigned to your school.' })
       }
     }
@@ -864,7 +899,8 @@ export async function updateUser(req, res, next) {
     }
     const assignments = []
     const values = []
-    if (role !== undefined) { assignments.push('role = ?'); values.push(role) }
+    const additiveSchoolRole = req.user.role === 'School Admin' && role !== undefined
+    if (role !== undefined && !additiveSchoolRole) { assignments.push('role = ?'); values.push(role) }
     if (isActive !== undefined) {
       assignments.push('is_active = ?')
       assignments.push('token_version = token_version + 1')
@@ -875,7 +911,50 @@ export async function updateUser(req, res, next) {
     const connection = await pool.getConnection()
     try {
       await connection.beginTransaction()
-      await connection.execute(`UPDATE users SET ${assignments.join(', ')} WHERE id = ?`, values)
+      const schoolIdForRoleChecks = assignedSchoolId || targets[0].schoolId
+      const rolesToCheck = new Set(
+        additiveSchoolRole && singleHolderLeadershipRoles.includes(role) ? [role] : []
+      )
+      if (isActive === true && validId(schoolIdForRoleChecks)) {
+        const [targetRoleRows] = await connection.execute(
+          'SELECT role FROM user_roles WHERE user_id = ? AND is_active = TRUE',
+          [id]
+        )
+        for (const assignedRole of [targets[0].role, targets[0].previousRole, ...targetRoleRows.map(({ role: assignedRole }) => assignedRole)]) {
+          if (singleHolderLeadershipRoles.includes(assignedRole)) rolesToCheck.add(assignedRole)
+        }
+      }
+      if (rolesToCheck.size && validId(schoolIdForRoleChecks)) {
+        await connection.execute('SELECT id FROM schools WHERE id = ? FOR UPDATE', [schoolIdForRoleChecks])
+        for (const roleToCheck of rolesToCheck) {
+          const holder = await findOtherActiveLeadershipHolder(connection, schoolIdForRoleChecks, roleToCheck, Number(id))
+          if (holder) {
+            await connection.rollback()
+            return res.status(409).json({
+              message: 'This role is already assigned',
+              code: 'ROLE_ALREADY_ASSIGNED',
+              assignedTo: { id: holder.id, name: holder.name },
+            })
+          }
+        }
+      }
+      if (assignments.length) {
+        await connection.execute(`UPDATE users SET ${assignments.join(', ')} WHERE id = ?`, values)
+      }
+      if (additiveSchoolRole) {
+        await connection.execute(
+          `INSERT INTO user_roles (user_id, role, is_active, assigned_by)
+           VALUES (?, ?, TRUE, ?)
+           ON DUPLICATE KEY UPDATE is_active = TRUE, assigned_by = VALUES(assigned_by), assigned_at = CURRENT_TIMESTAMP`,
+          [id, role, req.user.id]
+        )
+        await connection.execute(
+          `INSERT INTO user_roles (user_id, role, is_active, assigned_by)
+           VALUES (?, ?, TRUE, ?)
+           ON DUPLICATE KEY UPDATE is_active = TRUE`,
+          [id, targets[0].role, req.user.id]
+        )
+      }
       if (role !== undefined) {
         await connection.execute(
           `INSERT INTO activity_logs (actor_id, actor_role, ip_address, action, module, details)
@@ -901,11 +980,13 @@ export async function assignStaffLeadershipRole(req, res, next) {
   const { id } = req.params
   const requestedRole = req.body?.role
   const role = requestedRole === 'Headmaster' ? 'Principal' : requestedRole
+  const reassign = req.body?.reassign
   const leadershipRoles = ['Principal', 'Vice Principal', 'Supervisor', 'Registrar']
   const removableRole = 'Teacher'
   const assignableRoles = [...leadershipRoles, removableRole]
   const eligibleStaffRoles = ['Teacher', 'Registrar', ...leadershipRoles]
-  if (!validId(id) || !assignableRoles.includes(role === 'Headmaster' ? 'Principal' : role)) {
+  if (!validId(id) || !assignableRoles.includes(role === 'Headmaster' ? 'Principal' : role)
+    || (reassign !== undefined && typeof reassign !== 'boolean')) {
     return res.status(400).json({ message: 'Select a valid leadership role and staff member.' })
   }
 
@@ -916,46 +997,112 @@ export async function assignStaffLeadershipRole(req, res, next) {
     }
 
     const [targets] = await pool.execute(
-      'SELECT id, full_name AS name, role, previous_role AS previousRole, email, school_id AS schoolId FROM users WHERE id = ? LIMIT 1',
+      'SELECT id, full_name AS name, role, previous_role AS previousRole, email, school_id AS schoolId, is_active AS isActive FROM users WHERE id = ? LIMIT 1',
       [id]
     )
     if (!targets.length) return res.status(404).json({ message: 'Staff member not found.' })
     const target = targets[0]
-    if (isProtectedDefaultAdminUser(target) || Number(target.schoolId) !== Number(schoolId)
-      || !eligibleStaffRoles.includes(target.role) && target.role !== 'Headmaster') {
+    const [existingRoles] = await pool.execute(
+      'SELECT role FROM user_roles WHERE user_id = ? AND is_active = TRUE',
+      [id]
+    )
+    const targetRoles = new Set([target.role, target.previousRole, ...existingRoles.map(({ role }) => role)].filter(Boolean))
+    if (isProtectedDefaultAdminUser(target) || !target.isActive || Number(target.schoolId) !== Number(schoolId)
+      || ![...targetRoles].some((assignedRole) => eligibleStaffRoles.includes(assignedRole) || assignedRole === 'Headmaster')) {
       return res.status(403).json({ message: 'You can only assign leadership roles to staff in your own school.' })
     }
 
-    const leadershipRoleNames = ['Principal', 'Vice Principal', 'Supervisor', 'Registrar', 'Headmaster']
-    if (role !== 'Teacher' && leadershipRoleNames.includes(target.role)) {
-      return res.status(409).json({
-        message: 'Remove the staff member’s current leadership role before assigning a new role.',
-      })
-    }
-    if (role !== 'Teacher') {
-      const assignedClassCount = await getAssignedClassCount(pool, id, schoolId)
-      if (role !== 'Unit Leader' && assignedClassCount > 0) {
-        return res.status(409).json({
-          message: 'Remove all class and grade assignments before assigning this leadership role.',
-        })
-      }
-    }
-
     const connection = await pool.getConnection()
+    let reassignedFrom = null
     try {
       await connection.beginTransaction()
       if (leadershipRoles.includes(role)) {
-        const previousRole = leadershipRoles.includes(target.role)
-          ? (target.previousRole || 'Teacher')
-          : target.role
+        if (singleHolderLeadershipRoles.includes(role)) {
+          await connection.execute('SELECT id FROM schools WHERE id = ? FOR UPDATE', [schoolId])
+          const holder = await findOtherActiveLeadershipHolder(connection, schoolId, role, Number(id))
+          if (holder && reassign !== true) {
+            await connection.rollback()
+            return res.status(409).json({
+              message: 'This role is already assigned',
+              code: 'ROLE_ALREADY_ASSIGNED',
+              assignedTo: { id: holder.id, name: holder.name },
+            })
+          }
+          if (holder) {
+            const [[previousHolder]] = await connection.execute(
+              'SELECT role, previous_role AS previousRole FROM users WHERE id = ? AND is_active = TRUE FOR UPDATE',
+              [holder.id]
+            )
+            if (previousHolder?.role === role) {
+              const restoredRole = ['Teacher', 'Registrar'].includes(previousHolder.previousRole)
+                ? previousHolder.previousRole
+                : 'Teacher'
+              await connection.execute(
+                `UPDATE users SET role = ?, previous_role = NULL,
+                 token_version = token_version + 1 WHERE id = ?`,
+                [restoredRole, holder.id]
+              )
+            } else {
+              await connection.execute(
+                'UPDATE users SET token_version = token_version + 1 WHERE id = ?',
+                [holder.id]
+              )
+            }
+            await connection.execute(
+              `UPDATE user_roles SET is_active = FALSE, assigned_by = ?
+               WHERE user_id = ? AND role = ?`,
+              [req.user.id, holder.id, role]
+            )
+            await connection.execute(
+              `INSERT INTO activity_logs (actor_id, actor_role, ip_address, action, module, details)
+               VALUES (?, ?, ?, 'user.role_reassigned', 'users', ?)`,
+              [req.user.id, req.user.role, req.ip, JSON.stringify({
+                role,
+                fromUserId: Number(holder.id),
+                fromName: holder.name,
+                toUserId: Number(id),
+                toName: target.name,
+              })]
+            )
+            reassignedFrom = { id: Number(holder.id), name: holder.name }
+          }
+        }
         await connection.execute(
-          'UPDATE users SET role = ?, previous_role = ? WHERE id = ?',
-          [role, ['Teacher', 'Registrar'].includes(previousRole) ? previousRole : 'Teacher', id]
+          `INSERT INTO user_roles (user_id, role, is_active, assigned_by)
+           VALUES (?, ?, TRUE, ?)
+           ON DUPLICATE KEY UPDATE is_active = TRUE, assigned_by = VALUES(assigned_by), assigned_at = CURRENT_TIMESTAMP`,
+          [id, role, req.user.id]
         )
+        await connection.execute(
+          `INSERT INTO user_roles (user_id, role, is_active, assigned_by)
+           VALUES (?, ?, TRUE, ?)
+           ON DUPLICATE KEY UPDATE is_active = TRUE`,
+          [id, target.role, req.user.id]
+        )
+        if (target.previousRole) {
+          await connection.execute(
+            `INSERT INTO user_roles (user_id, role, is_active, assigned_by)
+             VALUES (?, ?, TRUE, ?)
+             ON DUPLICATE KEY UPDATE is_active = TRUE`,
+            [id, target.previousRole, req.user.id]
+          )
+        }
       } else {
         await connection.execute(
-          'UPDATE users SET role = ?, previous_role = NULL WHERE id = ?',
-          ['Teacher', id]
+          `UPDATE user_roles SET is_active = FALSE, assigned_by = ?
+           WHERE user_id = ? AND role IN ('Principal', 'Vice Principal', 'Supervisor', 'Registrar')`,
+          [req.user.id, id]
+        )
+        await connection.execute(
+          `UPDATE users SET role = 'Teacher', previous_role = NULL,
+           token_version = token_version + 1 WHERE id = ?`,
+          [id]
+        )
+        await connection.execute(
+          `INSERT INTO user_roles (user_id, role, is_active, assigned_by)
+           VALUES (?, 'Teacher', TRUE, ?)
+           ON DUPLICATE KEY UPDATE is_active = TRUE`,
+          [id, req.user.id]
         )
       }
       await connection.execute(
@@ -974,13 +1121,12 @@ export async function assignStaffLeadershipRole(req, res, next) {
       connection.release()
     }
 
-    const resultingRole = leadershipRoles.includes(role)
-      ? role
-      : 'Teacher'
+    const resultingRole = leadershipRoles.includes(role) ? role : 'Teacher'
     return res.json({
       message: leadershipRoles.includes(role) ? 'Leadership role assigned successfully.' : 'Leadership role removed successfully.',
       userId: Number(id),
       role: resultingRole,
+      ...(reassignedFrom ? { reassignedFrom } : {}),
     })
   } catch (error) {
     return next(error)

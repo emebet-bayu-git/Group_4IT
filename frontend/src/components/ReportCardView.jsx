@@ -118,6 +118,14 @@ export default function ReportCardView({ onBack }) {
           homeroomTeacherName={annualReport.homeroomTeacherName}
           t={t}
         />
+        {(annualReport.approval.approvalContext || annualReport.approval.delegatedByName) && <div className="mt-5 border-t border-slate-300 pt-3 text-right text-xs text-slate-600">
+          {annualReport.approval.approvalContext && <p>{annualReport.approval.approvalContext}</p>}
+          {annualReport.approval.approvedByName && annualReport.approval.approvedByRole && <p>{t('Recorded approver: {name} ({role})', {
+            name: annualReport.approval.approvedByName,
+            role: t(annualReport.approval.approvedByRole),
+          })}</p>}
+          {annualReport.approval.delegatedByName && <p>{t('Delegated by {name}', { name: annualReport.approval.delegatedByName })}</p>}
+        </div>}
       </article>}
 
       <section className="report-online-only mt-6 space-y-4" aria-label={t('Approved semester result summaries')}>
@@ -129,6 +137,14 @@ export default function ReportCardView({ onBack }) {
               <div><h3 className="font-bold text-slate-900">{t(semester.semester)} · {academicYear}</h3><p className="mt-1 text-sm text-slate-500">{t(semester.gradeLevel)} · {t(semester.sectionName)}{semester.stream ? ` · ${t(semester.stream)}` : ''}</p></div>
               <div className="text-right text-sm"><p>{t('Average')}: <strong>{Number(semester.average).toFixed(2)}%</strong></p><p>{t('Section rank')}: <strong>{semester.sectionRank}</strong></p><p>{t('Failed subjects')}: <strong>{semester.promotionStatus ? semester.failedSubjectCount : '—'}</strong></p><p>{t('Promotion status')}: <strong>{t(semester.promotionStatus || '—')}</strong></p></div>
             </header>
+            {(semester.approval?.approvalContext || semester.approval?.delegatedByName) && <p className="mt-2 text-xs text-slate-500">
+              {semester.approval.approvalContext}
+              {semester.approval.approvedByName && semester.approval.approvedByRole ? ` · ${t('Recorded approver: {name} ({role})', {
+                name: semester.approval.approvedByName,
+                role: t(semester.approval.approvedByRole),
+              })}` : ''}
+              {semester.approval.delegatedByName ? ` · ${t('Delegated by {name}', { name: semester.approval.delegatedByName })}` : ''}
+            </p>}
             <div className="mt-4 overflow-x-auto">
               <table className="w-full min-w-[400px] text-sm">
                 <thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-3 py-2 text-left">{t('Subject')}</th><th className="px-3 py-2 text-right">{t('Total / 100')}</th></tr></thead>

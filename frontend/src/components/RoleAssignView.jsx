@@ -3,6 +3,7 @@ import axios from 'axios'
 import { toast } from 'react-hot-toast'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import ResultApprovalDelegationPanel from './ResultApprovalDelegationPanel.jsx'
 
 const leadershipRoles = [
   { value: 'Principal', labelKey: 'Principal' },
@@ -20,6 +21,7 @@ export default function RoleAssignView() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [pendingReassignment, setPendingReassignment] = useState(null)
 
   const requestConfig = useMemo(() => ({
     headers: { Authorization: `Bearer ${readSessionToken()}` },
@@ -30,7 +32,8 @@ export default function RoleAssignView() {
     setError('')
     try {
       const { data } = await axios.get('/api/admin/users', requestConfig)
-      setStaff(data.filter((user) => staffRoles.includes(user.role)))
+      setStaff(data.filter((user) => user.isActive && (Array.isArray(user.roles) ? user.roles : [user.role])
+        .some((role) => staffRoles.includes(role))))
     } catch (requestError) {
       const message = requestError.response?.data?.message || 'Unable to load teachers and registrars.'
       setError(message)
@@ -44,23 +47,41 @@ export default function RoleAssignView() {
     loadStaff()
   }, [])
 
-  const assignRole = async (event) => {
-    event.preventDefault()
+  const submitAssignment = async (reassign = false) => {
     if (!selectedStaffId) {
       toast.error(t('Select a teacher or registrar first.'))
       return
     }
     setBusy(true)
     try {
-      await axios.post(`/api/admin/users/${selectedStaffId}/assign-role`, { role: selectedRole }, requestConfig)
-      toast.success(t(selectedRole === 'Teacher' ? 'Leadership role removed successfully.' : 'Leadership role assigned successfully.'))
+      const { data } = await axios.post(`/api/admin/users/${selectedStaffId}/assign-role`, {
+        role: selectedRole,
+        ...(reassign ? { reassign: true } : {}),
+      }, requestConfig)
+      setPendingReassignment(null)
+      toast.success(t(data.reassignedFrom ? 'Leadership role reassigned successfully.' : 'Leadership role assigned successfully.'))
       setSelectedStaffId('')
       await loadStaff()
     } catch (requestError) {
+      if (requestError.response?.data?.code === 'ROLE_ALREADY_ASSIGNED') {
+        setPendingReassignment({
+          role: selectedRole,
+          staffId: selectedStaffId,
+          assignedTo: requestError.response.data.assignedTo,
+        })
+        toast.error(t('This role is already assigned'))
+        return
+      }
       toast.error(t(requestError.response?.data?.message || 'Unable to assign this leadership role.'))
     } finally {
       setBusy(false)
     }
+  }
+
+  const assignRole = (event) => {
+    event.preventDefault()
+    setPendingReassignment(null)
+    submitAssignment()
   }
 
   const removeRole = async (staffId) => {
@@ -76,7 +97,8 @@ export default function RoleAssignView() {
     }
   }
 
-  const leadershipStaff = staff.filter((user) => leadershipRoles.some(({ value }) => value === user.role))
+  const leadershipStaff = staff.filter((user) => (user.roles || [user.role])
+    .some((role) => leadershipRoles.some(({ value }) => value === role)))
 
   return (
     <section className="space-y-5 rounded-lg border border-slate-200 bg-white p-5 shadow-panel sm:p-6">
@@ -87,6 +109,7 @@ export default function RoleAssignView() {
         </p>
       </header>
 
+      <ResultApprovalDelegationPanel />
 
       <form onSubmit={assignRole} className="grid gap-4 rounded-md bg-slate-50 p-4 md:grid-cols-[minmax(0,1fr)_minmax(180px,1fr)_auto] md:items-end">
         <label className="block min-w-0 text-sm font-medium text-slate-700">
@@ -94,13 +117,16 @@ export default function RoleAssignView() {
           <select
             required
             value={selectedStaffId}
-            onChange={(event) => setSelectedStaffId(event.target.value)}
+            onChange={(event) => {
+              setPendingReassignment(null)
+              setSelectedStaffId(event.target.value)
+            }}
             disabled={loading || busy || staff.length === 0}
             className="mt-1 block w-full min-w-0 cursor-pointer rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
           >
             <option value="">{loading ? t('Loading staff…') : t('Select a staff member')}</option>
             {staff.map((user) => (
-              <option key={user.id} value={user.id}>{user.name} · {t(user.role)}</option>
+              <option key={user.id} value={user.id}>{user.name} · {(user.roles || [user.role]).map((role) => t(role)).join(', ')}</option>
             ))}
           </select>
         </label>
@@ -109,7 +135,10 @@ export default function RoleAssignView() {
           {t('Leadership role')}
           <select
             value={selectedRole}
-            onChange={(event) => setSelectedRole(event.target.value)}
+            onChange={(event) => {
+              setPendingReassignment(null)
+              setSelectedRole(event.target.value)
+            }}
             disabled={busy}
             className="mt-1 block w-full min-w-0 cursor-pointer rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
           >
@@ -127,6 +156,25 @@ export default function RoleAssignView() {
           {busy ? t('Assigning…') : t('Assign Role')}
         </button>
       </form>
+
+      {pendingReassignment && (
+        <div role="alert" className="flex flex-col gap-3 rounded-md border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 sm:flex-row sm:items-center sm:justify-between">
+          <p>
+            {t('This role is already assigned')}
+            {pendingReassignment.assignedTo?.name
+              ? ` · ${pendingReassignment.assignedTo.name}`
+              : ''}
+          </p>
+          <button
+            type="button"
+            disabled={busy || pendingReassignment.staffId !== selectedStaffId || pendingReassignment.role !== selectedRole}
+            onClick={() => submitAssignment(true)}
+            className="rounded-md bg-amber-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+          >
+            {t('Reassign to selected staff member')}
+          </button>
+        </div>
+      )}
 
       {error && (
         <p role="alert" className="rounded-md border border-danger-200 bg-danger-50 p-4 text-sm text-danger-700">
@@ -161,7 +209,9 @@ export default function RoleAssignView() {
                 {leadershipStaff.map((member) => (
                   <tr key={member.id} className="border-t border-slate-200">
                     <td className="px-4 py-3 font-medium text-slate-800">{member.name}</td>
-                    <td className="px-4 py-3">{t(member.role)}</td>
+                    <td className="px-4 py-3">{(member.roles || [member.role])
+                      .filter((role) => leadershipRoles.some(({ value }) => value === role))
+                      .map((role) => t(role)).join(', ')}</td>
                     <td className="px-4 py-3">{Number(member.assignedClassCount || 0)}</td>
                     <td className="px-4 py-3">
                       <button

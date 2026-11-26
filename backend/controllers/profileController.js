@@ -16,7 +16,7 @@ export async function getStaffProfile(req, res, next) {
       [req.user.id]
     )
     if (!rows.length) return res.status(404).json({ message: 'Your account could not be found.' })
-    return res.json(rows[0])
+    return res.json({ ...rows[0], role: req.user.role, roles: req.user.roles })
   } catch (error) {
     return next(error)
   }
@@ -147,6 +147,8 @@ export async function updateStaffProfile(req, res, next) {
     )
     if (!rows.length) return res.status(404).json({ message: 'Your account could not be found.' })
     const profile = rows[0]
+    profile.role = req.user.role
+    profile.roles = req.user.roles
     let token
     if (changingPassword) {
       const [[policy]] = await pool.execute(
@@ -154,7 +156,7 @@ export async function updateStaffProfile(req, res, next) {
       )
       const sessionTimeoutMinutes = Number(policy?.sessionTimeoutMinutes) || 480
       token = jwt.sign(
-        { sub: String(profile.id), role: profile.role, name: profile.name, ver: profile.tokenVersion },
+        { sub: String(profile.id), role: req.user.role, name: profile.name, ver: profile.tokenVersion },
         process.env.JWT_SECRET,
         { expiresIn: `${sessionTimeoutMinutes}m` }
       )

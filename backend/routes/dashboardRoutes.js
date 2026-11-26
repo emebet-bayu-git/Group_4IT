@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { assignRegistrarSections, bulkImportStudents, checkInRegistrarStudent, cleanupPrematureGrade10Sections, deleteStudent, downloadStudentImportTemplate, getAcademicOptions, getHomeImages, getPublicSchoolProfile, getRegistrarSectionAllocation, getStudent, getStudentProfile, getWorkspaceAcademicPeriod, listRegistrarReEnrollment, listStudents, previewRegistrarSections, registerStudent, transferRegistrarStudent, unassignRegistrarSection, updateStudent, uploadHomeImage } from '../controllers/dashboardController.js'
 import {
   deleteTeacherClassGrade,
+  approveLeadershipSectionSubmission,
   getLeadershipSectionSubmission,
   getMyPermanentAcademicRecords,
   getRegistrarStudentAcademicRecords,
@@ -30,6 +31,11 @@ import {
   submitTeacherClassGrades,
   submitTeacherAdvisorSectionResults,
 } from '../controllers/teacherController.js'
+import {
+  getResultApprovalDelegation,
+  grantResultApprovalDelegation,
+  revokeResultApprovalDelegation,
+} from '../controllers/resultApprovalController.js'
 import { authenticateUser, authorizeRoles, requireSchoolAdmin } from '../middleware/authMiddleware.js'
 import {
   getPrincipalPromotionStatus,
@@ -87,6 +93,10 @@ router.put('/vice-principal/unit-leader-assignments/:id', authenticateUser, auth
 router.delete('/vice-principal/unit-leader-assignments/:id', authenticateUser, authorizeRoles('Vice Principal'), deleteUnitLeaderAssignment)
 router.get('/leadership/section-results', authenticateUser, authorizeRoles('Principal', 'Vice Principal'), listLeadershipSectionSubmissions)
 router.get('/leadership/section-results/:id', authenticateUser, authorizeRoles('Principal', 'Vice Principal'), getLeadershipSectionSubmission)
+router.post('/leadership/section-results/:id/approve', authenticateUser, authorizeRoles('Principal', 'Vice Principal'), approveLeadershipSectionSubmission)
+router.get('/result-approval/delegation', authenticateUser, authorizeRoles('Principal', 'School Admin'), getResultApprovalDelegation)
+router.post('/result-approval/delegation', authenticateUser, authorizeRoles('Principal', 'School Admin'), grantResultApprovalDelegation)
+router.delete('/result-approval/delegation/:id', authenticateUser, authorizeRoles('Principal', 'School Admin'), revokeResultApprovalDelegation)
 router.get('/principal/overview', authenticateUser, authorizeRoles('Principal'), getPrincipalWorkspaceOverview)
 router.get('/principal/promotion-status', authenticateUser, authorizeRoles('Principal'), getPrincipalPromotionStatus)
 router.get('/student/report-card', authenticateUser, authorizeRoles('Student'), getStudentApprovedReportCard)

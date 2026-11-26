@@ -3,6 +3,7 @@ import axios from 'axios'
 import { GraduationCap, Search, ShieldCheck, Users } from 'lucide-react'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import ResultApprovalDelegationPanel from './ResultApprovalDelegationPanel.jsx'
 
 const authConfig = () => ({ headers: { Authorization: `Bearer ${readSessionToken()}` } })
 
@@ -66,6 +67,8 @@ export default function PrincipalWorkspaceOverview() {
         <h1 id="principal-overview-heading" className="mt-1 text-2xl font-bold text-slate-900">{t('Leadership Overview')}</h1>
         <p className="mt-1 text-sm text-slate-500">{t('Users and role counts for your school only.')}</p>
       </header>
+
+      <ResultApprovalDelegationPanel />
 
       {error && <p role="alert" className="rounded-md border border-red-200 bg-red-50 p-4 text-sm text-red-700">{t(error)}</p>}
       <section className="space-y-3" aria-label={t('School user counts')}>

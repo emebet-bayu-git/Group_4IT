@@ -15,6 +15,19 @@ export function updateSessionToken(token) {
   storage.setItem('sims_auth_token', token)
 }
 
+export function updateSessionRole(role, roles) {
+  const storage = localStorage.getItem('sims_auth_token') ? localStorage : sessionStorage
+  const savedUser = storage.getItem('sims_auth_user')
+  if (!savedUser) return
+  const user = JSON.parse(savedUser)
+  storage.setItem('sims_auth_user', JSON.stringify({
+    ...user,
+    role,
+    systemRole: role,
+    roles: Array.isArray(roles) ? roles : user.roles,
+  }))
+}
+
 export function updateSessionPasswordStatus(mustChangePassword) {
   const storage = localStorage.getItem('sims_auth_token') ? localStorage : sessionStorage
   const savedUser = storage.getItem('sims_auth_user')
@@ -35,8 +48,6 @@ export function updateSessionUser(profile) {
     const user = JSON.parse(savedUser)
     storage.setItem('sims_auth_user', JSON.stringify({
       ...user,
-      role: profile.role,
-      systemRole: profile.role,
       name: profile.name,
       identifier: String(profile.id),
       avatarPath: profile.avatarPath || '',
@@ -58,6 +69,9 @@ export function readSessionUser() {
         return {
           role: user.role,
           systemRole: typeof user.systemRole === 'string' ? user.systemRole : '',
+          roles: Array.isArray(user.roles) && user.roles.every((role) => validRoles.includes(role))
+            ? [...new Set(user.roles)]
+            : [user.role],
           name: typeof user.name === 'string' ? user.name : '',
           identifier: typeof user.identifier === 'string' ? user.identifier : '',
           avatarPath: typeof user.avatarPath === 'string' ? user.avatarPath : '',
@@ -82,6 +96,7 @@ export function storeSessionToken(token, rememberMe, user) {
   storage.setItem('sims_auth_user', JSON.stringify({
     role: user.role,
     systemRole: user.systemRole || '',
+    roles: Array.isArray(user.roles) ? [...new Set(user.roles.filter((role) => validRoles.includes(role)))] : [user.role],
     name: user.name || user.identifier || '',
     identifier: user.identifier || '',
     avatarPath: user.avatarPath || '',
@@ -133,6 +148,7 @@ export default function LoginPage({ onLogin, onBack }) {
       storeSessionToken(result.token, form.remember, {
         role,
         systemRole: result.systemRole,
+        roles: Array.isArray(result.roles) ? result.roles : [role],
         name: result.name || identifier,
         identifier: result.identifier || identifier,
         avatarPath: result.avatarPath || '',

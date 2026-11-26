@@ -6,7 +6,13 @@ const grades = new Set(['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12'])
 async function getVicePrincipalSchoolId(userId) {
   const [[user]] = await pool.execute(
     `SELECT school_id AS schoolId FROM users
-     WHERE id = ? AND role = 'Vice Principal' AND is_active = TRUE LIMIT 1`,
+     WHERE id = ? AND is_active = TRUE
+       AND (role = 'Vice Principal' OR EXISTS (
+         SELECT 1 FROM user_roles assignedRole
+         WHERE assignedRole.user_id = users.id
+           AND assignedRole.role = 'Vice Principal' AND assignedRole.is_active = TRUE
+       ))
+     LIMIT 1`,
     [userId]
   )
   return user?.schoolId
@@ -26,7 +32,7 @@ async function getActivePeriod(executor, schoolId) {
 
 async function getPeriodSections(executor, schoolId, period) {
   const [sections] = await executor.execute(
-    `SELECT id, grade_level AS gradeLevel, section_name AS sectionName
+    `SELECT id, grade_level AS gradeLevel, section_name AS sectionName, stream
      FROM school_sections
      WHERE school_id = ? AND is_active = TRUE
        AND ((academic_year_id = ? AND academic_term_id = ?)
@@ -89,7 +95,12 @@ export async function getVicePrincipalWorkload(req, res, next) {
               ) AS singleSubject
        FROM teachers profile
        JOIN users account ON account.id = profile.id AND account.school_id = profile.school_id
-       WHERE profile.school_id = ? AND account.role IN ('Teacher', 'Unit Leader') AND account.is_active = TRUE
+       WHERE profile.school_id = ? AND account.is_active = TRUE
+         AND (account.role IN ('Teacher', 'Unit Leader') OR account.previous_role = 'Teacher'
+           OR EXISTS (SELECT 1 FROM user_roles assignedRole
+                      WHERE assignedRole.user_id = account.id
+                        AND assignedRole.role IN ('Teacher', 'Unit Leader')
+                        AND assignedRole.is_active = TRUE))
        ORDER BY account.full_name, profile.id`,
       [period.academicYearId, schoolId]
     )
@@ -183,7 +194,12 @@ export async function saveVicePrincipalWorkload(req, res, next) {
       `SELECT profile.id, account.full_name AS name, account.role FROM teachers profile
        JOIN users account ON account.id = profile.id AND account.school_id = profile.school_id
        WHERE profile.id = ? AND profile.school_id = ?
-         AND account.role IN ('Teacher', 'Unit Leader') AND account.is_active = TRUE
+         AND account.is_active = TRUE
+         AND (account.role IN ('Teacher', 'Unit Leader') OR account.previous_role = 'Teacher'
+           OR EXISTS (SELECT 1 FROM user_roles assignedRole
+                      WHERE assignedRole.user_id = account.id
+                        AND assignedRole.role IN ('Teacher', 'Unit Leader')
+                        AND assignedRole.is_active = TRUE))
        FOR UPDATE`,
       [teacherId, schoolId]
     )
@@ -191,40 +207,13 @@ export async function saveVicePrincipalWorkload(req, res, next) {
       await connection.rollback()
       return res.status(404).json({ message: 'Active teacher not found in your school.' })
     }
-    if (normalized.length) {
-      const [existingSubjects] = await connection.execute(
-        `SELECT DISTINCT subject.name AS subjectName
-         FROM section_subject_teachers assignment
-         JOIN school_subjects subject ON subject.id = assignment.subject_id
-           AND subject.school_id = assignment.school_id
-         WHERE assignment.teacher_id = ? AND assignment.school_id = ?
-           AND assignment.academic_year_id = ?
-         UNION
-         SELECT DISTINCT assignment.subject AS subjectName
-         FROM teacher_class_assignments assignment
-         WHERE assignment.teacher_id = ? AND assignment.school_id = ?`,
-        [teacherId, schoolId, period.academicYearId, teacherId, schoolId]
-      )
-      const assignedSubjects = [...new Set(existingSubjects
-        .map((item) => String(item.subjectName || '').trim())
-        .filter(Boolean))]
-      const requestedSubjects = [...new Set(normalized.map((item) => item.subject.trim()))]
-      if (assignedSubjects.some((subject) => (
-        !requestedSubjects.some((requested) => requested.toLowerCase() === subject.toLowerCase())
-      )) || requestedSubjects.length > 1) {
-        await connection.rollback()
-        return res.status(409).json({
-          message: 'A teacher can only be assigned one subject across different classes and grades. Remove their existing subject assignments first before changing their subject.',
-        })
-      }
-    }
     const sectionIds = [...new Set([
       ...normalized.map((item) => item.sectionId),
       ...(homeroomSectionId === null ? [] : [Number(homeroomSectionId)]),
     ])]
     const [sections] = sectionIds.length
       ? await connection.execute(
-        `SELECT id, grade_level AS gradeLevel
+        `SELECT id, grade_level AS gradeLevel, section_name AS sectionName, stream
          FROM school_sections
          WHERE school_id = ? AND is_active = TRUE AND id IN (${sectionIds.map(() => '?').join(', ')})
            AND ((academic_year_id = ? AND academic_term_id = ?)
@@ -241,6 +230,26 @@ export async function saveVicePrincipalWorkload(req, res, next) {
     if (normalized.some((item) => !grades.has(sectionById.get(item.sectionId)?.gradeLevel))) {
       await connection.rollback()
       return res.status(400).json({ message: 'Subject assignments must use a supported Grade 9–12 section.' })
+    }
+    const subjectsBySection = new Map()
+    for (const assignment of normalized) {
+      const section = sectionById.get(assignment.sectionId)
+      const stream = ['Grade 11', 'Grade 12'].includes(section.gradeLevel)
+        ? String(section.stream || '').trim().toLowerCase()
+        : 'general'
+      const sectionKey = [
+        section.gradeLevel,
+        String(section.sectionName || '').trim().toLowerCase(),
+        stream,
+      ].join(':')
+      if (!subjectsBySection.has(sectionKey)) subjectsBySection.set(sectionKey, new Set())
+      subjectsBySection.get(sectionKey).add(assignment.subject.toLowerCase())
+      if (subjectsBySection.get(sectionKey).size > 2) {
+        await connection.rollback()
+        return res.status(409).json({
+          message: 'A teacher can be assigned at most 2 subjects in the same section.',
+        })
+      }
     }
     if (homeroomSectionId !== null) {
       const [[occupied]] = await connection.execute(
@@ -346,7 +355,12 @@ export async function saveVicePrincipalWorkload(req, res, next) {
     await connection.execute(
       `UPDATE users
        SET subjects = ?
-       WHERE id = ? AND school_id = ? AND role IN ('Teacher', 'Unit Leader')`,
+       WHERE id = ? AND school_id = ?
+         AND (role IN ('Teacher', 'Unit Leader') OR previous_role = 'Teacher'
+           OR EXISTS (SELECT 1 FROM user_roles assignedRole
+                      WHERE assignedRole.user_id = users.id
+                        AND assignedRole.role IN ('Teacher', 'Unit Leader')
+                        AND assignedRole.is_active = TRUE))`,
       [[...new Set(normalized.map((item) => item.subject))].join(', ') || null, teacherId, schoolId]
     )
     await connection.execute(

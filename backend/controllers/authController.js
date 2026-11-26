@@ -3,9 +3,26 @@ import jwt from 'jsonwebtoken'
 import { pool } from '../config/db.js'
 import { recordActivity } from '../utils/activityLog.js'
 
-function createSessionToken(user, sessionTimeoutMinutes) {
+const validRoles = ['Super Admin', 'School Admin', 'Registrar', 'Teacher', 'Student', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader']
+const rolePriority = ['Super Admin', 'School Admin', 'Principal', 'Vice Principal', 'Supervisor', 'Registrar', 'Unit Leader', 'Teacher', 'Student']
+
+async function getAssignedRoles(user) {
+  const [rows] = await pool.execute(
+    'SELECT role FROM user_roles WHERE user_id = ? AND is_active = TRUE ORDER BY role',
+    [user.id]
+  )
+  const roles = [...new Set([user.role, user.previous_role, ...rows.map(({ role }) => role)]
+    .filter((role) => validRoles.includes(role)))]
+  return roles.sort((left, right) => rolePriority.indexOf(left) - rolePriority.indexOf(right))
+}
+
+function getDefaultRole(roles) {
+  return rolePriority.find((role) => roles.includes(role)) || roles[0]
+}
+
+function createSessionToken(user, sessionTimeoutMinutes, role = user.role) {
   return jwt.sign(
-    { sub: String(user.id), role: user.role, name: user.full_name, ver: user.token_version },
+    { sub: String(user.id), role, name: user.full_name, ver: user.token_version },
     process.env.JWT_SECRET,
     { expiresIn: `${sessionTimeoutMinutes}m` }
   )
@@ -31,7 +48,7 @@ export async function login(req, res, next) {
 
   try {
     const [users] = await pool.execute(
-      `SELECT id, full_name, password, role, avatar_path, is_active, failed_login_attempts,
+      `SELECT id, full_name, password, role, previous_role, avatar_path, is_active, failed_login_attempts,
               locked_until, locked_until IS NOT NULL AND locked_until > NOW() AS is_locked,
               email = ? AS matched_by_email,
               token_version, registration_source, must_change_password
@@ -107,18 +124,19 @@ export async function login(req, res, next) {
       return res.status(401).json({ message: 'Invalid email or school ID and password.' })
     }
     await pool.execute('UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?', [user.id])
-    const role = user.role
-    if (!['Super Admin', 'School Admin', 'Registrar', 'Teacher', 'Student', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader'].includes(role)) {
+    const roles = await getAssignedRoles(user)
+    if (!roles.length) {
       return res.status(403).json({ message: 'This account role cannot access the SIMS dashboard.' })
     }
+    const role = getDefaultRole(roles)
 
     const [policies] = await pool.execute(
       'SELECT session_timeout_minutes FROM system_security_policy WHERE id = 1'
     )
     const sessionTimeoutMinutes = Number(policies[0]?.session_timeout_minutes) || 480
-    const token = createSessionToken(user, sessionTimeoutMinutes)
+    const token = createSessionToken(user, sessionTimeoutMinutes, role)
     await recordActivity(pool, req, {
-      actor: { id: user.id, name: user.full_name, role: user.role },
+      actor: { id: user.id, name: user.full_name, role },
       action: 'user.login',
       module: 'auth',
       details: { outcome: 'success' },
@@ -126,11 +144,38 @@ export async function login(req, res, next) {
     return res.json({
       token,
       role,
-      systemRole: user.role,
+      systemRole: role,
+      roles,
       name: user.full_name,
       identifier: String(user.id),
       avatarPath: user.avatar_path,
       mustChangePassword: Boolean(user.must_change_password),
+    })
+  } catch (error) {
+    return next(error)
+  }
+}
+
+export async function activateRole(req, res, next) {
+  const role = req.body?.role
+  if (typeof role !== 'string' || !req.user.roles.includes(role)) {
+    return res.status(403).json({ message: 'You cannot switch to a role that is not assigned to your account.' })
+  }
+  try {
+    const [[user]] = await pool.execute(
+      'SELECT id, full_name, token_version FROM users WHERE id = ? AND is_active = TRUE LIMIT 1',
+      [req.user.id]
+    )
+    if (!user) return res.status(401).json({ message: 'This account is unavailable. Sign in again or contact your administrator.' })
+    const [policies] = await pool.execute(
+      'SELECT session_timeout_minutes FROM system_security_policy WHERE id = 1'
+    )
+    const sessionTimeoutMinutes = Number(policies[0]?.session_timeout_minutes) || 480
+    return res.json({
+      token: createSessionToken(user, sessionTimeoutMinutes, role),
+      role,
+      systemRole: role,
+      roles: req.user.roles,
     })
   } catch (error) {
     return next(error)
@@ -203,7 +248,7 @@ export async function changeTemporaryPassword(req, res, next) {
     )
     const sessionTimeoutMinutes = Number(timeoutRows[0]?.session_timeout_minutes) || 480
     return res.json({
-      token: createSessionToken(user, sessionTimeoutMinutes),
+      token: createSessionToken(user, sessionTimeoutMinutes, req.user.role),
       message: 'Password changed successfully.',
     })
   } catch (error) {

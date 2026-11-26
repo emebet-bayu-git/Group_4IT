@@ -21,7 +21,7 @@ export async function authenticateUser(req, res, next) {
       return res.status(401).json({ message: 'Invalid authentication token.' })
     }
     const [users] = await pool.execute(
-      `SELECT u.id, u.full_name, u.role, u.is_active, u.token_version,
+      `SELECT u.id, u.full_name, u.role, u.previous_role, u.is_active, u.token_version,
               u.must_change_password,
               p.session_timeout_minutes
        FROM users u CROSS JOIN system_security_policy p
@@ -36,9 +36,23 @@ export async function authenticateUser(req, res, next) {
       || Date.now() >= (payload.iat + Number(users[0].session_timeout_minutes) * 60) * 1000) {
       return res.status(401).json({ message: 'Your session has expired. Sign in again.' })
     }
+    const [roleRows] = await pool.execute(
+      'SELECT role FROM user_roles WHERE user_id = ? AND is_active = TRUE',
+      [userId]
+    )
+    const roles = [...new Set([
+      users[0].role,
+      users[0].previous_role,
+      ...roleRows.map(({ role }) => role),
+    ].filter(Boolean))]
+    const activeRole = typeof payload.role === 'string' ? payload.role : users[0].role
+    if (!roles.includes(activeRole)) {
+      return res.status(401).json({ message: 'Your active role is no longer assigned. Sign in again.' })
+    }
     req.user = {
       id: users[0].id,
-      role: users[0].role,
+      role: activeRole,
+      roles,
       name: users[0].full_name,
       mustChangePassword: Boolean(users[0].must_change_password),
     }

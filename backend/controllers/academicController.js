@@ -121,7 +121,11 @@ export async function listAcademicTeachers(req, res, next) {
     if (!schoolId) return
     const [teachers] = await pool.execute(
       `SELECT id, full_name AS name FROM users
-       WHERE school_id = ? AND role = 'Teacher' AND is_active = TRUE
+       WHERE school_id = ? AND is_active = TRUE
+         AND (role = 'Teacher' OR previous_role = 'Teacher'
+           OR EXISTS (SELECT 1 FROM user_roles assignedRole
+                      WHERE assignedRole.user_id = users.id
+                        AND assignedRole.role = 'Teacher' AND assignedRole.is_active = TRUE))
        ORDER BY full_name`,
       [schoolId]
     )
@@ -153,7 +157,12 @@ export async function updateAcademicSectionAdvisor(req, res, next) {
     if (teacherId !== null) {
       const [[teacher]] = await pool.execute(
         `SELECT id FROM users
-         WHERE id = ? AND school_id = ? AND role = 'Teacher' AND is_active = TRUE LIMIT 1`,
+         WHERE id = ? AND school_id = ? AND is_active = TRUE
+           AND (role = 'Teacher' OR previous_role = 'Teacher'
+             OR EXISTS (SELECT 1 FROM user_roles assignedRole
+                        WHERE assignedRole.user_id = users.id
+                          AND assignedRole.role = 'Teacher' AND assignedRole.is_active = TRUE))
+         LIMIT 1`,
         [teacherId, schoolId]
       )
       if (!teacher) return res.status(400).json({ message: 'Choose an active teacher from your school.' })

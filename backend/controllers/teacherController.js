@@ -1,5 +1,6 @@
 import { pool } from '../config/db.js'
 import { getActiveSections } from './academicVicePrincipalController.js'
+import { getResultApprovalAuthority } from './resultApprovalController.js'
 import { evaluatePromotion } from '../../shared/promotionRules.js'
 import { recordActivity } from '../utils/activityLog.js'
 
@@ -35,7 +36,19 @@ const formatSemesterName = (name) => name
 async function getTeacherContext(userId) {
   if (!validId(userId)) return null
   const [[teacher]] = await pool.execute(
-    "SELECT school_id AS schoolId, role FROM users WHERE id = ? AND role IN ('Teacher', 'Unit Leader') AND is_active = TRUE LIMIT 1",
+    `SELECT school_id AS schoolId, role, previous_role AS previousRole,
+            (role = 'Teacher' OR previous_role = 'Teacher'
+              OR EXISTS (SELECT 1 FROM user_roles assignedRole
+                         WHERE assignedRole.user_id = users.id
+                           AND assignedRole.role = 'Teacher' AND assignedRole.is_active = TRUE)) AS hasTeacherRole
+     FROM users
+     WHERE id = ? AND is_active = TRUE
+       AND (role IN ('Teacher', 'Unit Leader') OR previous_role = 'Teacher'
+         OR EXISTS (SELECT 1 FROM user_roles assignedRole
+                    WHERE assignedRole.user_id = users.id
+                      AND assignedRole.role IN ('Teacher', 'Unit Leader')
+                      AND assignedRole.is_active = TRUE))
+     LIMIT 1`,
     [userId]
   )
   if (!teacher?.schoolId) return null
@@ -51,12 +64,13 @@ async function getTeacherContext(userId) {
   return {
     schoolId: teacher.schoolId,
     role: teacher.role,
+    hasTeacherRole: Boolean(teacher.hasTeacherRole),
     period: period ? { ...period, semester: formatSemesterName(period.semester) } : null,
   }
 }
 
 async function canUnitLeaderAccessSection(context, userId, sectionId, executor = pool, lock = false) {
-  if (context.role !== 'Unit Leader') return true
+  if (context.role !== 'Unit Leader' || context.hasTeacherRole) return true
   const [[assignment]] = await executor.execute(
     `SELECT 1
      FROM unit_leader_section_assignments
@@ -100,7 +114,7 @@ export async function listTeacherClasses(req, res, next) {
        LEFT JOIN school_sections section ON section.id = assignment.section_id
          AND section.school_id = assignment.school_id AND section.is_active = TRUE
        JOIN school_subjects assignedSubject ON assignedSubject.school_id = assignment.school_id
-         AND assignedSubject.name = assignment.subject
+         AND assignedSubject.name COLLATE utf8mb4_unicode_ci = assignment.subject COLLATE utf8mb4_unicode_ci
        JOIN section_subject_teachers activeAssignment ON activeAssignment.school_id = assignment.school_id
          AND activeAssignment.section_id = assignment.section_id
          AND activeAssignment.subject_id = assignedSubject.id
@@ -129,7 +143,7 @@ export async function listTeacherClasses(req, res, next) {
        LEFT JOIN users studentAccount ON studentAccount.id = student.user_id
          AND studentAccount.role = 'Student' AND studentAccount.is_active = TRUE
        WHERE assignment.teacher_id = ? AND assignment.school_id = ? AND section.id IS NOT NULL
-         AND (? <> 'Unit Leader' OR EXISTS (
+         AND (? <> 'Unit Leader' OR ? = TRUE OR EXISTS (
            SELECT 1 FROM unit_leader_section_assignments unitAssignment
            WHERE unitAssignment.school_id = assignment.school_id
              AND unitAssignment.unit_leader_id = assignment.teacher_id
@@ -141,7 +155,7 @@ export async function listTeacherClasses(req, res, next) {
       [context.period?.academicYearId ?? null, context.period?.academicYearId ?? null, context.period?.termId ?? null,
         context.period?.academicYearId ?? null, context.period?.termId ?? null,
         context.period?.academicYearId ?? null,
-        req.user.id, context.schoolId, context.role]
+        req.user.id, context.schoolId, context.role, context.hasTeacherRole ? 1 : 0]
     )
     return res.json({ classes, advisorSections: [], period: context.period })
   } catch (error) {
@@ -174,7 +188,7 @@ export async function getTeacherClassGrades(req, res, next) {
        FROM teacher_class_assignments assignment
        JOIN school_sections section ON section.id = assignment.section_id AND section.is_active = TRUE
        JOIN school_subjects assignedSubject ON assignedSubject.school_id = assignment.school_id
-       AND assignedSubject.name = assignment.subject
+       AND assignedSubject.name COLLATE utf8mb4_unicode_ci = assignment.subject COLLATE utf8mb4_unicode_ci
        JOIN section_subject_teachers activeAssignment ON activeAssignment.school_id = assignment.school_id
        AND activeAssignment.section_id = assignment.section_id
        AND activeAssignment.subject_id = assignedSubject.id
@@ -258,7 +272,7 @@ export async function submitTeacherClassGrades(req, res, next) {
        FROM teacher_class_assignments assignment
        JOIN school_sections section ON section.id = assignment.section_id AND section.is_active = TRUE
        JOIN school_subjects assignedSubject ON assignedSubject.school_id = assignment.school_id
-         AND assignedSubject.name = assignment.subject
+         AND assignedSubject.name COLLATE utf8mb4_unicode_ci = assignment.subject COLLATE utf8mb4_unicode_ci
        JOIN section_subject_teachers activeAssignment ON activeAssignment.school_id = assignment.school_id
          AND activeAssignment.section_id = assignment.section_id
          AND activeAssignment.subject_id = assignedSubject.id
@@ -318,7 +332,7 @@ export async function submitTeacherClassGrades(req, res, next) {
     if (['SUBMITTED_TO_REGISTRAR', 'awaiting_principal_approval', 'approved', 'published']
       .includes(sectionSubmission?.status)) {
       await connection.rollback()
-      return res.status(423).json({ message: 'These section results have already been submitted to the Registrar and are locked.' })
+      return res.status(423).json({ message: 'These section results have been submitted for Principal approval and are locked.' })
     }
     const [[existingSubmission]] = await connection.execute(
       `SELECT id, status FROM teacher_subject_result_submissions
@@ -421,9 +435,13 @@ async function loadSectionResultBundle(executor, sectionId, schoolId, academicYe
             COUNT(DISTINCT CASE WHEN studentAccount.id IS NOT NULL THEN grade.student_id END) AS gradedCount
      FROM teacher_class_assignments assignment
      JOIN users teacher ON teacher.id = assignment.teacher_id
-       AND teacher.role IN ('Teacher', 'Unit Leader')
+       AND (teacher.role IN ('Teacher', 'Unit Leader') OR teacher.previous_role = 'Teacher'
+         OR EXISTS (SELECT 1 FROM user_roles assignedRole
+                    WHERE assignedRole.user_id = teacher.id
+                      AND assignedRole.role IN ('Teacher', 'Unit Leader')
+                      AND assignedRole.is_active = TRUE))
      JOIN school_subjects assignedSubject ON assignedSubject.school_id = assignment.school_id
-       AND assignedSubject.name = assignment.subject
+       AND assignedSubject.name COLLATE utf8mb4_unicode_ci = assignment.subject COLLATE utf8mb4_unicode_ci
      JOIN section_subject_teachers activeAssignment ON activeAssignment.school_id = assignment.school_id
        AND activeAssignment.section_id = assignment.section_id
        AND activeAssignment.subject_id = assignedSubject.id
@@ -836,7 +854,7 @@ export async function submitUnitLeaderSectionResults(req, res, next) {
       },
     })
     await connection.commit()
-    return res.json({ message: 'Section results submitted to the Registrar.', status: 'SUBMITTED_TO_REGISTRAR' })
+    return res.json({ message: 'Section results submitted for Principal approval.', status: 'SUBMITTED_TO_REGISTRAR' })
   } catch (error) {
     if (connection) await connection.rollback()
     return next(error)
@@ -873,7 +891,7 @@ export async function submitTeacherAdvisorSectionResults(req, res, next) {
     )
     if (existingSubmission) {
       await connection.rollback()
-      return res.status(409).json({ message: 'This section has already been submitted to the Registrar.' })
+      return res.status(409).json({ message: 'This section has already been submitted for Principal approval.' })
     }
     const bundle = await loadSectionResultBundle(
       connection, section.id, context.schoolId,
@@ -891,7 +909,7 @@ export async function submitTeacherAdvisorSectionResults(req, res, next) {
         context.period.termId, req.user.id]
     )
     await connection.commit()
-    return res.json({ message: 'Section results submitted to the Registrar.', status: 'SUBMITTED_TO_REGISTRAR' })
+    return res.json({ message: 'Section results submitted for Principal approval.', status: 'SUBMITTED_TO_REGISTRAR' })
   } catch (error) {
     if (connection) await connection.rollback()
     console.error('Unable to submit homeroom section results:', error.message)
@@ -904,7 +922,12 @@ export async function submitTeacherAdvisorSectionResults(req, res, next) {
 async function getRegistrarSchoolId(userId) {
   const [[registrar]] = await pool.execute(
     `SELECT school_id AS schoolId FROM users
-     WHERE id = ? AND role = 'Registrar' AND is_active = TRUE LIMIT 1`,
+     WHERE id = ? AND is_active = TRUE
+       AND (role = 'Registrar' OR previous_role = 'Registrar'
+         OR EXISTS (SELECT 1 FROM user_roles assignedRole
+                    WHERE assignedRole.user_id = users.id
+                      AND assignedRole.role = 'Registrar' AND assignedRole.is_active = TRUE))
+     LIMIT 1`,
     [userId]
   )
   return registrar?.schoolId || null
@@ -913,7 +936,13 @@ async function getRegistrarSchoolId(userId) {
 async function getLeadershipSchoolId(userId) {
   const [[leader]] = await pool.execute(
     `SELECT school_id AS schoolId FROM users
-     WHERE id = ? AND role IN ('Principal', 'Vice Principal') AND is_active = TRUE LIMIT 1`,
+     WHERE id = ? AND is_active = TRUE
+       AND (role IN ('Principal', 'Vice Principal')
+         OR EXISTS (SELECT 1 FROM user_roles assignedRole
+                    WHERE assignedRole.user_id = users.id
+                      AND assignedRole.role IN ('Principal', 'Vice Principal')
+                      AND assignedRole.is_active = TRUE))
+     LIMIT 1`,
     [userId]
   )
   return leader?.schoolId || null
@@ -923,6 +952,7 @@ export async function listLeadershipSectionSubmissions(req, res, next) {
   try {
     const schoolId = await getLeadershipSchoolId(req.user.id)
     if (!schoolId) return res.status(403).json({ message: 'Your leadership account is not assigned to a school.' })
+    const approvalAuthority = await getResultApprovalAuthority(pool, schoolId, req.user.id)
     const [submissions] = await pool.execute(
       `SELECT submission.id, submission.section_id AS sectionId,
               section.grade_level AS gradeLevel, section.section_name AS sectionName,
@@ -940,7 +970,10 @@ export async function listLeadershipSectionSubmissions(req, res, next) {
        ORDER BY submission.submitted_at DESC, section.grade_level, section.section_name`,
       [schoolId]
     )
-    return res.json({ submissions })
+    return res.json({ submissions, approvalAuthority: {
+      canApprove: approvalAuthority.canApprove,
+      actingPrincipal: approvalAuthority.actingPrincipal,
+    } })
   } catch (error) {
     console.error('Unable to load leadership section submissions:', error.message)
     return next(error)
@@ -957,8 +990,15 @@ export async function getLeadershipSectionSubmission(req, res, next) {
               submission.academic_year_id AS academicYearId, submission.term_id AS termId,
               submission.status, submission.submitted_at AS submittedAt,
               submission.approved_at AS approvedAt, submission.approval_name AS principalName,
+              submission.approved_by AS approvedBy,
+              submission.approved_by_role AS approvedByRole,
+              submission.delegated_by_user_id AS delegatedByUserId,
+              submission.approval_delegation_id AS approvalDelegationId,
+              submission.approval_context AS approvalContext,
               submission.approval_stamp_path AS stampPath,
               submission.approval_signature_path AS signaturePath,
+              approver.full_name AS approvedByName,
+              grantor.full_name AS delegatedByName,
               section.grade_level AS gradeLevel, section.section_name AS sectionName,
               year.name AS academicYear, term.name AS semester,
               submitter.full_name AS submittedBy
@@ -968,17 +1008,142 @@ export async function getLeadershipSectionSubmission(req, res, next) {
        JOIN academic_terms term ON term.id = submission.term_id
        JOIN users submitter ON submitter.id = submission.submitted_by
          AND UPPER(REPLACE(submitter.role, ' ', '_')) = 'UNIT_LEADER'
+       LEFT JOIN users approver ON approver.id = submission.approved_by
+       LEFT JOIN users grantor ON grantor.id = submission.delegated_by_user_id
        WHERE submission.id = ? AND submission.school_id = ? LIMIT 1`,
       [req.params.id, schoolId]
     )
     if (!submission) return res.status(404).json({ message: 'Submitted section results not found.' })
+    const approvalAuthority = await getResultApprovalAuthority(pool, schoolId, req.user.id)
+    const [approvalHistory] = await pool.execute(
+      `SELECT history.approved_by_user_id AS approvedByUserId,
+              history.approved_by_role AS approvedByRole,
+              approver.full_name AS approvedByName,
+              history.delegated_by_user_id AS delegatedByUserId,
+              grantor.full_name AS delegatedByName,
+              history.approval_delegation_id AS delegationId,
+              history.approval_name AS approvalName,
+              history.approval_context AS approvalContext,
+              history.approved_at AS approvedAt
+       FROM section_result_approval_history history
+       JOIN users approver ON approver.id = history.approved_by_user_id
+       LEFT JOIN users grantor ON grantor.id = history.delegated_by_user_id
+       WHERE history.submission_id = ? AND history.school_id = ?
+       ORDER BY history.approved_at DESC`,
+      [submission.id, schoolId]
+    )
     const bundle = await loadSectionResultBundle(
       pool, submission.sectionId, schoolId, submission.academicYearId, submission.termId
     )
-    return res.json({ ...bundle, submission })
+    return res.json({
+      ...bundle,
+      submission,
+      approvalAuthority: {
+        canApprove: approvalAuthority.canApprove,
+        actingPrincipal: approvalAuthority.actingPrincipal,
+      },
+      approvalHistory,
+    })
   } catch (error) {
     console.error('Unable to load leadership section marksheet:', error.message)
     return next(error)
+  }
+}
+
+export async function approveLeadershipSectionSubmission(req, res, next) {
+  if (!validId(req.params.id)) return res.status(400).json({ message: 'Provide a valid submission ID.' })
+  let connection
+  try {
+    const schoolId = await getLeadershipSchoolId(req.user.id)
+    if (!schoolId) return res.status(403).json({ message: 'Your leadership account is not assigned to a school.' })
+    connection = await pool.getConnection()
+    await connection.beginTransaction()
+    await connection.execute('SELECT id FROM schools WHERE id = ? FOR UPDATE', [schoolId])
+    const [[submission]] = await connection.execute(
+      `SELECT id, section_id AS sectionId, academic_year_id AS academicYearId,
+              term_id AS termId, status
+       FROM section_result_submissions
+       WHERE id = ? AND school_id = ? FOR UPDATE`,
+      [req.params.id, schoolId]
+    )
+    if (!submission) {
+      await connection.rollback()
+      return res.status(404).json({ message: 'Submitted section results not found.' })
+    }
+    if (submission.status === 'approved' || submission.status === 'published') {
+      await connection.rollback()
+      return res.status(409).json({ message: 'These section results have already been approved.' })
+    }
+    if (!['SUBMITTED_TO_REGISTRAR', 'awaiting_principal_approval'].includes(submission.status)) {
+      await connection.rollback()
+      return res.status(409).json({ message: 'Only section results submitted by the Unit Leader can be approved.' })
+    }
+    const authority = await getResultApprovalAuthority(connection, schoolId, req.user.id, true)
+    if (!authority.canApprove) {
+      await connection.rollback()
+      return res.status(403).json({ message: 'Final result approval requires an active Principal delegation.' })
+    }
+    const bundle = await loadSectionResultBundle(
+      connection, submission.sectionId, schoolId,
+      submission.academicYearId, submission.termId
+    )
+    if (!bundle?.complete) {
+      await connection.rollback()
+      return res.status(409).json({ message: 'These section results are incomplete and cannot be approved.' })
+    }
+    const approvedAt = new Date()
+    const approvalName = authority.actingPrincipal
+      ? `${authority.user.name} (Acting Principal)`
+      : authority.user.name
+    const approvalContext = authority.actingPrincipal
+      ? `Approved by ${authority.user.name} (Acting Principal)`
+      : `Approved by ${authority.user.name} (Principal)`
+    const delegation = authority.delegation
+    await connection.execute(
+      `UPDATE section_result_submissions
+       SET status = 'approved', approved_by = ?, approved_by_role = ?,
+           delegated_by_user_id = ?, approval_delegation_id = ?,
+           approved_at = UTC_TIMESTAMP(), approval_name = ?, approval_context = ?
+       WHERE id = ? AND school_id = ?`,
+      [authority.user.id, authority.user.role,
+        delegation?.delegatedByUserId || null, delegation?.id || null,
+        approvalName, approvalContext, submission.id, schoolId]
+    )
+    await connection.execute(
+      `INSERT INTO section_result_approval_history
+         (school_id, submission_id, approved_by_user_id, approved_by_role,
+          delegated_by_user_id, approval_delegation_id, approval_name,
+          approval_context, approved_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())`,
+      [schoolId, submission.id, authority.user.id, authority.user.role,
+        delegation?.delegatedByUserId || null, delegation?.id || null,
+        approvalName, approvalContext]
+    )
+    await recordActivity(connection, req, {
+      action: 'result_approval.approved',
+      module: 'evaluations',
+      actor: authority.user,
+      details: {
+        submissionId: Number(submission.id),
+        schoolId: Number(schoolId),
+        approvalContext,
+        delegationId: delegation?.id || null,
+        delegatedByUserId: delegation?.delegatedByUserId || null,
+      },
+    })
+    await connection.commit()
+    return res.json({
+      message: 'Section results approved.',
+      status: 'approved',
+      approvedAt: approvedAt.toISOString(),
+      approvalContext,
+    })
+  } catch (error) {
+    if (connection) await connection.rollback()
+    console.error('Unable to approve leadership section results:', error.message)
+    return next(error)
+  } finally {
+    connection?.release()
   }
 }
 
@@ -1024,6 +1189,20 @@ export async function getRegistrarSectionSubmission(req, res, next) {
               section.grade_level AS gradeLevel, section.section_name AS sectionName,
               year.name AS academicYear, term.name AS semester,
               submission.submitted_at AS submittedAt,
+              submission.approved_by AS approvedBy,
+              submission.approved_by_role AS approvedByRole,
+              submission.delegated_by_user_id AS delegatedByUserId,
+              submission.approval_delegation_id AS approvalDelegationId,
+              submission.approval_context AS approvalContext,
+              submission.approval_name AS principalName,
+              submission.approved_at AS approvedAt,
+              EXISTS (
+                SELECT 1 FROM section_result_approval_history approvalHistory
+                WHERE approvalHistory.submission_id = submission.id
+                  AND approvalHistory.school_id = submission.school_id
+              ) AS hasApprovalHistory,
+              approver.full_name AS approvedByName,
+              grantor.full_name AS delegatedByName,
               submitter.full_name AS submittedBy
        FROM section_result_submissions submission
        JOIN school_sections section ON section.id = submission.section_id
@@ -1031,6 +1210,8 @@ export async function getRegistrarSectionSubmission(req, res, next) {
        JOIN academic_terms term ON term.id = submission.term_id
        JOIN users submitter ON submitter.id = submission.submitted_by
          AND UPPER(REPLACE(submitter.role, ' ', '_')) = 'UNIT_LEADER'
+       LEFT JOIN users approver ON approver.id = submission.approved_by
+       LEFT JOIN users grantor ON grantor.id = submission.delegated_by_user_id
        WHERE submission.id = ? AND submission.school_id = ? LIMIT 1`,
       [req.params.id, schoolId]
     )
@@ -1048,11 +1229,20 @@ export async function getRegistrarSectionSubmission(req, res, next) {
                 archived.principal_name AS principalName,
                 archived.homeroom_teacher_name AS homeroomTeacherName,
                 archived.approved_at AS approvedAt, archived.archived_at AS archivedAt,
+                archived.approved_by AS approvedBy,
+                archived.approved_by_role AS approvedByRole,
+                archived.delegated_by_user_id AS delegatedByUserId,
+                archived.approval_delegation_id AS approvalDelegationId,
+                archived.approval_context AS approvalContext,
+                approver.full_name AS approvedByName,
+                grantor.full_name AS delegatedByName,
                 archiveUser.full_name AS archivedByName,
                 archived.assignment_id AS assignmentId, archived.subject,
                 archived.source_submission_id AS sourceSubmissionId
          FROM permanent_academic_records archived
          LEFT JOIN users archiveUser ON archiveUser.id = archived.archived_by
+         LEFT JOIN users approver ON approver.id = archived.approved_by
+         LEFT JOIN users grantor ON grantor.id = archived.delegated_by_user_id
          WHERE archived.school_id = ?
            AND archived.source_submission_id = ?
          ORDER BY archived.student_name, archived.subject`,
@@ -1084,6 +1274,13 @@ export async function getRegistrarSectionSubmission(req, res, next) {
             homeroomTeacherName: row.homeroomTeacherName,
             approvedAt: row.approvedAt,
             archivedAt: row.archivedAt,
+            approvedByRole: row.approvedByRole,
+            delegatedByUserId: row.delegatedByUserId,
+            approvalDelegationId: row.approvalDelegationId,
+            approvedBy: row.approvedBy,
+            approvalContext: row.approvalContext,
+            approvedByName: row.approvedByName,
+            delegatedByName: row.delegatedByName,
             archivedByName: row.archivedByName,
             results: [],
           })
@@ -1109,6 +1306,13 @@ export async function getRegistrarSectionSubmission(req, res, next) {
           stampPath: firstArchivedRow.stampPath,
           signaturePath: firstArchivedRow.signaturePath,
           principalName: firstArchivedRow.principalName,
+          approvedByRole: firstArchivedRow.approvedByRole,
+          delegatedByUserId: firstArchivedRow.delegatedByUserId,
+          approvalDelegationId: firstArchivedRow.approvalDelegationId,
+          approvedBy: firstArchivedRow.approvedBy,
+          approvalContext: firstArchivedRow.approvalContext,
+          approvedByName: firstArchivedRow.approvedByName,
+          delegatedByName: firstArchivedRow.delegatedByName,
           homeroomTeacherName: firstArchivedRow.homeroomTeacherName,
           archivedByName: firstArchivedRow.archivedByName,
           approvedAt: firstArchivedRow.approvedAt,
@@ -1370,6 +1574,13 @@ export async function getRegistrarSectionReportCards(req, res, next) {
               school.name AS schoolName, year.name AS academicYear,
               term.name AS semester, submitter.full_name AS submittedBy,
               submission.approval_name AS principalName,
+              submission.approved_by AS approvedBy,
+              submission.approved_by_role AS approvedByRole,
+              submission.delegated_by_user_id AS delegatedByUserId,
+              submission.approval_delegation_id AS approvalDelegationId,
+              submission.approval_context AS approvalContext,
+              approver.full_name AS approvedByName,
+              grantor.full_name AS delegatedByName,
               submission.approval_stamp_path AS stampPath,
               submission.approval_signature_path AS signaturePath
        FROM section_result_submissions submission
@@ -1383,6 +1594,8 @@ export async function getRegistrarSectionReportCards(req, res, next) {
        JOIN users submitter ON submitter.id = submission.submitted_by
          AND UPPER(REPLACE(submitter.role, ' ', '_')) = 'UNIT_LEADER'
        LEFT JOIN users homeroom ON homeroom.id = section.homeroom_teacher_id
+       LEFT JOIN users approver ON approver.id = submission.approved_by
+       LEFT JOIN users grantor ON grantor.id = submission.delegated_by_user_id
        WHERE submission.id = ? AND submission.school_id = ?
        LIMIT 1`,
       [req.params.id, schoolId]
@@ -1395,6 +1608,11 @@ export async function getRegistrarSectionReportCards(req, res, next) {
                 record.student_number AS studentNumber, record.subject,
                 record.assessment_40 AS assessment40, record.final_60 AS final60,
                 record.total_100 AS total100, record.grade_point AS gradePoint,
+                record.principal_name AS principalName,
+                record.approved_by_role AS approvedByRole,
+                record.delegated_by_user_id AS delegatedByUserId,
+                record.approval_delegation_id AS approvalDelegationId,
+                record.approval_context AS approvalContext,
                 summary.average_100 AS average, summary.section_rank AS sectionRank,
                 student.gender AS sex, student.date_of_birth AS dateOfBirth
          FROM permanent_academic_records record
@@ -1426,6 +1644,11 @@ export async function getRegistrarSectionReportCards(req, res, next) {
           gradeLevel: submission.gradeLevel,
           sectionName: submission.sectionName,
           submittedBy: submission.submittedBy,
+          principalName: row.principalName,
+          approvedByRole: row.approvedByRole,
+          delegatedByUserId: row.delegatedByUserId,
+          approvalDelegationId: row.approvalDelegationId,
+          approvalContext: row.approvalContext,
           subjects: [],
           overallTotal: 0,
           average: Number(row.average),
@@ -1450,6 +1673,13 @@ export async function getRegistrarSectionReportCards(req, res, next) {
           ...card,
           homeroomTeacherName: submission.homeroomTeacherName,
           principalName: submission.principalName,
+          approvedBy: submission.approvedBy,
+          approvedByName: submission.approvedByName,
+          approvedByRole: submission.approvedByRole,
+          delegatedByUserId: submission.delegatedByUserId,
+          delegatedByName: submission.delegatedByName,
+          approvalDelegationId: submission.approvalDelegationId,
+          approvalContext: submission.approvalContext,
           stampPath: submission.stampPath,
           signaturePath: submission.signaturePath,
           overallTotal: Math.round(card.overallTotal * 100) / 100,
@@ -1473,6 +1703,7 @@ export async function getRegistrarSectionReportCards(req, res, next) {
         gradeLevel: submission.gradeLevel,
         sectionName: submission.sectionName,
         submittedBy: submission.submittedBy,
+        approvalContext: submission.approvalContext,
         cards: selectedCards,
       })
     }
@@ -1532,6 +1763,13 @@ export async function getRegistrarSectionReportCards(req, res, next) {
           submittedBy: submission.submittedBy,
           homeroomTeacherName: submission.homeroomTeacherName,
           principalName: submission.principalName,
+          approvedBy: submission.approvedBy,
+          approvedByName: submission.approvedByName,
+          approvedByRole: submission.approvedByRole,
+          delegatedByUserId: submission.delegatedByUserId,
+          delegatedByName: submission.delegatedByName,
+          approvalDelegationId: submission.approvalDelegationId,
+          approvalContext: submission.approvalContext,
           stampPath: submission.stampPath,
           signaturePath: submission.signaturePath,
           subjects: results,
@@ -1564,6 +1802,7 @@ export async function getRegistrarSectionReportCards(req, res, next) {
         gradeLevel: bundle.section.gradeLevel,
         sectionName: bundle.section.sectionName,
         submittedBy: submission.submittedBy,
+        approvalContext: submission.approvalContext,
         cards: selectedCards,
       })
     }
@@ -1789,6 +2028,13 @@ export async function getRegistrarSectionReportCards(req, res, next) {
         } : null,
         homeroomTeacherName: submission.homeroomTeacherName,
         principalName: submission.principalName,
+        approvedBy: submission.approvedBy,
+        approvedByName: submission.approvedByName,
+        approvedByRole: submission.approvedByRole,
+        delegatedByUserId: submission.delegatedByUserId,
+        delegatedByName: submission.delegatedByName,
+        approvalDelegationId: submission.approvalDelegationId,
+        approvalContext: submission.approvalContext,
         stampPath: submission.stampPath,
         signaturePath: submission.signaturePath,
       }
@@ -1869,6 +2115,13 @@ async function loadApprovedStudentReportCard(executor, student, schoolId, academ
             homeroom.full_name AS homeroomTeacherName,
             submission.status, submission.approved_at AS approvedAt,
             submission.approval_name AS principalName,
+            submission.approved_by AS approvedBy,
+            submission.approved_by_role AS approvedByRole,
+            submission.delegated_by_user_id AS delegatedByUserId,
+            submission.approval_delegation_id AS approvalDelegationId,
+            submission.approval_context AS approvalContext,
+            approver.full_name AS approvedByName,
+            grantor.full_name AS delegatedByName,
             submission.approval_stamp_path AS stampPath,
             submission.approval_signature_path AS signaturePath,
             school.name AS schoolName, year.name AS academicYear,
@@ -1882,6 +2135,8 @@ async function loadApprovedStudentReportCard(executor, student, schoolId, academ
      LEFT JOIN school_sections section ON section.id = summary.section_id
        AND section.school_id = summary.school_id
      LEFT JOIN users homeroom ON homeroom.id = section.homeroom_teacher_id
+     LEFT JOIN users approver ON approver.id = submission.approved_by
+     LEFT JOIN users grantor ON grantor.id = submission.delegated_by_user_id
      WHERE summary.school_id = ? AND summary.student_id = ? ${yearCondition}
      ORDER BY year.start_date DESC, term.start_date DESC, term.id DESC`,
     queryValues
@@ -1910,6 +2165,13 @@ async function loadApprovedStudentReportCard(executor, student, schoolId, academ
         status: summary.status,
         approvedAt: summary.approvedAt,
         principalName: summary.principalName,
+        approvedBy: summary.approvedBy,
+        approvedByName: summary.approvedByName,
+        approvedByRole: summary.approvedByRole,
+        delegatedByUserId: summary.delegatedByUserId,
+        delegatedByName: summary.delegatedByName,
+        approvalDelegationId: summary.approvalDelegationId,
+        approvalContext: summary.approvalContext,
         stampPath: summary.stampPath,
         signaturePath: summary.signaturePath,
         schoolName: summary.schoolName,
@@ -2033,11 +2295,20 @@ async function loadPermanentRecords(schoolId, studentId, throughAcademicYearId =
             record.grade_point AS gradePoint, record.sgpa, record.cgpa, record.school_name AS schoolName,
             record.stamp_path AS stampPath, record.signature_path AS signaturePath,
             record.principal_name AS principalName, record.archived_at AS archivedAt,
+            record.approved_by AS approvedBy,
+            record.approved_by_role AS approvedByRole,
+            record.delegated_by_user_id AS delegatedByUserId,
+            record.approval_delegation_id AS approvalDelegationId,
+            record.approval_context AS approvalContext,
+            approver.full_name AS approvedByName,
+            grantor.full_name AS delegatedByName,
             summary.section_rank AS sectionRank, summary.annual_rank AS annualRank
      FROM permanent_academic_records record
      LEFT JOIN approved_student_term_summaries summary
        ON summary.school_id = record.school_id AND summary.student_id = record.student_id
        AND summary.academic_year_id = record.academic_year_id AND summary.term_id = record.term_id
+     LEFT JOIN users approver ON approver.id = record.approved_by
+     LEFT JOIN users grantor ON grantor.id = record.delegated_by_user_id
      WHERE record.school_id = ? AND record.student_id = ? ${yearCondition}
      ORDER BY record.academic_year_id DESC, record.term_id DESC, record.subject`,
     queryValues
@@ -2063,6 +2334,13 @@ async function loadPermanentRecords(schoolId, studentId, throughAcademicYearId =
       stampPath: record.stampPath,
       signaturePath: record.signaturePath,
       principalName: record.principalName,
+      approvedBy: record.approvedBy,
+      approvedByName: record.approvedByName,
+      approvedByRole: record.approvedByRole,
+      delegatedByUserId: record.delegatedByUserId,
+      delegatedByName: record.delegatedByName,
+      approvalDelegationId: record.approvalDelegationId,
+      approvalContext: record.approvalContext,
       archivedAt: record.archivedAt,
       subjects: [],
     })
@@ -2257,9 +2535,18 @@ export async function publishRegistrarSectionSubmission(req, res) {
       `SELECT submission.id, submission.status, submission.section_id AS sectionId,
               submission.academic_year_id AS academicYearId, submission.term_id AS termId,
               submission.approved_by AS approvedBy, submission.approved_at AS approvedAt,
+              submission.approved_by_role AS approvedByRole,
+              submission.delegated_by_user_id AS delegatedByUserId,
+              submission.approval_delegation_id AS approvalDelegationId,
+              submission.approval_context AS approvalContext,
               submission.approval_stamp_path AS stampPath,
               submission.approval_signature_path AS signaturePath,
               submission.approval_name AS principalName,
+              EXISTS (
+                SELECT 1 FROM section_result_approval_history approvalHistory
+                WHERE approvalHistory.submission_id = submission.id
+                  AND approvalHistory.school_id = submission.school_id
+              ) AS hasApprovalHistory,
               school.name AS schoolName, year.name AS academicYear,
               term.name AS semester
        FROM section_result_submissions submission
@@ -2275,9 +2562,11 @@ export async function publishRegistrarSectionSubmission(req, res) {
       await connection.rollback()
       return res.status(404).json({ message: 'Submitted section results not found.' })
     }
-    if (!['SUBMITTED_TO_REGISTRAR', 'awaiting_principal_approval', 'approved'].includes(submission.status)) {
+    if (submission.status !== 'approved' || !submission.approvedBy || !submission.approvedAt
+      || !['Principal', 'Vice Principal'].includes(submission.approvedByRole)
+      || !submission.hasApprovalHistory) {
       await connection.rollback()
-      return res.status(409).json({ message: 'Only results submitted to the Registrar can be archived.' })
+      return res.status(409).json({ message: 'Principal approval is required before the Registrar can archive these results.' })
     }
     const bundle = await loadSectionResultBundle(
       connection, submission.sectionId, schoolId,
@@ -2322,8 +2611,9 @@ export async function publishRegistrarSectionSubmission(req, res) {
              assignment_id, subject, academic_year_id, term_id, academic_year, semester,
              assessment_40, final_60, total_100, grade_point, sgpa, cgpa, school_name,
              stamp_path, signature_path, principal_name, homeroom_teacher_name, approved_by, approved_at,
+             approved_by_role, delegated_by_user_id, approval_delegation_id, approval_context,
              source_submission_id, archived_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [schoolId, student.id, student.name, student.studentNumber || null,
             bundle.section.gradeLevel, bundle.section.sectionName, result.assignmentId,
             result.subject, submission.academicYearId, submission.termId,
@@ -2332,6 +2622,8 @@ export async function publishRegistrarSectionSubmission(req, res) {
             submission.schoolName, submission.stampPath, submission.signaturePath,
             submission.principalName || null, bundle.section.homeroomTeacherName || null,
             submission.approvedBy, submission.approvedAt,
+            submission.approvedByRole, submission.delegatedByUserId,
+            submission.approvalDelegationId, submission.approvalContext,
             submission.id, req.user.id]
         )
       }
@@ -2502,7 +2794,7 @@ export async function saveTeacherClassGrades(req, res, next) {
        FROM teacher_class_assignments assignment
        JOIN school_sections section ON section.id = assignment.section_id AND section.is_active = TRUE
        JOIN school_subjects assignedSubject ON assignedSubject.school_id = assignment.school_id
-         AND assignedSubject.name = assignment.subject
+         AND assignedSubject.name COLLATE utf8mb4_unicode_ci = assignment.subject COLLATE utf8mb4_unicode_ci
        JOIN section_subject_teachers activeAssignment ON activeAssignment.school_id = assignment.school_id
          AND activeAssignment.section_id = assignment.section_id
          AND activeAssignment.subject_id = assignedSubject.id
@@ -2548,7 +2840,7 @@ export async function saveTeacherClassGrades(req, res, next) {
     if (['SUBMITTED_TO_REGISTRAR', 'awaiting_principal_approval', 'approved', 'published']
       .includes(submission?.status)) {
       await connection.rollback()
-      return res.status(423).json({ message: 'These results have been submitted to the Registrar and are locked.' })
+      return res.status(423).json({ message: 'These results have been submitted for Principal approval and are locked.' })
     }
     const [[subjectSubmission]] = await connection.execute(
       `SELECT id, status FROM teacher_subject_result_submissions
@@ -2612,7 +2904,7 @@ export async function deleteTeacherClassGrade(req, res, next) {
        FROM teacher_class_assignments assignment
        JOIN school_sections section ON section.id = assignment.section_id AND section.is_active = TRUE
        JOIN school_subjects assignedSubject ON assignedSubject.school_id = assignment.school_id
-         AND assignedSubject.name = assignment.subject
+         AND assignedSubject.name COLLATE utf8mb4_unicode_ci = assignment.subject COLLATE utf8mb4_unicode_ci
        JOIN section_subject_teachers activeAssignment ON activeAssignment.school_id = assignment.school_id
          AND activeAssignment.section_id = assignment.section_id
          AND activeAssignment.subject_id = assignedSubject.id
@@ -2655,7 +2947,7 @@ export async function deleteTeacherClassGrade(req, res, next) {
     if (['SUBMITTED_TO_REGISTRAR', 'awaiting_principal_approval', 'approved', 'published']
       .includes(submission?.status)) {
       await connection.rollback()
-      return res.status(423).json({ message: 'These results have been submitted to the Registrar and are locked.' })
+      return res.status(423).json({ message: 'These results have been submitted for Principal approval and are locked.' })
     }
     const [[subjectSubmission]] = await connection.execute(
       `SELECT id, status FROM teacher_subject_result_submissions

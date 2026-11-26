@@ -22,7 +22,6 @@ import SectionAllocationView from '../components/SectionAllocationView.jsx'
 import ReEnrollmentView from '../components/ReEnrollmentView.jsx'
 import AcademicVicePrincipalWorkspace from '../components/AcademicVicePrincipalWorkspace.jsx'
 import UnitLeaderResultsView from '../components/UnitLeaderResultsView.jsx'
-import UnitLeaderAssignmentView from '../components/UnitLeaderAssignmentView.jsx'
 import RegisterStaffView from '../components/RegisterStaffView.jsx'
 import { readSessionToken } from './LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
@@ -54,16 +53,14 @@ const taskDetails = {
     overview: ['Leadership Overview', 'Review your school leadership responsibilities.'],
     'promotion-status': ['Pass & Fail Students', 'Review annual promotion decisions and subject pass rates for your school.'],
     'subject-overview': ['Subject Pass & Fail Overview', 'Review pass and fail rates for every school subject.'],
-    'leadership-results': ['Review Unit Leader Results', 'Review Unit Leader submissions available to the Registrar.'],
+    'leadership-results': ['Review Student Results', 'Review and approve submitted student results.'],
   },
   'Vice Principal': {
     overview: ['Academic Overview', 'Review section coverage, curriculum assignment gaps, homeroom allocation, and teacher period loads.'],
     'teacher-assignments': ['View Teacher Assignments', 'Assign qualified teachers to required curriculum subjects in each active section.'],
     'subject-assignments': ['Subject Assignment', 'Assign a teacher to each curriculum subject for the selected class.'],
-    'unit-leader-assignments': ['Unit Leader Assignment', 'Assign staff members to one or more registered grade sections.'],
-    'homeroom-management': ['Homeroom Teacher Management', 'Assign an eligible homeroom teacher to each section for the active academic year.'],
     'teacher-workloads': ['Teacher Workload & Schedule Overview', 'Review weekly teacher loads and section subject assignments.'],
-    'leadership-results': ['Review Unit Leader Results', 'Review Unit Leader submissions available to the Registrar.'],
+    'leadership-results': ['Review Student Results', 'Review and approve submitted student results.'],
   },
   Supervisor: {
     overview: ['Leadership Overview', 'Review your school leadership responsibilities.'],
@@ -96,9 +93,9 @@ function TaskPlaceholder({ role, task, t }) {
   )
 }
 
-export default function DashboardPage({ user, onLogout, onUserUpdated }) {
+export default function DashboardPage({ user, onLogout, onUserUpdated, onRoleChange }) {
   const { t } = useTranslation()
-  const [activeTask, setActiveTask] = useState(() => dashboardMenuByRole[user.systemRole || user.role]?.[0]?.id || 'overview')
+  const [activeTask, setActiveTask] = useState(() => dashboardMenuByRole[user.role || user.systemRole]?.[0]?.id || 'overview')
   const [studentProfile, setStudentProfile] = useState(null)
   const [studentProfileError, setStudentProfileError] = useState('')
   const [selectedTeacherClassId, setSelectedTeacherClassId] = useState('')
@@ -106,7 +103,7 @@ export default function DashboardPage({ user, onLogout, onUserUpdated }) {
   const [dashboardStatsLoading, setDashboardStatsLoading] = useState(false)
   const [dashboardStatsError, setDashboardStatsError] = useState('')
   const [academicPeriod, setAcademicPeriod] = useState(null)
-  const role = user.systemRole || user.role
+  const role = user.role || user.systemRole
   const refreshAcademicPeriod = async () => {
     try {
       const { data } = await axios.get('/api/workspace-academic-period', {
@@ -135,13 +132,21 @@ export default function DashboardPage({ user, onLogout, onUserUpdated }) {
   }
   const roleTasks = dashboardMenuByRole[role] ?? []
   const initialTask = roleTasks[0]?.id || 'overview'
-  const currentTask = roleTasks.some((item) => item.id === activeTask) ? activeTask : initialTask
+  const legacyTask = role === 'Vice Principal'
+    && ['unit-leader-assignments', 'homeroom-management'].includes(activeTask)
+    ? 'subject-assignments'
+    : activeTask
+  const currentTask = roleTasks.some((item) => item.id === legacyTask) ? legacyTask : initialTask
   const navigateTask = (task) => {
-    if (roleTasks.some((item) => item.id === task)) setActiveTask(task)
+    const nextTask = role === 'Vice Principal'
+      && ['unit-leader-assignments', 'homeroom-management'].includes(task)
+      ? 'subject-assignments'
+      : task
+    if (roleTasks.some((item) => item.id === nextTask)) setActiveTask(nextTask)
   }
   useEffect(() => {
-    if (!roleTasks.some((item) => item.id === activeTask)) setActiveTask(initialTask)
-  }, [role, initialTask, activeTask, roleTasks])
+    if (activeTask !== currentTask) setActiveTask(currentTask)
+  }, [activeTask, currentTask])
   useEffect(() => {
     if (role !== 'School Admin') {
       setDashboardStats(null)
@@ -310,12 +315,8 @@ export default function DashboardPage({ user, onLogout, onUserUpdated }) {
     } else if (currentTask === 'leadership-results') {
       content = <LeadershipResultsView />
     }
-  } else if (role === 'Vice Principal' && ['overview', 'teacher-assignments', 'subject-assignments', 'homeroom-management', 'teacher-workloads'].includes(currentTask)) {
+  } else if (role === 'Vice Principal' && ['overview', 'teacher-assignments', 'subject-assignments', 'teacher-workloads'].includes(currentTask)) {
     content = <AcademicVicePrincipalWorkspace view={currentTask} />
-  } else if (role === 'Vice Principal' && currentTask === 'unit-leader-assignments') {
-    content = <UnitLeaderAssignmentView />
-  } else if (['Principal', 'Vice Principal'].includes(role) && currentTask === 'leadership-results') {
-    content = <LeadershipResultsView />
   }
 
   return (
@@ -325,6 +326,7 @@ export default function DashboardPage({ user, onLogout, onUserUpdated }) {
       onNavigate={navigateTask}
       onLogout={onLogout}
       onUserUpdated={onUserUpdated}
+      onRoleChange={onRoleChange}
     >
       {content}
     </DashboardLayout>

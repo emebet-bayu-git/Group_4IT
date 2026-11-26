@@ -75,16 +75,16 @@ export default function UnitLeaderResultsView() {
     }
   }
 
-  const submitToRegistrar = async () => {
-    if (!results?.readyToForward || results.submission?.status === 'SUBMITTED_TO_REGISTRAR') return
-    if (!window.confirm(t('Final submit all consolidated results to the Registrar?'))) return
+  const submitForApproval = async () => {
+    if (!results?.readyToForward || sectionResultsLocked) return
+    if (!window.confirm(t('Submit all consolidated results for Principal approval?'))) return
     setBusy(true)
     try {
       await axios.post(`/api/unit-leader/sections/${selectedId}/submit`, {}, authConfig())
-      toast.success(t('Section results submitted to the Registrar.'))
+      toast.success(t('Section results submitted for Principal approval.'))
       await loadResults(selectedId)
     } catch (error) {
-      toast.error(t(error.response?.data?.message || 'Unable to submit section results to the Registrar.'))
+      toast.error(t(error.response?.data?.message || 'Unable to submit section results for approval.'))
     } finally {
       setBusy(false)
     }
@@ -97,6 +97,8 @@ export default function UnitLeaderResultsView() {
   const missingSubjects = results?.subjects.filter((subject) => (
     !subject.complete || !subject.submittedToUnitLeader
   )) || []
+  const sectionResultsLocked = ['SUBMITTED_TO_REGISTRAR', 'awaiting_principal_approval', 'approved', 'published']
+    .includes(results?.submission?.status)
 
   return (
     <section className="space-y-5" aria-labelledby="unit-results-heading">
@@ -130,8 +132,8 @@ export default function UnitLeaderResultsView() {
                       ? <p role="alert" className="mt-1 text-sm text-warning-700">{t('Missing submitted marks:')} {missingSubjects.map((subject) => t(subject.subject)).join(', ')}</p>
                       : <p className="mt-1 text-sm text-success-700">{t('All required subject marks have been submitted.')}</p>}
                   </div>
-                  <button type="button" disabled={busy || !results.readyToForward || results.submission?.status === 'SUBMITTED_TO_REGISTRAR'} onClick={submitToRegistrar} className="inline-flex items-center gap-2 rounded-md bg-primary-800 px-4 py-2 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">
-                    <Send className="h-4 w-4" />{busy ? t('Submitting…') : t('Final Submit to Registrar')}
+                  <button type="button" disabled={busy || !results.readyToForward || sectionResultsLocked} onClick={submitForApproval} className="inline-flex items-center gap-2 rounded-md bg-primary-800 px-4 py-2 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">
+                    <Send className="h-4 w-4" />{busy ? t('Submitting…') : t('Submit for Principal approval')}
                   </button>
                 </div>
                 <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -142,7 +144,7 @@ export default function UnitLeaderResultsView() {
                       <p className={`mt-2 text-xs font-semibold ${subject.submittedToUnitLeader ? 'text-success-700' : 'text-warning-700'}`}>
                         {t(subject.submittedToUnitLeader ? 'Submitted to Unit Leader' : 'Pending')}
                       </p>
-                      {subject.submittedToUnitLeader && results.submission?.status !== 'SUBMITTED_TO_REGISTRAR' && (
+                      {subject.submittedToUnitLeader && !sectionResultsLocked && (
                         <button type="button" disabled={busy} onClick={() => returnSubject(subject.assignmentId)} className="mt-3 rounded-md border border-warning-300 px-2 py-1 text-xs font-semibold text-warning-800">
                           {t('Return to Teacher')}
                         </button>

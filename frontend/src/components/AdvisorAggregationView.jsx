@@ -62,13 +62,13 @@ export default function AdvisorAggregationView() {
 
   const submitResults = async () => {
     if (!results?.readyToForward || results.submission) return
-    if (!window.confirm(t('Submit this section marksheet to the Registrar?'))) return
+    if (!window.confirm(t('Submit this section marksheet for Principal approval?'))) return
     setBusy(true)
     try {
       await axios.post(`/api/teacher/advisor/sections/${selectedId}/submit`, {}, authConfig())
       await loadSections()
       await loadResults(selectedId)
-      toast.success(t('Section results submitted to the Registrar.'))
+      toast.success(t('Section results submitted for Principal approval.'))
     } catch (requestError) {
       toast.error(t(requestError.response?.data?.message || 'Unable to submit section results.'))
     } finally {
@@ -99,8 +99,8 @@ export default function AdvisorAggregationView() {
                 <div><h2 className="font-bold text-slate-900">{currentSection ? `${t(currentSection.gradeLevel)} · ${t(currentSection.sectionName)}` : ''}</h2><p className="mt-1 text-xs text-slate-500">{results.students.length} {t('students')} · {results.subjects.length} {t('subject assignments')}</p><p className="mt-1 text-xs text-slate-600">{t('Homeroom Teacher')}: {results.section?.homeroomTeacherName || t('Unassigned')}</p></div>
                 <div className="flex items-center gap-2">
                   {results.submission
-                    ? <span className="rounded-full bg-success-50 px-3 py-1 text-xs font-semibold text-success-700">{t(results.submission.status === 'published' ? 'Permanently archived' : 'Ready for Registrar')}</span>
-                    : <button type="button" disabled={!results.readyToForward || busy} onClick={submitResults} className="inline-flex items-center gap-2 rounded-md bg-primary-800 px-3 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"><Send className="h-4 w-4" />{busy ? t('Submitting…') : t('Submit Section Results to Registrar')}</button>}
+                    ? <span className="rounded-full bg-success-50 px-3 py-1 text-xs font-semibold text-success-700">{t(results.submission.status === 'published' ? 'Permanently archived' : results.submission.status === 'approved' ? 'Approved · ready to archive' : 'Awaiting Principal approval')}</span>
+                    : <button type="button" disabled={!results.readyToForward || busy} onClick={submitResults} className="inline-flex items-center gap-2 rounded-md bg-primary-800 px-3 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"><Send className="h-4 w-4" />{busy ? t('Submitting…') : t('Submit for Principal approval')}</button>}
                 </div>
               </div>
               <div className="grid gap-3 border-b border-slate-200 p-4 sm:grid-cols-2 xl:grid-cols-3">

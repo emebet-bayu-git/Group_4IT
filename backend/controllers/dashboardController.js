@@ -350,15 +350,17 @@ export async function listRegistrarReEnrollment(req, res, next) {
          AND account.is_active = TRUE
        WHERE student.school_id = ?
          AND student.status = 'Unassigned'
-         AND COALESCE(NULLIF(student.grade, ''), student.grade_level) IN ('Grade 10', 'Grade 11', 'Grade 12')
+         AND COALESCE(NULLIF(student.grade, ''), student.grade_level) IN ('Grade 9', 'Grade 10', 'Grade 11', 'Grade 12')
          AND student.section_status IN ('Pending Check-In', 'Pending Re-Enrollment')
          AND student.academic_status NOT IN ('Transferred', 'Withdrawn')
-         AND (? IS NULL OR student.promoted_from_year_id IS NULL
-           OR student.promoted_from_year_id <> ?)
+         AND student.promoted_from_year_id IS NOT NULL
+         AND student.promoted_from_year_id <> ?
+         AND (student.academic_status LIKE 'Promoted to %'
+           OR student.academic_status LIKE 'Repeating Grade %')
          AND (? = '' OR student.full_name LIKE ? OR CAST(student.user_id AS CHAR) LIKE ?
            OR account.student_number LIKE ?)
        ORDER BY student.grade_level, student.full_name, student.user_id`,
-      [schoolId, period?.academicYearId ?? null, period?.academicYearId ?? null,
+      [schoolId, period?.academicYearId ?? null,
         search, searchTerm, searchTerm, searchTerm]
     )
     return res.json({
@@ -392,6 +394,7 @@ export async function checkInRegistrarStudent(req, res, next) {
       `SELECT student.user_id AS id,
               COALESCE(student.grade, student.grade_level) AS gradeLevel,
               student.section_status AS sectionStatus,
+              student.academic_status AS academicStatus,
               student.promoted_from_year_id AS promotedFromYearId
        FROM students student
        JOIN users account ON account.id = student.user_id
@@ -399,7 +402,10 @@ export async function checkInRegistrarStudent(req, res, next) {
          AND account.is_active = TRUE
        WHERE student.user_id = ? AND student.school_id = ?
          AND student.status = 'Unassigned'
-         AND COALESCE(NULLIF(student.grade, ''), student.grade_level) IN ('Grade 10', 'Grade 11', 'Grade 12')
+         AND COALESCE(NULLIF(student.grade, ''), student.grade_level) IN ('Grade 9', 'Grade 10', 'Grade 11', 'Grade 12')
+         AND student.promoted_from_year_id IS NOT NULL
+         AND (student.academic_status LIKE 'Promoted to %'
+           OR student.academic_status LIKE 'Repeating Grade %')
          AND student.academic_status NOT IN ('Transferred', 'Withdrawn')
        FOR UPDATE`,
       [req.params.id, schoolId]
@@ -412,6 +418,13 @@ export async function checkInRegistrarStudent(req, res, next) {
     if (!['Pending Check-In', 'Pending Re-Enrollment'].includes(student.sectionStatus)) {
       await connection.rollback()
       return res.status(409).json({ message: 'This student is not awaiting Registrar check-in.' })
+    }
+    if (!student.promotedFromYearId
+      || !['promoted to ', 'repeating grade '].some((prefix) => (
+        String(student.academicStatus || '').toLowerCase().startsWith(prefix)
+      ))) {
+      await connection.rollback()
+      return res.status(409).json({ message: 'Only continuing students transitioning from a prior academic year require check-in.' })
     }
     if (Number(student.promotedFromYearId) === Number(period.academicYearId)) {
       await connection.rollback()
@@ -1387,7 +1400,10 @@ export async function registerStudent(req, res, next) {
     const sectionName = sectionId ? values.section : null
     const studentStatus = sectionId ? 'Active' : 'Unassigned'
     const academicStatus = grade === 'Grade 9' ? 'Active' : 'Enrolled'
-    const sectionStatus = sectionId && !requiresCheckIn ? 'Confirmed / Enrolled' : 'Pending Check-In'
+    const enrolledForActiveYear = Boolean(period && values.academicYear === period.academicYear)
+    const sectionStatus = enrolledForActiveYear || (sectionId && !requiresCheckIn)
+      ? 'Confirmed / Enrolled'
+      : 'Pending Check-In'
     const passwordHash = await bcrypt.hash(DEFAULT_TEMPORARY_PASSWORD, 10)
     const loginEmail = `student_${randomUUID().replaceAll('-', '')}@school.local`
     const [result] = await connection.execute(
@@ -1449,7 +1465,7 @@ export async function registerStudent(req, res, next) {
         studentStatus,
         academicStatus,
         sectionStatus,
-        period?.academicYearId ?? null,
+        enrolledForActiveYear ? period.academicYearId : null,
       ]
     )
     await connection.execute(
@@ -1683,7 +1699,8 @@ export async function bulkImportStudents(req, res, next) {
           : null
         const sectionName = sectionId ? raw.section : null
         const studentStatus = sectionId ? 'Active' : 'Unassigned'
-        const sectionStatus = sectionId && req.user.role !== 'Registrar'
+        const enrolledForActiveYear = Boolean(period && raw.academic_year === period.academicYear)
+        const sectionStatus = enrolledForActiveYear || (sectionId && req.user.role !== 'Registrar')
           ? 'Confirmed / Enrolled'
           : 'Pending Check-In'
         const academicStatus = raw.grade === 'Grade 9' ? 'Active' : 'Enrolled'
@@ -1711,7 +1728,7 @@ export async function bulkImportStudents(req, res, next) {
             raw.guardian_relation, raw.guardian_relation, raw.guardian_phone, raw.guardian_email || null,
             raw.emergency_contact_name, raw.emergency_contact_phone, raw.emergency_contact_phone,
             address, null, null, raw.academic_year, registrationDate, studentStatus,
-            academicStatus, sectionStatus, period?.academicYearId ?? null]
+            academicStatus, sectionStatus, enrolledForActiveYear ? period.academicYearId : null]
         )
         await connection.execute(
           `INSERT INTO student_records (

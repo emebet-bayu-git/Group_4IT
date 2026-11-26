@@ -7,7 +7,7 @@ export const pool = mysql.createPool({
   user: process.env.DB_USER || 'root',
   password: process.env.DB_PASSWORD || '',
   database: process.env.DB_NAME || 'school_sims_db',
-  charset: 'utf8mb4',
+  charset: 'UTF8MB4_UNICODE_CI',
   waitForConnections: true,
   connectionLimit: 10,
   queueLimit: 0,

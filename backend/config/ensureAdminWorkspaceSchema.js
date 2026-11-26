@@ -330,6 +330,24 @@ export async function ensureAdminWorkspaceSchema() {
     'Teacher',
     'Student'
   ) NOT NULL`)
+  await pool.query(`CREATE TABLE IF NOT EXISTS user_roles (
+    user_id INT NOT NULL,
+    role VARCHAR(40) NOT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    assigned_by INT NULL,
+    assigned_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, role),
+    INDEX idx_user_roles_active_role (role, is_active, user_id)
+  ) ENGINE=InnoDB`)
+  await pool.execute(
+    `INSERT IGNORE INTO user_roles (user_id, role)
+     SELECT id, role FROM users WHERE role IS NOT NULL`
+  )
+  await pool.execute(
+    `INSERT IGNORE INTO user_roles (user_id, role)
+     SELECT id, previous_role FROM users WHERE previous_role IS NOT NULL`
+  )
   const hadSchoolName = await hasColumn('schools', 'name')
   const hadSchoolCode = await hasColumn('schools', 'code')
   const hadSchoolActiveFlag = await hasColumn('schools', 'is_active')
@@ -1084,6 +1102,18 @@ export async function ensureAdminWorkspaceSchema() {
      WHERE COALESCE(NULLIF(grade, ''), grade_level) = 'Grade 9'
        AND academic_status = 'Enrolled'`
   )
+  await pool.query(
+    `UPDATE students student
+     JOIN academic_years activeYear ON activeYear.school_id = student.school_id
+       AND activeYear.name = student.academic_year AND activeYear.is_active = TRUE
+     SET student.section_status = 'Confirmed / Enrolled',
+         student.enrollment_year_id = activeYear.id
+     WHERE COALESCE(NULLIF(student.grade, ''), student.grade_level) = 'Grade 9'
+       AND student.academic_status = 'Active'
+       AND student.status IN ('Active', 'Unassigned')
+       AND student.promoted_from_year_id IS NULL
+       AND student.section_status IN ('Pending Check-In', 'Pending Re-Enrollment')`
+  )
   await pool.query('UPDATE students SET section = NULL WHERE section_id IS NULL')
   await pool.query(
     `UPDATE students SET status = 'Unassigned'
@@ -1242,16 +1272,94 @@ export async function ensureAdminWorkspaceSchema() {
   await ensureColumn('section_result_submissions', 'approved_at', 'TIMESTAMP NULL')
   await ensureColumn('section_result_submissions', 'approval_stamp_path', 'VARCHAR(500) NULL')
   await ensureColumn('section_result_submissions', 'approval_signature_path', 'VARCHAR(500) NULL')
-  await ensureColumn('section_result_submissions', 'approval_name', 'VARCHAR(150) NULL')
+  await ensureColumn('section_result_submissions', 'approval_name', 'VARCHAR(200) NULL')
+  await ensureColumn('section_result_submissions', 'approved_by_role', 'VARCHAR(30) NULL')
+  await ensureColumn('section_result_submissions', 'delegated_by_user_id', 'INT NULL')
+  await ensureColumn('section_result_submissions', 'approval_delegation_id', 'BIGINT NULL')
+  await ensureColumn('section_result_submissions', 'approval_context', 'VARCHAR(250) NULL')
   await ensureForeignKey(
     'section_result_submissions',
     'fk_section_submission_approver',
     'ALTER TABLE section_result_submissions ADD CONSTRAINT fk_section_submission_approver FOREIGN KEY (approved_by) REFERENCES users(id) ON DELETE RESTRICT'
   )
+  await pool.query('ALTER TABLE section_result_submissions MODIFY approval_name VARCHAR(200) NULL')
+  await pool.query(`CREATE TABLE IF NOT EXISTS principal_result_approval_delegations (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    school_id INT NOT NULL,
+    vice_principal_id INT NOT NULL,
+    delegated_by_user_id INT NOT NULL,
+    delegated_by_role VARCHAR(30) NOT NULL,
+    starts_at DATETIME NOT NULL,
+    ends_at DATETIME NULL,
+    revoked_by_user_id INT NULL,
+    revoked_at DATETIME NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_result_delegation_school_active (school_id, revoked_at, ends_at),
+    INDEX idx_result_delegation_vice_principal (vice_principal_id, school_id, starts_at),
+    CONSTRAINT fk_result_delegation_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+    CONSTRAINT fk_result_delegation_vice_principal FOREIGN KEY (vice_principal_id) REFERENCES users(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_result_delegation_grantor FOREIGN KEY (delegated_by_user_id) REFERENCES users(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_result_delegation_revoker FOREIGN KEY (revoked_by_user_id) REFERENCES users(id) ON DELETE RESTRICT
+  ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
+  await ensureForeignKey(
+    'section_result_submissions',
+    'fk_section_submission_delegator',
+    'ALTER TABLE section_result_submissions ADD CONSTRAINT fk_section_submission_delegator FOREIGN KEY (delegated_by_user_id) REFERENCES users(id) ON DELETE RESTRICT'
+  )
+  await ensureForeignKey(
+    'section_result_submissions',
+    'fk_section_submission_delegation',
+    'ALTER TABLE section_result_submissions ADD CONSTRAINT fk_section_submission_delegation FOREIGN KEY (approval_delegation_id) REFERENCES principal_result_approval_delegations(id) ON DELETE RESTRICT'
+  )
+  await pool.query(
+    `UPDATE section_result_submissions submission
+     JOIN users approver ON approver.id = submission.approved_by
+     SET submission.approved_by_role = COALESCE(submission.approved_by_role, approver.role),
+         submission.approval_name = COALESCE(submission.approval_name, approver.full_name),
+         submission.approval_context = COALESCE(submission.approval_context,
+           CONCAT('Approved by ', COALESCE(submission.approval_name, approver.full_name)))
+     WHERE submission.approved_by IS NOT NULL`
+  )
   await ensureForeignKey(
     'section_result_submissions',
     'fk_section_submission_school',
     'ALTER TABLE section_result_submissions ADD CONSTRAINT fk_section_submission_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE'
+  )
+  await pool.query(`CREATE TABLE IF NOT EXISTS section_result_approval_history (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    school_id INT NOT NULL,
+    submission_id BIGINT NOT NULL,
+    approved_by_user_id INT NOT NULL,
+    approved_by_role VARCHAR(30) NOT NULL,
+    delegated_by_user_id INT NULL,
+    approval_delegation_id BIGINT NULL,
+    approval_name VARCHAR(200) NOT NULL,
+    approval_context VARCHAR(250) NOT NULL,
+    approved_at DATETIME NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_result_approval_history_submission (submission_id),
+    INDEX idx_result_approval_history_school (school_id, approved_at),
+    CONSTRAINT fk_result_approval_history_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+    CONSTRAINT fk_result_approval_history_submission FOREIGN KEY (submission_id) REFERENCES section_result_submissions(id) ON DELETE CASCADE,
+    CONSTRAINT fk_result_approval_history_approver FOREIGN KEY (approved_by_user_id) REFERENCES users(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_result_approval_history_delegator FOREIGN KEY (delegated_by_user_id) REFERENCES users(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_result_approval_history_delegation FOREIGN KEY (approval_delegation_id) REFERENCES principal_result_approval_delegations(id) ON DELETE RESTRICT
+  ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
+  await pool.query(
+    `INSERT IGNORE INTO section_result_approval_history
+       (school_id, submission_id, approved_by_user_id, approved_by_role,
+        delegated_by_user_id, approval_delegation_id, approval_name,
+        approval_context, approved_at)
+     SELECT submission.school_id, submission.id, submission.approved_by,
+            COALESCE(submission.approved_by_role, approver.role),
+            submission.delegated_by_user_id, submission.approval_delegation_id,
+            COALESCE(submission.approval_name, approver.full_name),
+            COALESCE(submission.approval_context,
+              CONCAT('Approved by ', COALESCE(submission.approval_name, approver.full_name))),
+            submission.approved_at
+     FROM section_result_submissions submission
+     JOIN users approver ON approver.id = submission.approved_by
+     WHERE submission.approved_by IS NOT NULL AND submission.approved_at IS NOT NULL`
   )
   await pool.query(`CREATE TABLE IF NOT EXISTS approved_student_term_summaries (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -1317,16 +1425,35 @@ export async function ensureAdminWorkspaceSchema() {
   await ensureColumn('permanent_academic_records', 'homeroom_teacher_name', 'VARCHAR(150) NULL')
   await ensureColumn('permanent_academic_records', 'approved_by', 'INT NULL')
   await ensureColumn('permanent_academic_records', 'approved_at', 'DATETIME NULL')
-  await pool.query('ALTER TABLE permanent_academic_records MODIFY principal_name VARCHAR(150) NULL')
+  await ensureColumn('permanent_academic_records', 'approved_by_role', 'VARCHAR(30) NULL')
+  await ensureColumn('permanent_academic_records', 'delegated_by_user_id', 'INT NULL')
+  await ensureColumn('permanent_academic_records', 'approval_delegation_id', 'BIGINT NULL')
+  await ensureColumn('permanent_academic_records', 'approval_context', 'VARCHAR(250) NULL')
+  await pool.query('ALTER TABLE permanent_academic_records MODIFY principal_name VARCHAR(200) NULL')
   await pool.query('ALTER TABLE permanent_academic_records MODIFY approved_by INT NULL')
   await pool.query('ALTER TABLE permanent_academic_records MODIFY approved_at DATETIME NULL')
+  await ensureForeignKey(
+    'permanent_academic_records',
+    'fk_permanent_record_delegator',
+    'ALTER TABLE permanent_academic_records ADD CONSTRAINT fk_permanent_record_delegator FOREIGN KEY (delegated_by_user_id) REFERENCES users(id) ON DELETE RESTRICT'
+  )
+  await ensureForeignKey(
+    'permanent_academic_records',
+    'fk_permanent_record_delegation',
+    'ALTER TABLE permanent_academic_records ADD CONSTRAINT fk_permanent_record_delegation FOREIGN KEY (approval_delegation_id) REFERENCES principal_result_approval_delegations(id) ON DELETE RESTRICT'
+  )
   await pool.query(
     `UPDATE permanent_academic_records archived
      JOIN section_result_submissions submission
        ON submission.id = archived.source_submission_id
        AND submission.school_id = archived.school_id
      SET archived.approved_by = COALESCE(archived.approved_by, submission.approved_by),
-         archived.approved_at = COALESCE(archived.approved_at, submission.approved_at)
-     WHERE archived.approved_by IS NULL OR archived.approved_at IS NULL`
+         archived.approved_at = COALESCE(archived.approved_at, submission.approved_at),
+         archived.approved_by_role = COALESCE(archived.approved_by_role, submission.approved_by_role),
+         archived.delegated_by_user_id = COALESCE(archived.delegated_by_user_id, submission.delegated_by_user_id),
+         archived.approval_delegation_id = COALESCE(archived.approval_delegation_id, submission.approval_delegation_id),
+         archived.approval_context = COALESCE(archived.approval_context, submission.approval_context)
+     WHERE archived.approved_by IS NULL OR archived.approved_at IS NULL
+        OR archived.approved_by_role IS NULL OR archived.approval_context IS NULL`
   )
 }

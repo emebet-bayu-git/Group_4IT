@@ -87,6 +87,8 @@ export default function RegistrarResultsView() {
   )) || []
   const canPreviewReports = detailsAreCurrent
     && ['SUBMITTED_TO_REGISTRAR', 'awaiting_principal_approval', 'approved', 'published'].includes(details?.submission.status)
+  const canArchiveResults = detailsAreCurrent && details?.submission.status === 'approved'
+    && Boolean(details.submission.hasApprovalHistory)
 
   const loadSubmissions = async () => {
     setLoading(true)
@@ -135,9 +137,9 @@ export default function RegistrarResultsView() {
   }, [selectedSubmission?.id])
   const publish = async () => {
     if (!detailsAreCurrent || !selectedSubmission
-      || !['SUBMITTED_TO_REGISTRAR', 'awaiting_principal_approval', 'approved'].includes(details.submission.status)
+      || details.submission.status !== 'approved'
       || !details.complete) return
-    if (!window.confirm(t('Archive these complete Unit Leader results and calculate GPA?'))) return
+    if (!window.confirm(t('Archive these Principal-approved results and calculate GPA?'))) return
     setBusy(true)
     try {
       const { data: archiveResult } = await axios.post(`/api/registrar/section-results/${selectedSubmission.id}/publish`, {}, authConfig())
@@ -200,7 +202,7 @@ export default function RegistrarResultsView() {
       <header>
         <p className="text-sm font-semibold text-primary-700">{t('Registrar workspace')}</p>
         <h1 id="registrar-results-heading" className="mt-1 text-2xl font-bold text-slate-900">{t('Submitted Section Results')}</h1>
-        <p className="mt-1 text-sm text-slate-500">{t('Review Unit Leader submissions. Archived results create transcript records; after both semesters, annual averages and promotion status are calculated, and final-term publication advances eligible students for re-enrollment.')}</p>
+        <p className="mt-1 text-sm text-slate-500">{t('Review Unit Leader submissions. Principal approval is required before the Registrar can archive results. Archived results create transcript records and calculate GPA.')}</p>
         <p className="mt-1 text-xs text-slate-500">{t('GPA scale: 90+ = 4.0, 80–89 = 3.0, 70–79 = 2.0, 60–69 = 1.0, below 60 = 0.0; subjects are equally weighted.')}</p>
       </header>
       {loading ? <p role="status" className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-500">{t('Loading submitted results…')}</p>
@@ -261,7 +263,7 @@ export default function RegistrarResultsView() {
               : <div className="grid gap-5 xl:grid-cols-[minmax(240px,0.8fr)_minmax(0,2fr)]">
                 <div className="space-y-2">
                   {filteredSubmissions.map((submission) => <button key={submission.id} type="button" onClick={() => setSelectedId(String(submission.id))} className={`w-full rounded-lg border p-4 text-left shadow-panel ${selectedSubmission?.id === submission.id ? 'border-primary-400 bg-primary-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`}>
-                    <span className="flex items-start justify-between gap-2"><span className="font-bold text-slate-900">{getSectionDisplayName(submission.gradeLevel, submission.sectionName, t)}</span><span className="rounded-full bg-success-50 px-2 py-0.5 text-xs font-semibold text-success-700">{t(submission.status === 'published' ? 'Archived' : 'Ready for Registrar')}</span></span>
+                    <span className="flex items-start justify-between gap-2"><span className="font-bold text-slate-900">{getSectionDisplayName(submission.gradeLevel, submission.sectionName, t)}</span><span className="rounded-full bg-success-50 px-2 py-0.5 text-xs font-semibold text-success-700">{t(submission.status === 'published' ? 'Archived' : submission.status === 'approved' ? 'Approved · ready to archive' : 'Awaiting Principal approval')}</span></span>
                     <span className="mt-2 block text-xs text-slate-600">{t(submission.semester)} · {submission.academicYear}</span>
                     <span className="mt-1 block text-xs text-slate-500">{t('Submitted by {name}', { name: submission.submittedBy })}</span>
                   </button>)}
@@ -272,15 +274,20 @@ export default function RegistrarResultsView() {
                     <div><h2 className="font-bold text-slate-900">{getSectionDisplayName(selectedSubmission.gradeLevel, selectedSubmission.sectionName, t)}</h2><p className="mt-1 text-xs text-slate-500">{t(details.submission.semester)} · {details.submission.academicYear} · {visibleStudents.length} {t('students')}</p></div>
                     {['SUBMITTED_TO_REGISTRAR', 'awaiting_principal_approval', 'approved'].includes(details.submission.status)
                       ? <div className="flex flex-wrap items-center gap-2">
-                        {details.complete
-                          ? <button type="button" disabled={busy} onClick={publish} className="inline-flex items-center gap-2 rounded-md bg-primary-800 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"><CheckCircle2 className="h-4 w-4" />{busy ? t('Archiving…') : t('Approve & Archive')}</button>
-                          : <span className="rounded-full bg-warning-50 px-3 py-1 text-xs font-semibold text-warning-800">{t('Incomplete results cannot be archived until all subject grades are present.')}</span>}
+                        {canArchiveResults && details.complete
+                          ? <button type="button" disabled={busy} onClick={publish} className="inline-flex items-center gap-2 rounded-md bg-primary-800 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"><CheckCircle2 className="h-4 w-4" />{busy ? t('Archiving…') : t('Archive Approved Results')}</button>
+                          : details.submission.status !== 'approved'
+                            ? <span className="rounded-full bg-warning-50 px-3 py-1 text-xs font-semibold text-warning-800">{t('Awaiting Principal approval before archive.')}</span>
+                            : !details.submission.hasApprovalHistory
+                              ? <span className="rounded-full bg-warning-50 px-3 py-1 text-xs font-semibold text-warning-800">{t('Approval audit record is unavailable; ask the Principal to review this submission.')}</span>
+                              : <span className="rounded-full bg-warning-50 px-3 py-1 text-xs font-semibold text-warning-800">{t('Incomplete results cannot be archived until all subject grades are present.')}</span>}
                         <button type="button" onClick={() => openReportPreview('all')} className="inline-flex items-center gap-2 rounded-md border border-primary-200 px-3 py-2 text-sm font-semibold text-primary-800 hover:bg-primary-50"><Printer className="h-4 w-4" />{t('Print All Report Cards')}</button>
                       </div>
                       : details.submission.status === 'published'
                         ? <div className="flex flex-wrap items-center gap-2"><span className="rounded-full bg-success-50 px-3 py-1 text-xs font-semibold text-success-700">{t('Archived')}</span><button type="button" onClick={() => openReportPreview('all')} className="inline-flex items-center gap-2 rounded-md bg-primary-800 px-3 py-2 text-sm font-semibold text-white hover:bg-primary-900"><Printer className="h-4 w-4" />{t('Print All Report Cards')}</button></div>
-                        : <span className="rounded-full bg-success-50 px-3 py-1 text-xs font-semibold text-success-700">{t('Ready for Registrar')}</span>}
+                        : <span className="rounded-full bg-warning-50 px-3 py-1 text-xs font-semibold text-warning-800">{t('Awaiting Principal approval')}</span>}
                   </div>
+                  {details.submission.approvalContext && <p className="border-b border-slate-100 px-4 py-2 text-xs text-slate-600">{details.submission.approvalContext}{details.submission.delegatedByName ? ` · ${t('Delegated by {name}', { name: details.submission.delegatedByName })}` : ''}</p>}
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[900px] text-left text-sm">
                       <thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-4 py-3">{t('Student')}</th>{details.subjects.map((subject) => <th key={subject.assignmentId} className="px-4 py-3">{t(subject.subject)}</th>)}<th className="px-4 py-3">{t('Failed subjects')}</th><th className="px-4 py-3">{t('Promotion status')}</th>{canPreviewReports && <th className="px-4 py-3 text-right">{t('Actions')}</th>}</tr></thead>

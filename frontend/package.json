@@ -17,13 +17,10 @@
     "recharts": "latest"
   },
   "devDependencies": {
-    "@vitejs/plugin-react": "^6.1.2",
+    "@vitejs/plugin-react": "^4.7.0",
     "autoprefixer": "latest",
     "postcss": "latest",
     "tailwindcss": "^3.4.17",
-    "vite": "^8.3.5"
-  },
-  "overrides": {
-    "rolldown": "1.2.15"
+    "vite": "^6.4.1"
   }
 }

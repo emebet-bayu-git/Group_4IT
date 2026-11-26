@@ -9,6 +9,7 @@ import LoginPage, {
   readSessionToken,
   readSessionUser,
   updateSessionPasswordStatus,
+  updateSessionRole,
   updateSessionToken,
   updateSessionUser,
 } from './pages/LoginPage.jsx'
@@ -50,9 +51,14 @@ function AppContent() {
     if (!data.token || !['Super Admin', 'School Admin', 'Registrar', 'Teacher', 'Student', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader'].includes(data.role)) {
       throw new Error('Invalid authentication response.')
     }
+    const roles = Array.isArray(data.roles) && data.roles.length ? data.roles : [data.role]
+    if (!roles.every((role) => ['Super Admin', 'School Admin', 'Registrar', 'Teacher', 'Student', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader'].includes(role))) {
+      throw new Error('Invalid authentication response.')
+    }
     const user = {
       role: data.role,
       systemRole: data.systemRole,
+      roles,
       name: data.name,
       identifier: data.identifier || credentials.identifier,
       avatarPath: data.avatarPath || '',
@@ -60,6 +66,18 @@ function AppContent() {
     }
     setAuthUser(user)
     return { ...data, ...user }
+  }
+
+  const changeActiveRole = async (role) => {
+    const { data } = await axios.post('/api/auth/activate-role', { role }, {
+      headers: { Authorization: `Bearer ${readSessionToken()}` },
+    })
+    if (!data.token || data.role !== role || !Array.isArray(data.roles) || !data.roles.includes(role)) {
+      throw new Error('Invalid role switch response.')
+    }
+    updateSessionToken(data.token)
+    updateSessionRole(data.role, data.roles)
+    setAuthUser((current) => ({ ...current, role: data.role, systemRole: data.role, roles: data.roles }))
   }
 
   const logout = async () => {
@@ -90,9 +108,10 @@ function AppContent() {
       />
     }
     return (
-      <AcademicProvider key={authUser.identifier} user={authUser}>
+      <AcademicProvider key={`${authUser.identifier}-${authUser.role}`} user={authUser}>
         <DashboardPage
           user={authUser}
+          onRoleChange={changeActiveRole}
           onUserUpdated={(profile) => {
             updateSessionUser(profile)
             setAuthUser((current) => ({

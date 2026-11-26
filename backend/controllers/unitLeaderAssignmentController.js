@@ -21,7 +21,12 @@ async function getEligibleStaff(executor, schoolId) {
   const [staff] = await executor.execute(
     `SELECT id, full_name AS name, role
      FROM users
-     WHERE school_id = ? AND is_active = TRUE AND role IN ('Teacher', 'Unit Leader')
+     WHERE school_id = ? AND is_active = TRUE
+       AND (role IN ('Teacher', 'Unit Leader') OR previous_role = 'Teacher'
+         OR EXISTS (SELECT 1 FROM user_roles assignedRole
+                    WHERE assignedRole.user_id = users.id
+                      AND assignedRole.role IN ('Teacher', 'Unit Leader')
+                      AND assignedRole.is_active = TRUE))
      ORDER BY full_name, id`,
     [schoolId]
   )
@@ -66,7 +71,11 @@ async function validateUnitLeader(executor, unitLeaderId, schoolId) {
     `SELECT id, role
      FROM users
      WHERE id = ? AND school_id = ? AND is_active = TRUE
-       AND role IN ('Teacher', 'Unit Leader')
+       AND (role IN ('Teacher', 'Unit Leader') OR previous_role = 'Teacher'
+         OR EXISTS (SELECT 1 FROM user_roles assignedRole
+                    WHERE assignedRole.user_id = users.id
+                      AND assignedRole.role IN ('Teacher', 'Unit Leader')
+                      AND assignedRole.is_active = TRUE))
      LIMIT 1 FOR UPDATE`,
     [unitLeaderId, schoolId]
   )
@@ -88,6 +97,12 @@ async function promoteToUnitLeader(executor, staff) {
   if (staff.role === 'Unit Leader') return
   const previousRole = ['Teacher', 'Registrar'].includes(staff.role) ? staff.role : 'Teacher'
   await executor.execute(
+    `INSERT INTO user_roles (user_id, role, is_active)
+     VALUES (?, 'Unit Leader', TRUE)
+     ON DUPLICATE KEY UPDATE is_active = TRUE`,
+    [staff.id]
+  )
+  await executor.execute(
     `UPDATE users
      SET role = 'Unit Leader', previous_role = ?, token_version = token_version + 1
      WHERE id = ?`,
@@ -103,6 +118,11 @@ async function restoreStaffRoleIfUnassigned(executor, unitLeaderId, schoolId) {
     [unitLeaderId, schoolId]
   )
   if (Number(remaining.assignmentCount) > 0) return
+  await executor.execute(
+    `UPDATE user_roles SET is_active = FALSE
+     WHERE user_id = ? AND role = 'Unit Leader'`,
+    [unitLeaderId]
+  )
   await executor.execute(
     `UPDATE users
      SET role = CASE WHEN previous_role IN ('Teacher', 'Registrar') THEN previous_role ELSE 'Teacher' END,
