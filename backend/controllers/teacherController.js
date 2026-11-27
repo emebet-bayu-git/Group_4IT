@@ -12,6 +12,7 @@ import {
   getActiveAcademicPeriod,
   normalizeSemesterNumber,
 } from '../utils/activeAcademicPeriod.js'
+import { getAcademicYearStart, mergeAcademicYearOptions } from '../utils/academicYearOptions.js'
 
 const validId = (value) => /^\d+$/.test(String(value)) && Number.isSafeInteger(Number(value)) && Number(value) > 0
 const normalizeSemesterName = (name) => {
@@ -1460,28 +1461,57 @@ export async function listRegistrarSectionSubmissions(req, res, next) {
   try {
     const schoolId = await getRegistrarSchoolId(req.user.id)
     if (!schoolId) return res.status(403).json({ message: 'Your Registrar account is not assigned to a school.' })
-    const [submissions] = await pool.execute(
-      `SELECT submission.id, submission.section_id AS sectionId,
-              submission.academic_year_id AS academicYearId,
-              submission.term_id AS termId,
-              section.grade_level AS gradeLevel, section.section_name AS sectionName,
-              year.name AS academicYear, term.name AS semester,
-              submission.status, submission.submitted_at AS submittedAt,
-              submission.registrar_return_note AS returnNote,
-              submitter.full_name AS submittedBy,
-              submitter.role AS submittedByRole
-       FROM section_result_submissions submission
-       JOIN school_sections section ON section.id = submission.section_id
-       JOIN academic_years year ON year.id = submission.academic_year_id
-       JOIN academic_terms term ON term.id = submission.term_id
-       JOIN users submitter ON submitter.id = submission.submitted_by
-         AND ${sectionResultSubmitterScope}
-       WHERE submission.school_id = ?
-         AND submission.status IN ('submitted_to_registrar', 'approved_by_principal', 'returned_to_unit_leader', 'published')
-       ORDER BY submission.submitted_at DESC, section.grade_level, section.section_name`,
-      [schoolId]
+    const [[submissions], [configuredYearRows], [archivedYearRows]] = await Promise.all([
+      pool.execute(
+        `SELECT submission.id, submission.section_id AS sectionId,
+                submission.academic_year_id AS academicYearId,
+                submission.term_id AS termId,
+                section.grade_level AS gradeLevel, section.section_name AS sectionName,
+                COALESCE(
+                  (SELECT archived.academic_year
+                   FROM permanent_academic_records archived
+                   WHERE archived.school_id = submission.school_id
+                     AND archived.source_submission_id = submission.id
+                   ORDER BY archived.id
+                   LIMIT 1),
+                  year.name
+                ) AS academicYear,
+                term.name AS semester,
+                submission.status, submission.submitted_at AS submittedAt,
+                submission.registrar_return_note AS returnNote,
+                submitter.full_name AS submittedBy,
+                submitter.role AS submittedByRole
+         FROM section_result_submissions submission
+         JOIN school_sections section ON section.id = submission.section_id
+         JOIN academic_years year ON year.id = submission.academic_year_id
+         JOIN academic_terms term ON term.id = submission.term_id
+         JOIN users submitter ON submitter.id = submission.submitted_by
+           AND ${sectionResultSubmitterScope}
+         WHERE submission.school_id = ?
+           AND submission.status IN ('submitted_to_registrar', 'approved_by_principal', 'returned_to_unit_leader', 'published')
+         ORDER BY submission.submitted_at DESC, section.grade_level, section.section_name`,
+        [schoolId]
+      ),
+      pool.execute(
+        `SELECT year.name, year.start_date AS startDate
+         FROM academic_years year
+         WHERE year.school_id = ?
+        `,
+        [schoolId]
+      ),
+      pool.execute(
+        `SELECT DISTINCT archived.academic_year AS name, NULL AS startDate
+         FROM permanent_academic_records archived
+         WHERE archived.school_id = ?`,
+        [schoolId]
+      ),
+    ])
+    const academicYears = mergeAcademicYearOptions(
+      configuredYearRows,
+      submissions.map((submission) => ({ name: submission.academicYear })),
+      archivedYearRows
     )
-    return res.json({ submissions })
+    return res.json({ submissions, academicYears })
   } catch (error) {
     console.error('Unable to load Registrar section submissions:', error.message)
     return next(error)
@@ -1613,7 +1643,16 @@ export async function getRegistrarSectionSubmission(req, res, next) {
               submission.term_id AS termId, submission.status,
               submission.registrar_return_note AS returnNote,
               section.grade_level AS gradeLevel, section.section_name AS sectionName,
-              year.name AS academicYear, term.name AS semester,
+              COALESCE(
+                (SELECT archived.academic_year
+                 FROM permanent_academic_records archived
+                 WHERE archived.school_id = submission.school_id
+                   AND archived.source_submission_id = submission.id
+                 ORDER BY archived.id
+                 LIMIT 1),
+                year.name
+              ) AS academicYear,
+              term.name AS semester,
               submission.submitted_at AS submittedAt,
               submission.approved_by AS approvedBy,
               submission.approved_by_role AS approvedByRole,
@@ -1778,7 +1817,7 @@ function getStudentAge(dateOfBirth) {
   return today.getFullYear() - year - (birthdayPassed ? 0 : 1)
 }
 
-async function loadRegistrarOfficialReportCards(executor, schoolId, submission, requestedStudentId) {
+async function loadRegistrarOfficialReportCards(executor, schoolId, submission, requestedStudentId, selectedBundle) {
   const [terms] = await executor.execute(
     `SELECT id, name FROM academic_terms
      WHERE school_id = ? AND academic_year_id = ?
@@ -1794,26 +1833,57 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
   const termPlaceholders = termIds.map(() => '?').join(', ')
   const [sectionSubmissions] = await executor.execute(
     `SELECT submission.id, submission.term_id AS termId, submission.status,
-            submitter.full_name AS submittedByName
+            submission.approved_at AS approvedAt,
+            submission.approval_name AS principalName,
+            COALESCE(submission.approved_by_name, approver.full_name) AS approvedByName,
+            submission.approved_by_role AS approvedByRole,
+            COALESCE(
+              submission.approval_stamp_path,
+              school.school_stamp_url,
+              school.stamp_path,
+              school.stamp_url
+            ) AS stampPath,
+            COALESCE(
+              submission.approval_signature_path,
+              school.principal_signature_url,
+              school.signature_path
+            ) AS signaturePath,
+            COALESCE(
+              submission.approval_registrar_signature_path,
+              school.registrar_signature_url
+            ) AS registrarSignaturePath,
+            submission.approval_school_logo_path AS logoPath,
+            submission.approval_school_name AS schoolName,
+            submission.approval_school_code AS schoolCode,
+            submission.approval_school_address AS schoolAddress,
+            submission.approval_school_region AS schoolRegion,
+            submission.approval_school_zone AS schoolZone,
+            submission.approval_school_wereda AS schoolWereda,
+            submission.approval_school_contact AS schoolContact,
+            submission.approval_context AS approvalContext,
+            section.id AS sectionId,
+            homeroom.full_name AS homeroomTeacherName
      FROM section_result_submissions submission
-     JOIN users submitter ON submitter.id = submission.submitted_by
-       AND ${sectionResultSubmitterScope}
-     WHERE submission.section_id = ? AND submission.school_id = ?
+     JOIN school_sections section ON section.id = submission.section_id
+       AND section.school_id = submission.school_id
+     JOIN schools school ON school.id = submission.school_id
+     LEFT JOIN users approver ON approver.id = submission.approved_by
+     LEFT JOIN users homeroom ON homeroom.id = section.homeroom_teacher_id
+     WHERE submission.school_id = ?
        AND submission.academic_year_id = ? AND submission.term_id IN (${termPlaceholders})
-       AND submission.status IN ('submitted_to_registrar', 'submitted_to_principal', 'approved_by_principal', 'published')`,
-    [submission.sectionId, schoolId, submission.academicYearId, ...termIds]
+       AND submission.status IN ('approved_by_principal', 'published')
+       AND ${normalizeGradeSql('section.grade_level')} = ${normalizeGradeSql('?')}
+       AND section.stream <=> ?`,
+    [schoolId, submission.academicYearId, ...termIds, submission.gradeLevel, submission.stream]
   )
   const submissionsByTerm = new Map(sectionSubmissions.map((item) => [
-    Number(item.termId), item,
+    Number(item.id), item,
   ]))
-  const availableTerms = semesterTerms.filter((term) => (
-    submissionsByTerm.has(Number(term.id))
-  ))
-  if (!availableTerms.length) return { cards: [] }
 
   const rosterByStudent = new Map()
   const subjectsById = new Map()
   const scoresByStudent = new Map()
+  const approvalByStudentTerm = new Map()
   const addStudent = (student) => {
     const id = Number(student.id)
     if (!rosterByStudent.has(id)) {
@@ -1830,16 +1900,44 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
     subjectsById.set(Number(subjectId), { subjectId: Number(subjectId), name: subject })
     const studentScores = scoresByStudent.get(studentId) || new Map()
     const termScores = studentScores.get(termId) || new Map()
-    termScores.set(Number(subjectId), Number.isFinite(Number(total)) ? Number(total) : null)
+    const mark = total === null || total === undefined ? null : Number(total)
+    const normalizedMark = Number.isFinite(mark) ? mark : null
+    if (normalizedMark !== null || !termScores.has(Number(subjectId))) {
+      termScores.set(Number(subjectId), normalizedMark)
+    }
     studentScores.set(termId, termScores)
     scoresByStudent.set(studentId, studentScores)
   }
 
-  for (const term of availableTerms) {
-    const termId = Number(term.id)
-    const termSubmission = submissionsByTerm.get(termId)
+  const [archivedRoster] = await executor.execute(
+    `SELECT DISTINCT student.id, student.full_name AS name,
+            account.student_number AS studentNumber
+     FROM approved_student_term_summaries summary
+     JOIN section_result_submissions approvedSubmission
+       ON approvedSubmission.id = summary.submission_id
+       AND approvedSubmission.school_id = summary.school_id
+       AND approvedSubmission.status IN ('approved_by_principal', 'published')
+     JOIN students student ON student.id = summary.student_id
+       AND student.school_id = summary.school_id
+     LEFT JOIN users account ON account.id = student.user_id AND account.role = 'Student'
+     WHERE summary.school_id = ? AND summary.section_id = ?
+       AND summary.academic_year_id = ? AND summary.term_id IN (${termPlaceholders})
+     ORDER BY student.full_name`,
+    [schoolId, submission.sectionId, submission.academicYearId, ...termIds]
+  )
+  for (const student of archivedRoster) addStudent(student)
+  for (const student of selectedBundle?.students || []) addStudent(student)
+  const rosterIds = new Set(rosterByStudent.keys())
+  for (const subject of selectedBundle?.subjects || []) {
+    subjectsById.set(Number(subject.subjectId), {
+      subjectId: Number(subject.subjectId), name: subject.subject,
+    })
+  }
+
+  for (const termSubmission of sectionSubmissions) {
+    const termId = Number(termSubmission.termId)
     const bundle = await loadSectionResultBundle(
-      executor, submission.sectionId, schoolId, submission.academicYearId, termId
+      executor, termSubmission.sectionId, schoolId, submission.academicYearId, termId
     )
     for (const subject of bundle?.subjects || []) {
       subjectsById.set(Number(subject.subjectId), {
@@ -1847,24 +1945,47 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
       })
     }
     for (const student of bundle?.students || []) {
-      const studentId = addStudent(student)
+      const studentId = Number(student.id)
+      if (!rosterIds.has(studentId)) continue
+      const termApprovals = approvalByStudentTerm.get(studentId) || new Map()
+      if (!termApprovals.has(termId) || Number(termSubmission.id) === Number(submission.id)) {
+        termApprovals.set(termId, termSubmission)
+      }
+      approvalByStudentTerm.set(studentId, termApprovals)
       for (const result of student.results) {
         addScore(studentId, termId, result.subjectId, result.subject, result.total100)
       }
     }
+  }
+
+  const submissionIds = [...submissionsByTerm.keys()]
+  if (submissionIds.length) {
+    const submissionPlaceholders = submissionIds.map(() => '?').join(', ')
     const [archivedRows] = await executor.execute(
       `SELECT record.student_id AS studentId, record.student_name AS name,
               record.student_number AS studentNumber, subject.id AS subjectId,
-              record.subject, record.total_100 AS total
+              record.subject, record.total_100 AS total,
+              record.source_submission_id AS submissionId
        FROM permanent_academic_records record
-       JOIN school_subjects subject ON subject.school_id = record.school_id
-         AND subject.name COLLATE utf8mb4_unicode_ci = record.subject COLLATE utf8mb4_unicode_ci
-       WHERE record.school_id = ? AND record.source_submission_id = ?
+       JOIN teacher_class_assignments assignment
+         ON assignment.id = record.assignment_id AND assignment.school_id = record.school_id
+       JOIN school_subjects subject ON subject.school_id = assignment.school_id
+         AND subject.name COLLATE utf8mb4_unicode_ci = assignment.subject COLLATE utf8mb4_unicode_ci
+       WHERE record.school_id = ? AND record.academic_year_id = ?
+         AND record.source_submission_id IN (${submissionPlaceholders})
        ORDER BY record.student_name, record.subject`,
-      [schoolId, termSubmission.id]
+      [schoolId, submission.academicYearId, ...submissionIds]
     )
     for (const row of archivedRows) {
-      const studentId = addStudent({ id: row.studentId, name: row.name, studentNumber: row.studentNumber })
+      const studentId = Number(row.studentId)
+      if (!rosterIds.has(studentId)) continue
+      const sourceSubmission = submissionsByTerm.get(Number(row.submissionId))
+      const termId = Number(sourceSubmission?.termId)
+      const termApprovals = approvalByStudentTerm.get(studentId) || new Map()
+      if (!termApprovals.has(termId) || Number(sourceSubmission?.id) === Number(submission.id)) {
+        termApprovals.set(termId, sourceSubmission)
+      }
+      approvalByStudentTerm.set(studentId, termApprovals)
       addScore(studentId, termId, row.subjectId, row.subject, row.total)
     }
   }
@@ -1875,7 +1996,11 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
   const studentPlaceholders = studentIds.map(() => '?').join(', ')
   const [studentDetails] = await executor.execute(
     `SELECT student.id, student.full_name AS name,
-            student.gender AS sex, student.date_of_birth AS dateOfBirth,
+            student.gender AS sex, COALESCE(student.date_of_birth, student.dob) AS dateOfBirth,
+            student.registration_date AS admissionDate,
+            student.guardian_name AS guardianName,
+            student.guardian_phone AS guardianPhone, student.address,
+            student.photo_path AS photoUrl,
             account.student_number AS studentNumber
      FROM students student
      LEFT JOIN users account ON account.id = student.user_id AND account.role = 'Student'
@@ -1885,32 +2010,70 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
   const detailsByStudent = new Map(studentDetails.map((student) => [
     Number(student.id), student,
   ]))
-  const [[school]] = await executor.execute(
-    `SELECT school.name AS schoolName, school.stamp_path AS stampPath,
-            (SELECT leader.full_name FROM users leader
-             WHERE leader.school_id = school.id AND leader.is_active = TRUE
-               AND UPPER(REPLACE(leader.role, ' ', '_')) = 'PRINCIPAL'
-             ORDER BY leader.id LIMIT 1) AS principalName
-     FROM schools school WHERE school.id = ? LIMIT 1`,
-    [schoolId]
+  const [summaries] = await executor.execute(
+    `SELECT summary.student_id AS studentId, summary.term_id AS termId,
+            summary.average_100 AS average, summary.section_rank AS sectionRank,
+            summary.annual_average_100 AS annualAverage,
+            summary.annual_rank AS annualRank, summary.promotion_status AS promotionStatus
+     FROM approved_student_term_summaries summary
+     JOIN section_result_submissions approvedSubmission
+       ON approvedSubmission.id = summary.submission_id
+       AND approvedSubmission.school_id = summary.school_id
+       AND approvedSubmission.status IN ('approved_by_principal', 'published')
+     JOIN school_sections summarySection ON summarySection.id = summary.section_id
+       AND summarySection.school_id = summary.school_id
+     WHERE summary.school_id = ? AND summary.academic_year_id = ?
+       AND summary.term_id IN (${termPlaceholders})
+       AND summary.student_id IN (${studentPlaceholders})
+       AND ${normalizeGradeSql('summary.grade_level')} = ${normalizeGradeSql('?')}
+       AND summarySection.stream <=> ?
+     ORDER BY summary.student_id, summary.term_id`,
+    [schoolId, submission.academicYearId, ...termIds, ...studentIds,
+      submission.gradeLevel, submission.stream]
   )
+  const summariesByStudent = new Map()
+  for (const summary of summaries) {
+    const studentSummaries = summariesByStudent.get(Number(summary.studentId)) || new Map()
+    studentSummaries.set(Number(summary.termId), summary)
+    summariesByStudent.set(Number(summary.studentId), studentSummaries)
+  }
   const round = (value) => Math.round(value * 100) / 100
+  const hasTerm = (term) => Boolean(term && sectionSubmissions.some(
+    (item) => Number(item.termId) === Number(term.id)
+  ))
+  const gradePointAverage = (marks) => {
+    const points = marks.filter(Number.isFinite).map((mark) => (
+      mark >= 90 ? 4 : mark >= 80 ? 3 : mark >= 70 ? 2 : mark >= 60 ? 1 : 0
+    ))
+    return points.length ? round(points.reduce((sum, point) => sum + point, 0) / points.length) : null
+  }
   const makeTermRow = (studentId, term) => {
-    if (!term || !submissionsByTerm.has(Number(term.id))) return null
-    const termScores = scoresByStudent.get(studentId)?.get(Number(term.id)) || new Map()
+    if (!hasTerm(term)) return null
+    const termId = Number(term.id)
+    const termScores = scoresByStudent.get(studentId)?.get(termId) || new Map()
     const marks = subjects.map((subject) => termScores.get(subject.subjectId) ?? null)
-    const finiteMarks = marks.filter(Number.isFinite)
-    const total = finiteMarks.length
-      ? round(finiteMarks.reduce((sum, mark) => sum + mark, 0))
+    const total = marks.some(Number.isFinite)
+      ? round(marks.filter(Number.isFinite).reduce((sum, mark) => sum + mark, 0))
       : null
-    const decision = evaluatePromotion(finiteMarks)
+    const decision = evaluatePromotion(marks)
+    const summary = summariesByStudent.get(studentId)?.get(termId)
     return {
-      subjects: marks,
+      subjects: subjects.map((subject, index) => ({
+        subjectId: subject.subjectId,
+        name: subject.name,
+        total: marks[index],
+      })),
       total,
-      average: finiteMarks.length ? round(total / finiteMarks.length) : null,
+      average: summary?.average !== null && summary?.average !== undefined
+        ? Number(summary.average)
+        : decision.average,
       failedSubjectCount: decision.failedSubjectCount,
-      promotionStatus: decision.promotionStatus,
-      rank: null,
+      promotionStatus: summary?.promotionStatus || decision.promotionStatus,
+      rank: summary?.sectionRank !== null && summary?.sectionRank !== undefined
+        ? Number(summary.sectionRank)
+        : null,
+      gpa: gradePointAverage(marks),
+      approval: approvalByStudentTerm.get(studentId)?.get(termId) || null,
     }
   }
   const cards = [...rosterByStudent.values()]
@@ -1922,20 +2085,18 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
       const annualDecision = evaluateAnnualPromotion(subjects.map((subject) => ({
         subjectId: subject.subjectId,
         name: subject.name,
-        semester1: semester1Row
-          ? scoresByStudent.get(studentId)?.get(Number(semester1?.id))?.get(subject.subjectId) ?? null
-          : null,
-        semester2: semester2Row
-          ? scoresByStudent.get(studentId)?.get(Number(semester2?.id))?.get(subject.subjectId) ?? null
-          : null,
+        semester1: semester1Row?.subjects.find((item) => item.subjectId === subject.subjectId)?.total ?? null,
+        semester2: semester2Row?.subjects.find((item) => item.subjectId === subject.subjectId)?.total ?? null,
       })))
       const hasAnnual = Boolean(semester1Row && semester2Row && annualDecision.complete)
-      const annualSubjects = annualDecision.subjects.map((subject) => subject.annualMark)
-      const annualMarks = hasAnnual ? annualSubjects : []
-      const annualTotal = annualMarks.length
+      const annualSummary = summariesByStudent.get(studentId)?.get(Number(semester2?.id))
+      const annualMarks = annualDecision.subjects.map((subject) => subject.annualMark)
+      const annualTotal = hasAnnual
         ? round(annualMarks.reduce((sum, mark) => sum + mark, 0))
         : null
       const annualAverage = hasAnnual ? annualDecision.average : null
+      const termApprovals = approvalByStudentTerm.get(studentId) || new Map()
+      const approvalFor = (term) => term ? termApprovals.get(Number(term.id)) || null : null
       const sex = String(detail.sex || '').toUpperCase()
       return {
         student: {
@@ -1944,33 +2105,63 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
           studentNumber: detail.studentNumber || rosterStudent.studentNumber,
           sex: sex === 'MALE' || sex === 'M' ? 'M' : sex === 'FEMALE' || sex === 'F' ? 'F' : '',
           age: getStudentAge(detail.dateOfBirth),
+          admissionDate: detail.admissionDate || null,
+          guardianName: detail.guardianName || null,
+          guardianPhone: detail.guardianPhone || null,
+          address: detail.address || null,
+          photoUrl: detail.photoUrl || null,
         },
-        rollNo: detail.studentNumber || rosterStudent.studentNumber || '',
+        schoolName: submission.schoolName,
+        schoolCode: submission.schoolCode,
+        schoolAddress: submission.schoolAddress,
+        schoolRegion: submission.schoolRegion,
+        schoolZone: submission.schoolZone,
+        schoolWereda: submission.schoolWereda,
+        schoolContact: submission.schoolContact,
+        logoPath: submission.logoPath,
+        academicYear: submission.academicYear,
+        gradeLevel: submission.gradeLevel,
+        sectionName: submission.sectionName,
+        stream: submission.stream,
+        submittedBy: submission.submittedBy,
+        homeroomTeacherName: submission.homeroomTeacherName,
         semester1: semester1Row,
         semester2: semester2Row,
         annual: hasAnnual ? {
-          subjects: annualSubjects,
+          subjects: annualDecision.subjects.map((subject) => ({
+            subjectId: Number(subject.subjectId),
+            name: subject.name || subjects.find((item) => item.subjectId === Number(subject.subjectId))?.name,
+            average: subject.annualMark,
+          })),
           total: annualTotal,
           average: annualAverage,
-          rank: null,
           failedSubjectCount: annualDecision.failedSubjectCount,
-          promotionStatus: annualDecision.promotionStatus,
-          remark: annualDecision.promotionStatus || '',
+          promotionStatus: annualSummary?.promotionStatus || annualDecision.promotionStatus,
+          rank: annualSummary?.annualRank === null || annualSummary?.annualRank === undefined
+            ? null
+            : Number(annualSummary.annualRank),
+          remark: annualSummary?.promotionStatus || annualDecision.promotionStatus || '',
+          gpa: gradePointAverage(annualMarks),
+          approval: approvalFor(semester2),
         } : null,
+        approvalByTerm: {
+          semester1: approvalFor(semester1),
+          semester2: approvalFor(semester2),
+        },
       }
     })
     .sort((left, right) => String(left.student.name).localeCompare(String(right.student.name)))
 
   const assignRanks = (field) => {
-    const ranked = cards
-      .filter((card) => Number.isFinite(card[field]?.average))
+    const ranked = cards.filter((card) => Number.isFinite(card[field]?.average))
       .sort((left, right) => right[field].average - left[field].average)
     let previousAverage = null
-    let rank = 0
+    let calculatedRank = 0
     for (let index = 0; index < ranked.length; index += 1) {
-      if (ranked[index][field].average !== previousAverage) rank = index + 1
-      ranked[index][field].rank = rank
-      previousAverage = ranked[index][field].average
+      const row = ranked[index][field]
+      if (row.average !== previousAverage) calculatedRank = index + 1
+      if (row.rank === null) row.rank = calculatedRank
+      previousAverage = row.average
     }
   }
   assignRanks('semester1')
@@ -1981,13 +2172,15 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
     ? cards.filter((card) => String(card.student.id) === String(requestedStudentId))
     : cards
   return {
-    schoolName: school?.schoolName || '',
+    schoolName: submission.schoolName,
     academicYear: submission.academicYear,
     gradeLevel: submission.gradeLevel,
     sectionName: submission.sectionName,
-    principalName: school?.principalName || '',
-    stampPath: school?.stampPath || '',
+    stream: submission.stream,
+    semester: submission.semester,
     submittedBy: submission.submittedBy,
+    principalName: submission.principalName,
+    stampPath: submission.stampPath,
     subjects,
     cards: selectedCards,
   }
@@ -1996,8 +2189,12 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
 export async function getRegistrarSectionReportCards(req, res, next) {
   if (!validId(req.params.id)) return res.status(400).json({ message: 'Provide a valid submission ID.' })
   const requestedStudentId = req.query.studentId
+  const reportScope = req.query.scope || 'fullYear'
   if (requestedStudentId !== undefined && !validId(requestedStudentId)) {
     return res.status(400).json({ message: 'Provide a valid student ID.' })
+  }
+  if (!['semester1', 'semester2', 'fullYear'].includes(reportScope)) {
+    return res.status(400).json({ message: 'Choose Semester 1, Semester 2, or Full Academic Year.' })
   }
   try {
     const schoolId = await getRegistrarSchoolId(req.user.id)
@@ -2011,7 +2208,15 @@ export async function getRegistrarSectionReportCards(req, res, next) {
               section.stream AS stream,
               homeroom.full_name AS homeroomTeacherName,
               COALESCE(submission.approval_school_name, school.name) AS schoolName,
-              year.name AS academicYear,
+              COALESCE(
+                (SELECT archived.academic_year
+                 FROM permanent_academic_records archived
+                 WHERE archived.school_id = submission.school_id
+                   AND archived.source_submission_id = submission.id
+                 ORDER BY archived.id
+                 LIMIT 1),
+                year.name
+              ) AS academicYear,
               term.name AS semester, submitter.full_name AS submittedBy,
               submission.approval_name AS principalName,
               submission.approved_at AS approvedAt,
@@ -2022,9 +2227,21 @@ export async function getRegistrarSectionReportCards(req, res, next) {
               submission.approval_delegation_id AS approvalDelegationId,
               submission.approval_context AS approvalContext,
               grantor.full_name AS delegatedByName,
-              submission.approval_stamp_path AS stampPath,
-              submission.approval_signature_path AS signaturePath,
-              submission.approval_registrar_signature_path AS registrarSignaturePath,
+              COALESCE(
+                submission.approval_stamp_path,
+                school.school_stamp_url,
+                school.stamp_path,
+                school.stamp_url
+              ) AS stampPath,
+              COALESCE(
+                submission.approval_signature_path,
+                school.principal_signature_url,
+                school.signature_path
+              ) AS signaturePath,
+              COALESCE(
+                submission.approval_registrar_signature_path,
+                school.registrar_signature_url
+              ) AS registrarSignaturePath,
               submission.approval_school_logo_path AS logoPath,
               submission.approval_school_code AS schoolCode,
               submission.approval_school_address AS schoolAddress,
@@ -2052,149 +2269,16 @@ export async function getRegistrarSectionReportCards(req, res, next) {
     if (!submission) return res.status(404).json({ message: 'Submitted section results not found.' })
 
     if (submission.status === 'published') {
-      const [archivedRows] = await pool.execute(
-        `SELECT record.student_id AS studentId, record.student_name AS name,
-                record.student_number AS studentNumber, record.subject,
-                record.assessment_40 AS assessment40, record.final_60 AS final60,
-                record.total_100 AS total100, record.grade_point AS gradePoint,
-                record.principal_name AS principalName,
-                record.approved_by_name AS approvedByName,
-                record.approved_at AS approvedAt,
-                record.approved_by_role AS approvedByRole,
-                record.delegated_by_user_id AS delegatedByUserId,
-                record.approval_delegation_id AS approvalDelegationId,
-                record.approval_context AS approvalContext,
-                record.school_name AS schoolName, record.school_code AS schoolCode,
-                record.school_address AS schoolAddress, record.school_region AS schoolRegion,
-                record.school_zone AS schoolZone, record.school_wereda AS schoolWereda,
-                record.school_contact AS schoolContact, record.logo_path AS logoPath,
-                record.stamp_path AS stampPath, record.signature_path AS signaturePath,
-                record.registrar_signature_path AS registrarSignaturePath,
-                summary.average_100 AS average, summary.section_rank AS sectionRank,
-                student.gender AS sex, student.date_of_birth AS dateOfBirth,
-                student.registration_date AS admissionDate,
-                student.guardian_name AS guardianName, student.guardian_phone AS guardianPhone,
-                student.address, student.photo_path AS photoUrl
-         FROM permanent_academic_records record
-         LEFT JOIN approved_student_term_summaries summary
-           ON summary.school_id = record.school_id
-           AND summary.student_id = record.student_id
-           AND summary.submission_id = record.source_submission_id
-         LEFT JOIN students student
-           ON student.id = record.student_id AND student.school_id = record.school_id
-         WHERE record.school_id = ? AND record.source_submission_id = ?
-         ORDER BY record.student_name, record.subject`,
-        [schoolId, submission.id]
+      const bundle = await loadSectionResultBundle(
+        pool, submission.sectionId, schoolId, submission.academicYearId, submission.termId
       )
-      const cardsByStudent = new Map()
-      for (const row of archivedRows) {
-        const studentId = Number(row.studentId)
-        const card = cardsByStudent.get(studentId) || {
-          currentTerm: true,
-          student: {
-            id: studentId,
-            name: row.name,
-            studentNumber: row.studentNumber,
-            sex: row.sex || null,
-            age: getStudentAge(row.dateOfBirth),
-            dateOfBirth: row.dateOfBirth,
-            admissionDate: row.admissionDate,
-            guardianName: row.guardianName,
-            guardianPhone: row.guardianPhone,
-            address: row.address,
-            photoUrl: row.photoUrl,
-          },
-          schoolName: row.schoolName || submission.schoolName,
-          schoolCode: row.schoolCode,
-          schoolAddress: row.schoolAddress,
-          schoolRegion: row.schoolRegion,
-          schoolZone: row.schoolZone,
-          schoolWereda: row.schoolWereda,
-          schoolContact: row.schoolContact,
-          logoPath: row.logoPath,
-          stampPath: row.stampPath,
-          signaturePath: row.signaturePath,
-          registrarSignaturePath: row.registrarSignaturePath,
-          academicYear: submission.academicYear,
-          semester: submission.semester,
-          gradeLevel: submission.gradeLevel,
-          sectionName: submission.sectionName,
-          submittedBy: submission.submittedBy,
-          principalName: row.principalName,
-          approvedByName: row.approvedByName,
-          approvedAt: row.approvedAt,
-          approvalStatus: submission.status,
-          approvedByRole: row.approvedByRole,
-          delegatedByUserId: row.delegatedByUserId,
-          approvalDelegationId: row.approvalDelegationId,
-          approvalContext: row.approvalContext,
-          subjects: [],
-          overallTotal: 0,
-          average: Number(row.average),
-          gpa: null,
-          sectionRank: Number(row.sectionRank),
-          gradePoints: [],
-        }
-        const result = {
-          name: row.subject,
-          assessment40: Number(row.assessment40),
-          final60: Number(row.final60),
-          total100: Number(row.total100),
-        }
-        card.subjects.push(result)
-        card.overallTotal += result.total100
-        card.gradePoints.push(Number(row.gradePoint))
-        cardsByStudent.set(studentId, card)
-      }
-      const cards = [...cardsByStudent.values()].map((card) => {
-        const decision = evaluatePromotion(card.subjects.map((subject) => subject.total100))
-        return {
-          ...card,
-          homeroomTeacherName: submission.homeroomTeacherName,
-          principalName: submission.principalName,
-          approvedBy: submission.approvedBy,
-          approvedByRole: submission.approvedByRole,
-          delegatedByUserId: submission.delegatedByUserId,
-          delegatedByName: submission.delegatedByName,
-          approvalDelegationId: submission.approvalDelegationId,
-          approvalContext: submission.approvalContext,
-          approvedByName: card.approvedByName || submission.approvedByName,
-          approvedAt: card.approvedAt || submission.approvedAt,
-          approvalStatus: submission.status,
-          schoolName: card.schoolName || submission.schoolName,
-          schoolCode: card.schoolCode || submission.schoolCode,
-          schoolAddress: card.schoolAddress || submission.schoolAddress,
-          schoolRegion: card.schoolRegion || submission.schoolRegion,
-          schoolZone: card.schoolZone || submission.schoolZone,
-          schoolWereda: card.schoolWereda || submission.schoolWereda,
-          schoolContact: card.schoolContact || submission.schoolContact,
-          logoPath: card.logoPath || submission.logoPath,
-          stampPath: card.stampPath || submission.stampPath,
-          signaturePath: card.signaturePath || submission.signaturePath,
-          registrarSignaturePath: card.registrarSignaturePath || submission.registrarSignaturePath,
-          overallTotal: Math.round(card.overallTotal * 100) / 100,
-          gpa: roundedAverage(card.gradePoints),
-          average: Number.isFinite(card.average)
-            ? card.average
-            : roundedAverage(card.subjects.map((subject) => subject.total100)),
-          failedSubjectCount: decision.failedSubjectCount,
-          promotionStatus: decision.promotionStatus,
-          remark: decision.promotionStatus || '',
-        }
-      })
-      const selectedCards = requestedStudentId
-        ? cards.filter((card) => String(card.student.id) === String(requestedStudentId))
-        : cards
+      const report = await loadRegistrarOfficialReportCards(
+        pool, schoolId, submission, requestedStudentId, bundle
+      )
       return res.json({
-        currentTerm: true,
-        schoolName: submission.schoolName,
-        academicYear: submission.academicYear,
-        semester: submission.semester,
-        gradeLevel: submission.gradeLevel,
-        sectionName: submission.sectionName,
-        submittedBy: submission.submittedBy,
-        approvalContext: submission.approvalContext,
-        cards: selectedCards,
+        ...report,
+        currentTerm: false,
+        printScope: reportScope,
       })
     }
 
@@ -2205,116 +2289,13 @@ export async function getRegistrarSectionReportCards(req, res, next) {
       if (!bundle?.complete) {
         return res.status(409).json({ message: 'These section results are incomplete and cannot be printed as report cards.' })
       }
-      const studentIds = bundle.students.map((student) => Number(student.id))
-      const studentPlaceholders = studentIds.map(() => '?').join(', ')
-      const [studentDetails] = studentIds.length
-        ? await pool.execute(
-          `SELECT student.id, student.gender AS sex,
-                  COALESCE(student.date_of_birth, student.dob) AS dateOfBirth,
-                  student.registration_date AS admissionDate,
-                  student.guardian_name AS guardianName,
-                  student.guardian_phone AS guardianPhone, student.address,
-                  student.photo_path AS photoUrl
-           FROM students student
-           WHERE student.school_id = ? AND student.id IN (${studentPlaceholders})`,
-          [schoolId, ...studentIds]
-        )
-        : [[]]
-      const studentDetailsById = new Map(studentDetails.map((student) => [
-        Number(student.id), student,
-      ]))
-      const cards = bundle.students.map((student) => {
-        const results = student.results.map((result) => {
-          const subject = bundle.subjects.find(
-            (item) => Number(item.assignmentId) === Number(result.assignmentId)
-          )
-          return {
-            name: subject?.subject || '',
-            assessment40: Number(result.assessment40),
-            final60: Number(result.final60),
-            total100: Number(result.total100),
-          }
-        })
-        const average = roundedAverage(results.map((result) => result.total100))
-        const gpa = roundedAverage(results.map(({ total100 }) => (
-          total100 >= 90 ? 4 : total100 >= 80 ? 3 : total100 >= 70 ? 2 : total100 >= 60 ? 1 : 0
-        )))
-        const decision = evaluatePromotion(results.map((result) => result.total100))
-        const details = studentDetailsById.get(Number(student.id))
-        return {
-          currentTerm: true,
-          student: {
-            id: Number(student.id),
-            name: student.name,
-            studentNumber: student.studentNumber,
-            sex: details?.sex || null,
-            age: getStudentAge(details?.dateOfBirth),
-            dateOfBirth: details?.dateOfBirth || null,
-            admissionDate: details?.admissionDate || null,
-            guardianName: details?.guardianName || null,
-            guardianPhone: details?.guardianPhone || null,
-            address: details?.address || null,
-            photoUrl: details?.photoUrl || null,
-          },
-          schoolName: submission.schoolName,
-          schoolCode: submission.schoolCode,
-          schoolAddress: submission.schoolAddress,
-          schoolRegion: submission.schoolRegion,
-          schoolZone: submission.schoolZone,
-          schoolWereda: submission.schoolWereda,
-          schoolContact: submission.schoolContact,
-          logoPath: submission.logoPath,
-          academicYear: submission.academicYear,
-          semester: submission.semester,
-          gradeLevel: bundle.section.gradeLevel,
-          sectionName: bundle.section.sectionName,
-          submittedBy: submission.submittedBy,
-          homeroomTeacherName: submission.homeroomTeacherName,
-          principalName: submission.principalName,
-          approvedBy: submission.approvedBy,
-          approvedByName: submission.approvedByName,
-          approvedByRole: submission.approvedByRole,
-          approvedAt: submission.approvedAt,
-          approvalStatus: submission.status,
-          delegatedByUserId: submission.delegatedByUserId,
-          delegatedByName: submission.delegatedByName,
-          approvalDelegationId: submission.approvalDelegationId,
-          approvalContext: submission.approvalContext,
-          stampPath: submission.stampPath,
-          signaturePath: submission.signaturePath,
-          registrarSignaturePath: submission.registrarSignaturePath,
-          subjects: results,
-          overallTotal: Math.round(results.reduce((sum, result) => sum + result.total100, 0) * 100) / 100,
-          average,
-          failedSubjectCount: decision.failedSubjectCount,
-          promotionStatus: decision.promotionStatus,
-          remark: decision.promotionStatus || '',
-          gpa,
-          sectionRank: null,
-        }
-      })
-      const ranking = [...cards].sort((left, right) => right.average - left.average)
-      let previousAverage = null
-      let previousRank = 0
-      for (let index = 0; index < ranking.length; index += 1) {
-        const card = ranking[index]
-        if (card.average !== previousAverage) previousRank = index + 1
-        card.sectionRank = previousRank
-        previousAverage = card.average
-      }
-      const selectedCards = requestedStudentId
-        ? cards.filter((card) => String(card.student.id) === String(requestedStudentId))
-        : cards
+      const report = await loadRegistrarOfficialReportCards(
+        pool, schoolId, submission, requestedStudentId, bundle
+      )
       return res.json({
-        currentTerm: true,
-        schoolName: submission.schoolName,
-        academicYear: submission.academicYear,
-        semester: submission.semester,
-        gradeLevel: bundle.section.gradeLevel,
-        sectionName: bundle.section.sectionName,
-        submittedBy: submission.submittedBy,
-        approvalContext: submission.approvalContext,
-        cards: selectedCards,
+        ...report,
+        currentTerm: false,
+        printScope: reportScope,
       })
     }
 
@@ -2803,7 +2784,13 @@ export async function getStudentApprovedReportCard(req, res, next) {
   }
 }
 
-async function loadPermanentRecords(schoolId, studentId, throughAcademicYearId = null) {
+async function loadPermanentRecords(schoolId, studentId, throughAcademicYear = null) {
+  const throughAcademicYearId = Number.isSafeInteger(throughAcademicYear)
+    ? throughAcademicYear
+    : validId(throughAcademicYear) ? Number(throughAcademicYear) : null
+  const throughAcademicYearName = throughAcademicYearId === null
+    && typeof throughAcademicYear === 'string' ? throughAcademicYear : null
+  const throughAcademicYearStart = getAcademicYearStart(throughAcademicYearName)
   const yearCondition = throughAcademicYearId
     ? `AND EXISTS (
          SELECT 1 FROM academic_years archived_year
@@ -2817,7 +2804,7 @@ async function loadPermanentRecords(schoolId, studentId, throughAcademicYearId =
   const queryValues = throughAcademicYearId
     ? [schoolId, studentId, throughAcademicYearId, schoolId]
     : [schoolId, studentId]
-  const [records] = await pool.execute(
+  const [loadedRecords] = await pool.execute(
     `SELECT record.id, record.student_name AS studentName, record.student_number AS studentNumber,
             record.academic_year_id AS academicYearId, record.term_id AS termId,
             record.grade_level AS gradeLevel, record.section_name AS sectionName,
@@ -2863,9 +2850,17 @@ async function loadPermanentRecords(schoolId, studentId, throughAcademicYearId =
      LEFT JOIN users approver ON approver.id = record.approved_by
      LEFT JOIN users grantor ON grantor.id = record.delegated_by_user_id
      WHERE record.school_id = ? AND record.student_id = ? ${yearCondition}
-     ORDER BY record.academic_year_id DESC, record.term_id DESC, record.subject`,
+     ORDER BY record.academic_year DESC, record.term_id DESC, record.subject`,
     queryValues
   )
+  const records = throughAcademicYearName
+    ? loadedRecords.filter((record) => {
+      const startYear = getAcademicYearStart(record.academicYear)
+      return throughAcademicYearStart === null
+        ? record.academicYear === throughAcademicYearName
+        : startYear !== null && startYear <= throughAcademicYearStart
+    })
+    : loadedRecords
   const periods = new Map()
   for (const record of records) {
     const key = `${record.academicYear}:${record.semester}`
@@ -2963,28 +2958,60 @@ export async function getMyPermanentAcademicRecords(req, res, next) {
   }
 }
 
+async function loadRegistrarAcademicYearOptions(schoolId) {
+  const [[configuredYearRows], [archivedYearRows]] = await Promise.all([
+    pool.execute(
+      `SELECT year.name, year.start_date AS startDate
+     FROM academic_years year
+     WHERE year.school_id = ?`,
+      [schoolId]
+    ),
+    pool.execute(
+      `SELECT DISTINCT archived.academic_year AS name, NULL AS startDate
+     FROM permanent_academic_records archived
+     WHERE archived.school_id = ?`,
+      [schoolId]
+    ),
+  ])
+  return mergeAcademicYearOptions(configuredYearRows, archivedYearRows)
+}
+
 export async function searchRegistrarTranscriptStudents(req, res, next) {
-  const academicYearId = req.query.academicYearId
+  const academicYear = typeof req.query.academicYear === 'string'
+    ? req.query.academicYear.trim() : ''
+  const legacyAcademicYearId = req.query.academicYearId
   const name = typeof req.query.name === 'string' ? req.query.name.trim() : ''
-  if (academicYearId !== undefined && !validId(academicYearId)) {
+  if (academicYear.length > 30
+    || (legacyAcademicYearId !== undefined && !validId(legacyAcademicYearId))) {
     return res.status(400).json({ message: 'Choose a valid academic year.' })
   }
   if (name.length > 100) return res.status(400).json({ message: 'Student name search must be 100 characters or fewer.' })
   try {
     const schoolId = await getRegistrarSchoolId(req.user.id)
     if (!schoolId) return res.status(403).json({ message: 'Your Registrar account is not assigned to a school.' })
-    const [academicYears] = await pool.execute(
-      `SELECT year.id, year.name, year.start_date AS startDate
-       FROM academic_years year
-       WHERE year.school_id = ?
-       ORDER BY year.start_date DESC, year.id DESC`,
-      [schoolId]
-    )
-    if (academicYearId && !academicYears.some((year) => Number(year.id) === Number(academicYearId))) {
+    const academicYears = await loadRegistrarAcademicYearOptions(schoolId)
+    let selectedAcademicYear = academicYear
+    if (legacyAcademicYearId !== undefined) {
+      const [[legacyYear]] = await pool.execute(
+        'SELECT name FROM academic_years WHERE id = ? AND school_id = ? LIMIT 1',
+        [legacyAcademicYearId, schoolId]
+      )
+      if (!legacyYear) return res.status(404).json({ message: 'Academic year not found.' })
+      selectedAcademicYear = legacyYear.name
+    }
+    if (selectedAcademicYear && !academicYears.some((year) => year.name === selectedAcademicYear)) {
       return res.status(404).json({ message: 'Academic year not found.' })
     }
     let students = []
     if (name) {
+      const selectedStartYear = getAcademicYearStart(selectedAcademicYear)
+      const yearFilter = selectedStartYear === null ? '' : `
+         AND EXISTS (
+           SELECT 1 FROM permanent_academic_records record
+           WHERE record.school_id = student.school_id
+             AND record.student_id = student.id
+             AND CAST(SUBSTRING_INDEX(REPLACE(record.academic_year, '-', '/'), '/', 1) AS UNSIGNED) <= ?
+         )`
       const [matches] = await pool.execute(
         `SELECT student.id, student.full_name AS name,
                 account.student_number AS studentNumber,
@@ -2992,9 +3019,11 @@ export async function searchRegistrarTranscriptStudents(req, res, next) {
                 student.gender AS sex
          FROM students student
          JOIN users account ON account.id = student.user_id AND account.role = 'Student'
-         WHERE student.school_id = ? AND student.full_name LIKE ?
+         WHERE student.school_id = ? AND student.full_name LIKE ? ${yearFilter}
          ORDER BY student.full_name, student.id`,
-        [schoolId, `%${name}%`]
+        selectedStartYear === null
+          ? [schoolId, `%${name}%`]
+          : [schoolId, `%${name}%`, selectedStartYear]
       )
       students = matches
     }
@@ -3007,13 +3036,29 @@ export async function searchRegistrarTranscriptStudents(req, res, next) {
 
 export async function getRegistrarStudentAcademicRecords(req, res, next) {
   if (!validId(req.params.studentId)) return res.status(400).json({ message: 'Provide a valid student ID.' })
-  const academicYearId = req.query.academicYearId
-  if (academicYearId !== undefined && !validId(academicYearId)) {
+  const academicYear = typeof req.query.academicYear === 'string'
+    ? req.query.academicYear.trim() : ''
+  const legacyAcademicYearId = req.query.academicYearId
+  if (academicYear.length > 30
+    || (legacyAcademicYearId !== undefined && !validId(legacyAcademicYearId))) {
     return res.status(400).json({ message: 'Choose a valid academic year.' })
   }
   try {
     const schoolId = await getRegistrarSchoolId(req.user.id)
     if (!schoolId) return res.status(403).json({ message: 'Your Registrar account is not assigned to a school.' })
+    const academicYears = await loadRegistrarAcademicYearOptions(schoolId)
+    let selectedAcademicYear = academicYear
+    if (legacyAcademicYearId !== undefined) {
+      const [[legacyYear]] = await pool.execute(
+        'SELECT name FROM academic_years WHERE id = ? AND school_id = ? LIMIT 1',
+        [legacyAcademicYearId, schoolId]
+      )
+      if (!legacyYear) return res.status(404).json({ message: 'Academic year not found.' })
+      selectedAcademicYear = legacyYear.name
+    }
+    if (selectedAcademicYear && !academicYears.some((year) => year.name === selectedAcademicYear)) {
+      return res.status(404).json({ message: 'Academic year not found.' })
+    }
     const [[student]] = await pool.execute(
       `SELECT student.id, student.school_id AS schoolId,
               student.full_name AS name, account.student_number AS studentNumber,
@@ -3034,15 +3079,6 @@ export async function getRegistrarStudentAcademicRecords(req, res, next) {
       [schoolId, req.params.studentId, req.params.studentId, req.params.studentId]
     )
     if (!student) return res.status(404).json({ message: 'Student record not found.' })
-    let academicYear = null
-    if (academicYearId) {
-      const [[selectedYear]] = await pool.execute(
-        'SELECT id, name FROM academic_years WHERE id = ? AND school_id = ? LIMIT 1',
-        [academicYearId, schoolId]
-      )
-      if (!selectedYear) return res.status(404).json({ message: 'Academic year not found.' })
-      academicYear = selectedYear.name
-    }
     const [[school]] = await pool.execute(
       `SELECT name AS school_name, code AS school_code, address, region, zone, wereda,
               contact, contact_details, logo_path,
@@ -3053,10 +3089,10 @@ export async function getRegistrarStudentAcademicRecords(req, res, next) {
        WHERE id = ? LIMIT 1`,
       [schoolId]
     )
-    const records = academicYearId
-      ? await loadPermanentRecords(schoolId, student.id, Number(academicYearId))
+    const records = selectedAcademicYear
+      ? await loadPermanentRecords(schoolId, student.id, selectedAcademicYear)
       : await loadPermanentRecords(schoolId, student.id)
-    return res.json({ student, school: school || null, academicYear, records })
+    return res.json({ student, school: school || null, academicYear: selectedAcademicYear || null, records })
   } catch (error) {
     console.error('Unable to load Registrar academic archive:', error.message)
     return next(error)
