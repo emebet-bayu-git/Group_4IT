@@ -5,6 +5,8 @@ const styles = {
   Active: 'bg-success-50 text-success-700 ring-success-500/20',
   Assigned: 'bg-success-50 text-success-700 ring-success-500/20',
   Enrolled: 'bg-success-50 text-success-700 ring-success-500/20',
+  Promoted: 'bg-success-50 text-success-700 ring-success-500/20',
+  Retained: 'bg-warning-50 text-warning-700 ring-warning-500/20',
   Unassigned: 'bg-warning-50 text-warning-700 ring-warning-500/20',
   Pending: 'bg-warning-50 text-warning-700 ring-warning-500/20',
   Approved: 'bg-primary-50 text-primary-700 ring-primary-500/20',

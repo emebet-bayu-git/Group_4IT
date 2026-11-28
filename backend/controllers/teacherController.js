@@ -629,7 +629,7 @@ async function loadSectionResultBundle(executor, sectionId, schoolId, academicYe
            OR ${normalizeSectionSql('student.section')} = ${normalizeSectionSql('?')}))
        ${carriedStudentClause}
      )
-     ORDER BY student.full_name, student.user_id`,
+     ORDER BY student.full_name COLLATE utf8mb4_unicode_ci, student.user_id`,
     [schoolId, academicYearId, section.gradeLevel, section.id, ...sectionNameAliases,
       section.sectionName, ...carriedStudentIds]
   )
@@ -1479,14 +1479,17 @@ export async function listRegistrarSectionSubmissions(req, res, next) {
                 term.name AS semester,
                 submission.status, submission.submitted_at AS submittedAt,
                 submission.registrar_return_note AS returnNote,
-                submitter.full_name AS submittedBy,
+                COALESCE(submitter.full_name, 'Former staff') AS submittedBy,
                 submitter.role AS submittedByRole
          FROM section_result_submissions submission
          JOIN school_sections section ON section.id = submission.section_id
+           AND section.school_id = submission.school_id
          JOIN academic_years year ON year.id = submission.academic_year_id
+           AND year.school_id = submission.school_id
          JOIN academic_terms term ON term.id = submission.term_id
-         JOIN users submitter ON submitter.id = submission.submitted_by
-           AND ${sectionResultSubmitterScope}
+           AND term.school_id = submission.school_id
+         LEFT JOIN users submitter ON submitter.id = submission.submitted_by
+           AND submitter.school_id = submission.school_id
          WHERE submission.school_id = ?
            AND submission.status IN ('submitted_to_registrar', 'approved_by_principal', 'returned_to_unit_leader', 'published')
          ORDER BY submission.submitted_at DESC, section.grade_level, section.section_name`,
@@ -1671,10 +1674,13 @@ export async function getRegistrarSectionSubmission(req, res, next) {
               submitter.full_name AS submittedBy
        FROM section_result_submissions submission
        JOIN school_sections section ON section.id = submission.section_id
+         AND section.school_id = submission.school_id
        JOIN academic_years year ON year.id = submission.academic_year_id
+         AND year.school_id = submission.school_id
        JOIN academic_terms term ON term.id = submission.term_id
-       JOIN users submitter ON submitter.id = submission.submitted_by
-         AND ${sectionResultSubmitterScope}
+         AND term.school_id = submission.school_id
+       LEFT JOIN users submitter ON submitter.id = submission.submitted_by
+         AND submitter.school_id = submission.school_id
        LEFT JOIN users approver ON approver.id = submission.approved_by
        LEFT JOIN users grantor ON grantor.id = submission.delegated_by_user_id
        WHERE submission.id = ? AND submission.school_id = ? LIMIT 1`,
@@ -1710,7 +1716,7 @@ export async function getRegistrarSectionSubmission(req, res, next) {
          LEFT JOIN users grantor ON grantor.id = archived.delegated_by_user_id
          WHERE archived.school_id = ?
            AND archived.source_submission_id = ?
-         ORDER BY archived.student_name, archived.subject`,
+         ORDER BY archived.student_name COLLATE utf8mb4_unicode_ci, archived.subject`,
         [schoolId, submission.id]
       )
       if (!archivedRows.length) {
@@ -1872,13 +1878,29 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
      WHERE submission.school_id = ?
        AND submission.academic_year_id = ? AND submission.term_id IN (${termPlaceholders})
        AND submission.status IN ('approved_by_principal', 'published')
+       AND submission.section_id = ?
+       AND CONVERT(COALESCE(
+         (SELECT MIN(archived.academic_year)
+          FROM permanent_academic_records archived
+          WHERE archived.school_id = submission.school_id
+            AND archived.source_submission_id = submission.id),
+         (SELECT year.name FROM academic_years year
+          WHERE year.id = submission.academic_year_id
+            AND year.school_id = submission.school_id LIMIT 1)
+       ) USING utf8mb4) COLLATE utf8mb4_unicode_ci
+         = CONVERT(? USING utf8mb4) COLLATE utf8mb4_unicode_ci
        AND ${normalizeGradeSql('section.grade_level')} = ${normalizeGradeSql('?')}
        AND section.stream <=> ?`,
-    [schoolId, submission.academicYearId, ...termIds, submission.gradeLevel, submission.stream]
+    [schoolId, submission.academicYearId, ...termIds, submission.sectionId,
+      submission.academicYear, submission.gradeLevel, submission.stream]
   )
   const submissionsByTerm = new Map(sectionSubmissions.map((item) => [
     Number(item.id), item,
   ]))
+  const sectionSubmissionIds = sectionSubmissions.length
+    ? sectionSubmissions.map((item) => Number(item.id))
+    : [Number(submission.id)]
+  const sectionSubmissionPlaceholders = sectionSubmissionIds.map(() => '?').join(', ')
 
   const rosterByStudent = new Map()
   const subjectsById = new Map()
@@ -1922,8 +1944,10 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
      LEFT JOIN users account ON account.id = student.user_id AND account.role = 'Student'
      WHERE summary.school_id = ? AND summary.section_id = ?
        AND summary.academic_year_id = ? AND summary.term_id IN (${termPlaceholders})
+       AND summary.submission_id IN (${sectionSubmissionPlaceholders})
      ORDER BY student.full_name`,
-    [schoolId, submission.sectionId, submission.academicYearId, ...termIds]
+    [schoolId, submission.sectionId, submission.academicYearId, ...termIds,
+      ...sectionSubmissionIds]
   )
   for (const student of archivedRoster) addStudent(student)
   for (const student of selectedBundle?.students || []) addStudent(student)
@@ -1935,6 +1959,7 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
   }
 
   for (const termSubmission of sectionSubmissions) {
+    if (termSubmission.status === 'published') continue
     const termId = Number(termSubmission.termId)
     const bundle = await loadSectionResultBundle(
       executor, termSubmission.sectionId, schoolId, submission.academicYearId, termId
@@ -1958,9 +1983,9 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
     }
   }
 
-  const submissionIds = [...submissionsByTerm.keys()]
+  const submissionIds = sectionSubmissionIds
+  const submissionPlaceholders = submissionIds.map(() => '?').join(', ')
   if (submissionIds.length) {
-    const submissionPlaceholders = submissionIds.map(() => '?').join(', ')
     const [archivedRows] = await executor.execute(
       `SELECT record.student_id AS studentId, record.student_name AS name,
               record.student_number AS studentNumber, subject.id AS subjectId,
@@ -2024,11 +2049,12 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
        AND summarySection.school_id = summary.school_id
      WHERE summary.school_id = ? AND summary.academic_year_id = ?
        AND summary.term_id IN (${termPlaceholders})
+       AND summary.submission_id IN (${submissionPlaceholders})
        AND summary.student_id IN (${studentPlaceholders})
        AND ${normalizeGradeSql('summary.grade_level')} = ${normalizeGradeSql('?')}
        AND summarySection.stream <=> ?
      ORDER BY summary.student_id, summary.term_id`,
-    [schoolId, submission.academicYearId, ...termIds, ...studentIds,
+    [schoolId, submission.academicYearId, ...termIds, ...submissionIds, ...studentIds,
       submission.gradeLevel, submission.stream]
   )
   const summariesByStudent = new Map()
@@ -2189,12 +2215,8 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
 export async function getRegistrarSectionReportCards(req, res, next) {
   if (!validId(req.params.id)) return res.status(400).json({ message: 'Provide a valid submission ID.' })
   const requestedStudentId = req.query.studentId
-  const reportScope = req.query.scope || 'fullYear'
   if (requestedStudentId !== undefined && !validId(requestedStudentId)) {
     return res.status(400).json({ message: 'Provide a valid student ID.' })
-  }
-  if (!['semester1', 'semester2', 'fullYear'].includes(reportScope)) {
-    return res.status(400).json({ message: 'Choose Semester 1, Semester 2, or Full Academic Year.' })
   }
   try {
     const schoolId = await getRegistrarSchoolId(req.user.id)
@@ -2217,7 +2239,8 @@ export async function getRegistrarSectionReportCards(req, res, next) {
                  LIMIT 1),
                 year.name
               ) AS academicYear,
-              term.name AS semester, submitter.full_name AS submittedBy,
+              term.name AS semester,
+              COALESCE(submitter.full_name, 'Former staff') AS submittedBy,
               submission.approval_name AS principalName,
               submission.approved_at AS approvedAt,
               COALESCE(submission.approved_by_name, approver.full_name) AS approvedByName,
@@ -2257,8 +2280,8 @@ export async function getRegistrarSectionReportCards(req, res, next) {
          AND year.school_id = submission.school_id
        JOIN academic_terms term ON term.id = submission.term_id
          AND term.school_id = submission.school_id
-       JOIN users submitter ON submitter.id = submission.submitted_by
-         AND ${sectionResultSubmitterScope}
+       LEFT JOIN users submitter ON submitter.id = submission.submitted_by
+         AND submitter.school_id = submission.school_id
        LEFT JOIN users homeroom ON homeroom.id = section.homeroom_teacher_id
        LEFT JOIN users approver ON approver.id = submission.approved_by
        LEFT JOIN users grantor ON grantor.id = submission.delegated_by_user_id
@@ -2278,7 +2301,7 @@ export async function getRegistrarSectionReportCards(req, res, next) {
       return res.json({
         ...report,
         currentTerm: false,
-        printScope: reportScope,
+        printScope: 'fullYear',
       })
     }
 
@@ -2295,7 +2318,7 @@ export async function getRegistrarSectionReportCards(req, res, next) {
       return res.json({
         ...report,
         currentTerm: false,
-        printScope: reportScope,
+        printScope: 'fullYear',
       })
     }
 
@@ -2569,7 +2592,8 @@ export async function getRegistrarSectionReportCards(req, res, next) {
 
 async function loadApprovedStudentTermResults(executor, summary, studentId, schoolId) {
   const [results] = await executor.execute(
-    `SELECT assignment.id AS assignmentId, assignment.subject,
+    `SELECT assignment.id AS assignmentId, assignedSubject.id AS subjectId,
+            assignment.subject,
             grade.assessment_40 AS assessment40, grade.final_60 AS final60,
             grade.total_100 AS total100
      FROM teacher_class_assignments assignment
@@ -2606,8 +2630,7 @@ async function loadApprovedStudentReportCard(executor, student, schoolId, academ
             summary.academic_year_id AS academicYearId, summary.term_id AS termId,
             summary.grade_level AS gradeLevel, summary.section_name AS sectionName,
             summary.average_100 AS average, summary.section_rank AS sectionRank,
-            summary.annual_average_100 AS annualAverage,
-            summary.annual_rank AS annualRank, summary.promotion_status AS promotionStatus,
+            summary.annual_rank AS annualRank,
             section.stream AS stream,
             homeroom.full_name AS homeroomTeacherName,
             submission.status, submission.approved_at AS approvedAt,
@@ -2655,16 +2678,27 @@ async function loadApprovedStudentReportCard(executor, student, schoolId, academ
     const { subjects, results } = await loadApprovedStudentTermResults(executor, summary, student.id, schoolId)
     if (!results.length) continue
     const decision = evaluatePromotion(results.map((result) => result.total100))
+    const resultMarks = results.map((result) => Number(result.total100))
     semesters.push({
       semester: formatSemesterName(summary.semester),
       gradeLevel: summary.gradeLevel,
       sectionName: summary.sectionName,
       stream: summary.stream,
       homeroomTeacherName: summary.homeroomTeacherName,
-      average: Number(summary.average),
+      total: resultMarks.every(Number.isFinite)
+        ? Math.round(resultMarks.reduce((sum, mark) => sum + mark, 0) * 100) / 100
+        : null,
+      average: summary.average === null || summary.average === undefined
+        ? null
+        : Number(summary.average),
       failedSubjectCount: decision.failedSubjectCount,
       promotionStatus: decision.promotionStatus,
-      sectionRank: Number(summary.sectionRank),
+      sectionRank: summary.sectionRank === null || summary.sectionRank === undefined
+        ? null
+        : Number(summary.sectionRank),
+      annualRank: summary.annualRank === null || summary.annualRank === undefined
+        ? null
+        : Number(summary.annualRank),
       subjects,
       results,
       approval: {
@@ -2697,20 +2731,24 @@ async function loadApprovedStudentReportCard(executor, student, schoolId, academ
   const semester1 = semesters.find((item) => normalizeSemesterName(item.semester) === 'semester 1')
   const semester2 = semesters.find((item) => normalizeSemesterName(item.semester) === 'semester 2')
   let annualReport = null
-  const sameAnnualStream = semester1 && semester2
-    && (!isStreamGrade(semester1.gradeLevel)
+  const sameAnnualStream = Boolean(
+    (semester1 || semester2)
+    && (!semester1 || !semester2 || !isStreamGrade(semester1.gradeLevel)
       || semester1.stream === semester2.stream)
-  if (sameAnnualStream) {
+  )
+  if (semester1 || semester2) {
     const annualSubjects = new Map()
-    for (const result of semester1.results) {
+    for (const result of semester1?.results || []) {
       annualSubjects.set(Number(result.subjectId), {
         subjectId: Number(result.subjectId),
         name: result.subject,
-        semester1Total: Number(result.total100),
+        semester1Total: result.total100 === null || result.total100 === undefined
+          ? null
+          : Number(result.total100),
         semester2Total: null,
       })
     }
-    for (const result of semester2.results) {
+    for (const result of semester2?.results || []) {
       const subjectId = Number(result.subjectId)
       const subject = annualSubjects.get(subjectId) || {
         subjectId,
@@ -2718,7 +2756,9 @@ async function loadApprovedStudentReportCard(executor, student, schoolId, academ
         semester1Total: null,
         semester2Total: null,
       }
-      subject.semester2Total = Number(result.total100)
+      subject.semester2Total = result.total100 === null || result.total100 === undefined
+        ? null
+        : Number(result.total100)
       annualSubjects.set(subjectId, subject)
     }
     const annualDecision = evaluateAnnualPromotion([...annualSubjects.values()].map((subject) => ({
@@ -2729,19 +2769,27 @@ async function loadApprovedStudentReportCard(executor, student, schoolId, academ
     })))
     for (const subject of annualDecision.subjects) {
       const record = annualSubjects.get(Number(subject.subjectId))
-      record.yearlyAverage = subject.annualMark
+      record.yearlyAverage = sameAnnualStream ? subject.annualMark : null
     }
-    if (annualDecision.complete) annualReport = {
-      gradeLevel: semester2.gradeLevel,
-      sectionName: semester2.sectionName,
-      stream: semester2.stream,
-      homeroomTeacherName: semester2.homeroomTeacherName,
-      annualAverage: annualDecision.average,
-      failedSubjectCount: annualDecision.failedSubjectCount,
-      sectionRank: semester2.annualRank === null ? null : Number(semester2.annualRank),
-      promotionStatus: annualDecision.promotionStatus,
+    const canFinalizeAnnual = sameAnnualStream && annualDecision.complete
+    const metadataSemester = semester2 || semester1
+    annualReport = {
+      gradeLevel: metadataSemester.gradeLevel,
+      sectionName: metadataSemester.sectionName,
+      stream: metadataSemester.stream,
+      homeroomTeacherName: metadataSemester.homeroomTeacherName,
+      total: canFinalizeAnnual
+        ? Math.round(annualDecision.subjects.reduce((sum, subject) => sum + subject.annualMark, 0) * 100) / 100
+        : null,
+      annualAverage: canFinalizeAnnual ? annualDecision.average : null,
+      failedSubjectCount: canFinalizeAnnual ? annualDecision.failedSubjectCount : null,
+      sectionRank: canFinalizeAnnual && metadataSemester.annualRank !== null
+        && metadataSemester.annualRank !== undefined
+        ? Number(metadataSemester.annualRank)
+        : null,
+      promotionStatus: canFinalizeAnnual ? annualDecision.promotionStatus : null,
       subjects: [...annualSubjects.values()],
-      approval: semester2.approval,
+      approval: metadataSemester.approval,
     }
   }
   return {

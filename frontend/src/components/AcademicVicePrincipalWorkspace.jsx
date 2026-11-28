@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import axios from 'axios'
-import { BookOpen, CalendarDays, GraduationCap, LoaderCircle, Pencil, Trash2, Users, X } from 'lucide-react'
+import { BookOpen, CalendarDays, GraduationCap, LoaderCircle, Pencil, Save, Trash2, Users, X } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import { toastApiError } from '../utils/toast.jsx'
 import { readSessionToken } from '../pages/LoginPage.jsx'
@@ -10,6 +10,10 @@ import LeadershipResultsView from './LeadershipResultsView.jsx'
 const grades = ['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12']
 const streams = ['Natural Science', 'Social Science']
 const requiresStream = (gradeLevel) => gradeLevel === 'Grade 11' || gradeLevel === 'Grade 12'
+const isValidWeeklyPeriodCount = (value) => {
+  const count = Number(value)
+  return Number.isInteger(count) && count >= 1 && count <= 7
+}
 const normalizeStream = (value) => {
   const normalized = String(value || '').trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ')
   if (normalized === 'natural science') return 'Natural Science'
@@ -47,6 +51,7 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview', curr
     subjectName: '', department: '', weeklyPeriods: '4',
   })
   const [editingSubjectId, setEditingSubjectId] = useState(null)
+  const [weeklyPeriodDrafts, setWeeklyPeriodDrafts] = useState({})
   const isSubjectRegister = view === 'subject-register'
   const isSubjectAssignments = view === 'subject-assignments'
   const isWorkload = view === 'teacher-workloads' || view === 'teacher-assignments'
@@ -207,6 +212,24 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview', curr
     }
     return grouped
   }, [workspace?.loads])
+  const selectedSectionPeriodsByTeacher = useMemo(() => {
+    const totals = new Map()
+    if (!selectedSection) return totals
+
+    for (const loadItem of workspace?.loads || []) {
+      const matchesSection = loadItem.gradeLevel === selectedSection.gradeLevel
+        && normalizeSectionName(loadItem.sectionName) === normalizeSectionName(selectedSection.sectionName)
+        && Number(loadItem.sectionAcademicYearId) === Number(selectedSection.academicYearId)
+        && (!requiresStream(selectedSection.gradeLevel)
+          || normalizeStream(loadItem.stream) === normalizeStream(selectedSection.stream))
+      if (!matchesSection) continue
+
+      const teacherId = Number(loadItem.teacherId)
+      totals.set(teacherId, (totals.get(teacherId) || 0) + Number(loadItem.weeklyPeriods || 0))
+    }
+
+    return totals
+  }, [workspace?.loads, selectedSection])
   const filteredWorkloadRows = useMemo(() => {
     const maxPeriods = Number(workspace?.maxWeeklyPeriods) || 24
     const hasAssignmentFilter = Boolean(workloadGrade || workloadSection || workloadSubject)
@@ -338,8 +361,44 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview', curr
     }
   }
 
+  const saveWeeklyPeriods = async (slot) => {
+    const rawWeeklyPeriods = weeklyPeriodDrafts[slot.subjectId] ?? slot.weeklyPeriods
+    const weeklyPeriods = Number(rawWeeklyPeriods)
+    if (!isValidWeeklyPeriodCount(rawWeeklyPeriods)) {
+      toast.error(t('Weekly periods must be between 1 and 7.'))
+      return
+    }
+    setBusy(`periods-${slot.subjectId}`)
+    try {
+      const { data } = await axios.put(
+        `/api/vice-principal/sections/${sectionId}/subjects/${slot.subjectId}/weekly-periods`,
+        {
+          weeklyPeriods,
+          stream: requiresStream(grade) ? normalizeStream(sectionStream) || streams[0] : sectionStream,
+        },
+        authConfig(),
+      )
+      setWeeklyPeriodDrafts((current) => ({ ...current, [slot.subjectId]: String(data.weeklyPeriods) }))
+      toast.success(t('Weekly periods saved.'))
+      await load(grade, sectionId, true, '', '', sectionStream)
+      setWeeklyPeriodDrafts((current) => {
+        const next = { ...current }
+        delete next[slot.subjectId]
+        return next
+      })
+    } catch (error) {
+      toastApiError(error, 'Unable to save weekly periods.', t)
+    } finally {
+      setBusy('')
+    }
+  }
+
   const saveCurriculumSubject = async (event) => {
     event.preventDefault()
+    if (!isValidWeeklyPeriodCount(curriculumForm.weeklyPeriods)) {
+      toast.error(t('Weekly periods must be between 1 and 7.'))
+      return
+    }
     if (requiresStream(grade) && !streams.includes(curriculumStream)) {
       toast.error(t('Select a stream before registering or viewing Grade 11 or Grade 12 subjects.'))
       return
@@ -575,7 +634,7 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview', curr
                       </div>
                       <div>
                         <h2 className="font-bold text-slate-900">{t('Curriculum subject assignments')}</h2>
-                        <p className="mt-1 text-sm text-slate-600">{t('Teacher changes save automatically when selected.')}</p>
+                        <p className="mt-1 text-sm text-slate-600">{t('Teacher changes save automatically. Save weekly-period edits per subject.')}</p>
                       </div>
                     </div>
                     <span className="inline-flex w-fit items-center rounded-full bg-primary-50 px-3 py-1.5 text-xs font-semibold text-primary-800">
@@ -596,7 +655,42 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview', curr
                         {subjectSlots.map((slot) => (
                           <tr key={slot.subjectId} className="transition-colors hover:bg-slate-50/80">
                             <td className="px-5 py-4 font-semibold text-slate-900">{t(slot.name)}</td>
-                            <td className="px-5 py-4 tabular-nums text-slate-600">{slot.weeklyPeriods}</td>
+                            <td className="px-5 py-4">
+                              <div className="space-y-1">
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    aria-label={`${t('Weekly Periods')} ${t(slot.name)}`}
+                                    aria-invalid={!isValidWeeklyPeriodCount(weeklyPeriodDrafts[slot.subjectId] ?? slot.weeklyPeriods)}
+                                    type="number"
+                                    min={1}
+                                    max={7}
+                                    step={1}
+                                    value={weeklyPeriodDrafts[slot.subjectId] ?? String(slot.weeklyPeriods)}
+                                    onChange={(event) => setWeeklyPeriodDrafts((current) => ({
+                                      ...current,
+                                      [slot.subjectId]: event.target.value,
+                                    }))}
+                                    disabled={!selectedSection || loading || busy === `periods-${slot.subjectId}`}
+                                    className="h-10 w-20 rounded-xl border border-slate-300 bg-white px-3 text-sm tabular-nums outline-none transition focus:border-primary-500 focus:ring-4 focus:ring-primary-100 disabled:cursor-not-allowed disabled:bg-slate-50"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => saveWeeklyPeriods(slot)}
+                                    disabled={!selectedSection || loading
+                                      || busy === `periods-${slot.subjectId}`
+                                      || !isValidWeeklyPeriodCount(weeklyPeriodDrafts[slot.subjectId] ?? slot.weeklyPeriods)}
+                                    className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-300 px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                  >
+                                    {busy === `periods-${slot.subjectId}`
+                                      ? <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+                                      : <Save className="h-4 w-4" aria-hidden="true" />}
+                                    {t(busy === `periods-${slot.subjectId}` ? 'Saving…' : 'Save')}
+                                  </button>
+                                </div>
+                                {!isValidWeeklyPeriodCount(weeklyPeriodDrafts[slot.subjectId] ?? slot.weeklyPeriods)
+                                  && <p role="alert" className="text-xs font-medium text-red-700">{t('Weekly periods must be between 1 and 7.')}</p>}
+                              </div>
+                            </td>
                             <td className="px-5 py-4">
                               <select
                                 aria-label={`${t('Assign teacher')} ${t(slot.name)}`}
@@ -608,7 +702,11 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview', curr
                                 <option value="">{t('Unassigned')}</option>
                                 {teachers.map((teacher) => (
                                   <option key={teacher.id} value={teacher.id}>
-                                    {teacher.name} ({teacher.currentPeriods} {t('periods')})
+                                    {teacher.name} ({t('Section: {sectionPeriods} | Total {year}: {yearPeriods} periods', {
+                                      sectionPeriods: selectedSectionPeriodsByTeacher.get(Number(teacher.id)) || 0,
+                                      year: selectedAcademicYear?.name || t('active year'),
+                                      yearPeriods: Number(teacher.currentPeriods) || 0,
+                                    })})
                                   </option>
                                 ))}
                               </select>
@@ -648,10 +746,14 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview', curr
                       </label>
                       <label className="block text-sm font-semibold text-slate-700">
                         {t('Weekly Periods')}
-                        <input required type="number" min="1" max="40" value={curriculumForm.weeklyPeriods} onChange={(event) => setCurriculumForm((current) => ({ ...current, weeklyPeriods: event.target.value }))} className={`${inputClass} h-11 rounded-xl`} />
+                        <input required type="number" min={1} max={7} step={1} value={curriculumForm.weeklyPeriods} onChange={(event) => setCurriculumForm((current) => ({ ...current, weeklyPeriods: event.target.value }))} className={`${inputClass} h-11 rounded-xl`} />
+                        {!isValidWeeklyPeriodCount(curriculumForm.weeklyPeriods)
+                          && <span role="alert" className="mt-1 block text-xs font-medium text-red-700">{t('Weekly periods must be between 1 and 7.')}</span>}
                       </label>
                       <div className="flex items-center gap-2">
-                        <button disabled={busy === 'curriculum' || loading || requiresStream(grade) && !streams.includes(curriculumStream)} className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-primary-800 px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-primary-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50">
+                        <button disabled={busy === 'curriculum' || loading
+                          || !isValidWeeklyPeriodCount(curriculumForm.weeklyPeriods)
+                          || requiresStream(grade) && !streams.includes(curriculumStream)} className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-primary-800 px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-primary-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50">
                           {busy === 'curriculum' ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <BookOpen className="h-4 w-4" />}
                           {t(busy === 'curriculum' ? 'Saving…' : editingSubjectId ? 'Save changes' : 'Register Subject')}
                         </button>

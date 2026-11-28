@@ -48,6 +48,7 @@ import {
   getAcademicVicePrincipalWorkspace,
   saveAcademicSectionStream,
   saveAcademicHomeroomTeacher,
+  saveAcademicSubjectWeeklyPeriods,
   saveAcademicSubjectTeacher,
 } from '../controllers/academicVicePrincipalController.js'
 import {
@@ -88,6 +89,7 @@ router.get('/vice-principal/academic-workspace', authenticateUser, authorizeRole
 router.post('/vice-principal/sections', authenticateUser, authorizeRoles('Vice Principal'), createAcademicSection)
 router.put('/vice-principal/sections/:sectionId/stream', authenticateUser, authorizeRoles('Vice Principal'), saveAcademicSectionStream)
 router.put('/vice-principal/sections/:sectionId/subjects/:subjectId', authenticateUser, authorizeRoles('Vice Principal'), saveAcademicSubjectTeacher)
+router.put('/vice-principal/sections/:sectionId/subjects/:subjectId/weekly-periods', authenticateUser, authorizeRoles('Vice Principal'), saveAcademicSubjectWeeklyPeriods)
 router.put('/vice-principal/sections/:sectionId/homeroom', authenticateUser, authorizeRoles('Vice Principal'), saveAcademicHomeroomTeacher)
 router.get('/vice-principal/unit-leader-assignments', authenticateUser, authorizeRoles('Vice Principal'), listUnitLeaderAssignments)
 router.post('/vice-principal/unit-leader-assignments', authenticateUser, authorizeRoles('Vice Principal'), createUnitLeaderAssignment)

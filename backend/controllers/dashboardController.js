@@ -48,6 +48,12 @@ function finalizedSubmissionStatusSql(alias = 'submission') {
     IN ('published', 'principal_approved', 'archived')`
 }
 
+function sameGradeLevel(left, right) {
+  const normalize = (value) => String(value ?? '')
+    .trim().toLowerCase().replace(/^grade\s*/, '')
+  return normalize(left) === normalize(right)
+}
+
 function studentGradeExpression(alias = 'student', fallbackExpression = null) {
   const grade = collatedTextSql(`${alias}.grade`)
   const gradeLevel = collatedTextSql(`${alias}.grade_level`)
@@ -231,84 +237,108 @@ async function getPreviousAcademicYear(executor, schoolId, period) {
 }
 
 async function getPriorYearPromotionDecision(executor, schoolId, previousYear, studentId) {
-  let [[decision]] = await executor.execute(
-    `SELECT ${normalizedGradeSql('summary.grade_level')} AS priorGradeLevel,
+  const decisions = await getPriorYearPromotionDecisions(executor, schoolId, previousYear)
+  return decisions.get(Number(studentId)) || null
+}
+
+async function getPriorYearPromotionDecisions(executor, schoolId, previousYear) {
+  const [summaries] = await executor.execute(
+    `SELECT summary.student_id AS studentId,
+            ${normalizedGradeSql('summary.grade_level')} AS priorGradeLevel,
             CASE ${normalizedTextSql('summary.promotion_status')}
               WHEN 'promoted' THEN 'Promoted'
               WHEN 'retained' THEN 'Retained'
-            END AS promotionStatus
+            END AS promotionStatus,
+            summary.annual_average_100 AS priorYearAverage
      FROM approved_student_term_summaries summary
      JOIN section_result_submissions submission
        ON submission.id = summary.submission_id
       AND submission.school_id = summary.school_id
       AND ${finalizedSubmissionStatusSql()}
-     WHERE summary.school_id = ? AND summary.student_id = ?
-       AND summary.academic_year_id = ? AND summary.term_id = ?
-     LIMIT 1`,
-    [schoolId, studentId, previousYear.id, previousYear.termId]
+     WHERE summary.school_id = ? AND summary.academic_year_id = ?
+       AND summary.term_id = ?`,
+    [schoolId, previousYear.id, previousYear.termId]
   )
-  if (!decision) {
-    const [[archivedGrade]] = await executor.execute(
-      `SELECT ${normalizedGradeSql('record.grade_level')} AS priorGradeLevel
-       FROM permanent_academic_records record
-       JOIN section_result_submissions submission
-         ON submission.id = record.source_submission_id
-        AND submission.school_id = record.school_id
-        AND ${finalizedSubmissionStatusSql()}
-       WHERE record.school_id = ? AND record.student_id = ?
-         AND record.academic_year_id = ? AND record.term_id = ?
-       GROUP BY ${normalizedGradeSql('record.grade_level')}
-       LIMIT 1`,
-      [schoolId, studentId, previousYear.id, previousYear.termId]
-    )
-    decision = archivedGrade
+  const [archivedMarks] = await executor.execute(
+    `SELECT record.student_id AS studentId,
+            record.term_id AS termId,
+            ${normalizedGradeSql('record.grade_level')} AS priorGradeLevel,
+            subject.id AS subjectId,
+            AVG(record.total_100) AS total
+     FROM permanent_academic_records record
+     JOIN section_result_submissions submission
+       ON submission.id = record.source_submission_id
+      AND submission.school_id = record.school_id
+      AND ${finalizedSubmissionStatusSql()}
+     JOIN school_subjects subject
+       ON subject.school_id = record.school_id
+      AND ${normalizedTextSql('subject.name')} = ${normalizedTextSql('record.subject')}
+     WHERE record.school_id = ? AND record.academic_year_id = ?
+       AND record.term_id IN (?, ?)
+     GROUP BY record.student_id, record.term_id,
+              ${normalizedGradeSql('record.grade_level')}, subject.id`,
+    [schoolId, previousYear.id, previousYear.semesterOneTermId, previousYear.termId]
+  )
+  const decisions = new Map()
+  for (const summary of summaries) {
+    decisions.set(Number(summary.studentId), {
+      priorGradeLevel: summary.priorGradeLevel,
+      promotionStatus: summary.promotionStatus,
+      priorYearAverage: summary.priorYearAverage === null
+        || summary.priorYearAverage === undefined
+        || summary.priorYearAverage === ''
+        ? null : Number(summary.priorYearAverage),
+      marksBySubject: new Map(),
+    })
   }
-  if (!decision) return null
-  const grade = String(decision.priorGradeLevel || '')
-  if (!studentGrades.includes(grade)) return null
-  let promotionStatus = decision.promotionStatus
-  if (!promotionStatus) {
-    const [archivedMarks] = await executor.execute(
-      `SELECT record.term_id AS termId, subject.id AS subjectId,
-              AVG(record.total_100) AS total
-       FROM permanent_academic_records record
-       JOIN section_result_submissions submission
-         ON submission.id = record.source_submission_id
-        AND submission.school_id = record.school_id
-        AND ${finalizedSubmissionStatusSql()}
-       JOIN school_subjects subject
-         ON subject.school_id = record.school_id
-        AND ${normalizedTextSql('subject.name')} = ${normalizedTextSql('record.subject')}
-       WHERE record.school_id = ? AND record.student_id = ?
-         AND record.academic_year_id = ? AND record.term_id IN (?, ?)
-       GROUP BY record.term_id, subject.id`,
-      [schoolId, studentId, previousYear.id,
-        previousYear.semesterOneTermId, previousYear.termId]
-    )
-    const marksBySubject = new Map()
-    for (const mark of archivedMarks) {
-      const subjectMarks = marksBySubject.get(Number(mark.subjectId)) || {}
-      if (Number(mark.termId) === Number(previousYear.semesterOneTermId)) {
-        subjectMarks.semester1 = Number(mark.total)
-      } else if (Number(mark.termId) === Number(previousYear.termId)) {
-        subjectMarks.semester2 = Number(mark.total)
-      }
-      marksBySubject.set(Number(mark.subjectId), subjectMarks)
+  for (const mark of archivedMarks) {
+    const studentId = Number(mark.studentId)
+    const decision = decisions.get(studentId) || {
+      priorGradeLevel: null,
+      promotionStatus: null,
+      priorYearAverage: null,
+      marksBySubject: new Map(),
     }
-    const annualDecision = evaluateAnnualPromotion([...marksBySubject.values()])
-    if (!annualDecision.complete) return null
-    promotionStatus = annualDecision.promotionStatus
+    if (!decision.priorGradeLevel || Number(mark.termId) === Number(previousYear.termId)) {
+      decision.priorGradeLevel = mark.priorGradeLevel
+    }
+    const subjectMarks = decision.marksBySubject.get(Number(mark.subjectId)) || {}
+    if (Number(mark.termId) === Number(previousYear.semesterOneTermId)) {
+      subjectMarks.semester1 = Number(mark.total)
+    } else if (Number(mark.termId) === Number(previousYear.termId)) {
+      subjectMarks.semester2 = Number(mark.total)
+    }
+    decision.marksBySubject.set(Number(mark.subjectId), subjectMarks)
+    decisions.set(studentId, decision)
   }
-  if (!['Promoted', 'Retained'].includes(promotionStatus)) return null
-  if (promotionStatus === 'Promoted' && grade === 'Grade 12') return null
-  return {
-    priorGradeLevel: grade,
-    targetGradeLevel: promotionStatus === 'Promoted' ? nextGradeByGrade[grade] : grade,
-    promotionStatus,
-    academicStatus: promotionStatus === 'Promoted'
+  for (const [studentId, decision] of decisions) {
+    const grade = String(decision.priorGradeLevel || '')
+    if (!studentGrades.includes(grade)) {
+      decisions.delete(studentId)
+      continue
+    }
+    const annualDecision = evaluateAnnualPromotion([...decision.marksBySubject.values()])
+    if (annualDecision.complete) {
+      if (!['Promoted', 'Retained'].includes(decision.promotionStatus)) {
+        decision.promotionStatus = annualDecision.promotionStatus
+      }
+      if (!Number.isFinite(decision.priorYearAverage)) {
+        decision.priorYearAverage = annualDecision.average
+      }
+    }
+    if (!['Promoted', 'Retained'].includes(decision.promotionStatus)
+      || (decision.promotionStatus === 'Promoted' && grade === 'Grade 12')) {
+      decisions.delete(studentId)
+      continue
+    }
+    decision.targetGradeLevel = decision.promotionStatus === 'Promoted'
+      ? nextGradeByGrade[grade] : grade
+    decision.academicStatus = decision.promotionStatus === 'Promoted'
       ? `Promoted to ${nextGradeByGrade[grade]}`
-      : `Repeating ${grade}`,
+      : `Repeating ${grade}`
+    delete decision.marksBySubject
   }
+  return decisions
 }
 
 function sendAcademicTransitionRequired(res, period) {
@@ -441,10 +471,18 @@ export async function listStudents(req, res, next) {
       ? `AND section.academic_year_id = ?
          AND ${normalizedGradeSql('section.grade_level')} = ${currentGrade}`
       : 'AND 1 = 0'
+    const previousYear = period
+      ? await getPreviousAcademicYear(pool, schoolId, period)
+      : null
+    const priorYearDecisions = previousYear?.termId
+      ? await getPriorYearPromotionDecisions(pool, schoolId, previousYear)
+      : new Map()
     const [rows] = await pool.execute(
-      `SELECT student.user_id AS id, student.full_name AS name, student.email,
+      `SELECT student.user_id AS id, student.id AS studentId,
+                  student.full_name AS name, student.email,
                   ${studentGradeExpression('student', 'section.grade_level')} AS className,
                   CASE WHEN section.id IS NOT NULL THEN section.section_name ELSE NULL END AS section,
+                  section.grade_level AS sectionGradeLevel,
                   student.gender AS gender,
                   COALESCE(student.phone_number, student.phone) AS phone,
                   COALESCE(student.dob, student.date_of_birth) AS dateOfBirth,
@@ -477,17 +515,43 @@ export async function listStudents(req, res, next) {
     const assignmentByUserId = new Map(assignments.map((assignment) => [Number(assignment.userId), assignment]))
     return res.json(rows.map((row) => {
       const assignment = assignmentByUserId.get(Number(row.id))
+      const { studentId, sectionGradeLevel, ...directoryRow } = row
+      const decision = priorYearDecisions.get(Number(studentId))
+      const canApplyDecision = decision
+        && ['Active', 'Unassigned'].includes(String(row.status))
+        && !['Transferred', 'Withdrawn'].includes(String(row.academicStatus || ''))
+      if (canApplyDecision) {
+        const assignedGradeLevel = assignment?.sectionGradeLevel || sectionGradeLevel
+        const sectionMatchesDecision = sameGradeLevel(
+          assignedGradeLevel, decision.targetGradeLevel
+        )
+        return {
+          ...directoryRow,
+          status: assignment && sectionMatchesDecision ? 'Active' : row.status,
+          sectionStatus: assignment && sectionMatchesDecision
+            ? 'Confirmed / Enrolled' : row.sectionStatus,
+          className: decision.targetGradeLevel,
+          academicStatus: decision.academicStatus,
+          promotionStatus: decision.promotionStatus,
+          section: sectionMatchesDecision
+            ? assignment?.sectionName || row.section || null : null,
+          sectionId: sectionMatchesDecision
+            ? assignment?.sectionId || row.sectionId || null : null,
+          homeroomTeacherName: sectionMatchesDecision
+            ? assignment?.homeroomTeacherName || row.homeroomTeacherName || null : null,
+        }
+      }
       return assignment
         ? {
-            ...row,
-            status: 'Active',
-            sectionStatus: 'Confirmed / Enrolled',
-            className: assignment.sectionGradeLevel || row.className,
-            section: assignment.sectionName,
-            sectionId: assignment.sectionId,
-            homeroomTeacherName: assignment.homeroomTeacherName || null,
-          }
-        : row
+          ...directoryRow,
+          status: 'Active',
+          sectionStatus: 'Confirmed / Enrolled',
+          className: assignment.sectionGradeLevel || row.className,
+          section: assignment.sectionName,
+          sectionId: assignment.sectionId,
+          homeroomTeacherName: assignment.homeroomTeacherName || null,
+        }
+        : directoryRow
     }))
   } catch (error) {
     return next(error)
@@ -653,9 +717,10 @@ export async function listRegistrarReEnrollment(req, res, next) {
          ORDER BY student.grade_level, student.full_name, student.user_id`,
         [schoolId, period.academicYearId, period.academicYearId]
       )
-      const candidatesById = new Map(markedStudents
+      const markedCandidatesById = new Map(markedStudents
         .map(getReEnrollmentProgression)
         .map((student) => [Number(student.id), student]))
+      const candidatesById = new Map()
 
       previousYear = await getPreviousAcademicYear(pool, schoolId, period)
       if (previousYear?.termId) {
@@ -666,6 +731,7 @@ export async function listRegistrarReEnrollment(req, res, next) {
                   account.student_number AS studentNumber,
                   ${normalizedPriorGrade} AS priorGradeLevel,
                   summary.section_name AS lastYearSection,
+                  summary.annual_average_100 AS priorYearAverage,
                   CASE
                     WHEN ${normalizedPromotionStatus} = 'promoted' AND ${normalizedPriorGrade} = 'Grade 9' THEN 'Grade 10'
                     WHEN ${normalizedPromotionStatus} = 'promoted' AND ${normalizedPriorGrade} = 'Grade 10' THEN 'Grade 11'
@@ -721,6 +787,7 @@ export async function listRegistrarReEnrollment(req, res, next) {
                   student.full_name AS name, account.student_number AS studentNumber,
                   ${normalizedGradeSql('record.grade_level')} AS priorGradeLevel,
                   record.section_name AS lastYearSection,
+                  NULL AS priorYearAverage,
                   ${normalizedGradeSql('record.grade_level')} AS targetGradeLevel,
                   NULL AS promotionStatus, '' AS academicStatus,
                   'Pending Re-Enrollment' AS sectionStatus,
@@ -764,6 +831,9 @@ export async function listRegistrarReEnrollment(req, res, next) {
           }
         }
         const priorCandidates = [...priorCandidatesByStudentId.values()]
+        const priorYearDecisions = await getPriorYearPromotionDecisions(
+          pool, schoolId, previousYear
+        )
         priorYearCandidateCount = priorCandidates.length
         checkedInCount = priorCandidates.filter(
           (student) => Number(student.checkedInForActiveYear) === 1
@@ -772,22 +842,18 @@ export async function listRegistrarReEnrollment(req, res, next) {
           if (Number(student.checkedInForActiveYear) === 1) continue
           const id = Number(student.id)
           let candidate = getReEnrollmentProgression(student)
-          if (!candidate.promotionStatus) {
-            const decision = await getPriorYearPromotionDecision(
-              pool, schoolId, previousYear, student.studentId
-            )
-            if (!decision) continue
-            candidate = { ...candidate, ...decision }
-          }
+          const decision = priorYearDecisions.get(Number(student.studentId))
+          if (!decision) continue
+          candidate = { ...candidate, ...decision }
           if (!candidate.promotionStatus
             || (candidate.promotionStatus === 'Promoted' && candidate.priorGradeLevel === 'Grade 12')) {
             continue
           }
-          const existingCandidate = candidatesById.get(id)
+          const existingCandidate = markedCandidatesById.get(id)
           candidatesById.set(id, existingCandidate
             ? {
-              ...candidate,
               ...existingCandidate,
+              ...candidate,
               priorGradeLevel: candidate.priorGradeLevel || existingCandidate.priorGradeLevel,
               lastYearSection: candidate.lastYearSection || existingCandidate.lastYearSection,
             }
@@ -907,37 +973,16 @@ export async function checkInRegistrarStudent(req, res, next) {
 
     let progression = null
     let promotedFromYearId = student.promotedFromYearId
-    const isMarkedForCheckIn = ['pending check-in', 'pending re-enrollment']
-      .includes(String(student.sectionStatus || '').trim().toLowerCase())
-      && Boolean(student.promotedFromYearId)
-      && ['Promoted', 'Retained'].includes(
-        getReEnrollmentProgression(student).promotionStatus
+    const previousYear = await getPreviousAcademicYear(connection, schoolId, period)
+    const priorDecision = previousYear?.termId
+      ? await getPriorYearPromotionDecision(
+        connection, schoolId, previousYear, student.studentId
       )
-    if (isMarkedForCheckIn) {
-      progression = getReEnrollmentProgression(student)
-      if (Number(student.promotedFromYearId) === Number(period.academicYearId)) {
-        const previousYear = await getPreviousAcademicYear(connection, schoolId, period)
-        const priorDecision = previousYear?.termId
-          ? await getPriorYearPromotionDecision(
-            connection, schoolId, previousYear, student.studentId
-          )
-          : null
-        if (!priorDecision || priorDecision.promotionStatus !== progression.promotionStatus) {
-          progression = null
-        } else {
-          progression = priorDecision
-          promotedFromYearId = null
-        }
-      }
-    } else {
-      const previousYear = await getPreviousAcademicYear(connection, schoolId, period)
-      const priorDecision = previousYear
-        ? await getPriorYearPromotionDecision(connection, schoolId, previousYear, student.studentId)
-        : null
-      if (priorDecision) {
-        progression = priorDecision
-        promotedFromYearId = previousYear.id
-      }
+      : null
+    if (priorDecision) {
+      progression = priorDecision
+      promotedFromYearId = Number(previousYear.id) === Number(period.academicYearId)
+        ? null : previousYear.id
     }
     if (!progression || !progression.targetGradeLevel
       || (progression.promotionStatus === 'Promoted' && !nextGradeByGrade[progression.priorGradeLevel])) {

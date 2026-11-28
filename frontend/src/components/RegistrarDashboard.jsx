@@ -1,5 +1,5 @@
 import React from 'react'
-import { CalendarDays, ClipboardCheck, FileText, Users } from 'lucide-react'
+import { CalendarDays, ClipboardCheck, FileText, Printer, Users } from 'lucide-react'
 import { useAcademicContext } from '../contexts/AcademicContext.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 
@@ -9,6 +9,7 @@ const registrarActions = [
   { task: 'section-allocation', label: 'Student Section Allocation', description: 'Assign students to their grade sections.', icon: Users },
   { task: 'transcripts', label: 'Grade 9–12 Transcripts', description: 'Retrieve and review archived transcripts.', icon: FileText },
   { task: 'section-results', label: 'Submitted Section Results', description: 'Review results submitted for publication.', icon: ClipboardCheck },
+  { task: 'year-card-search', label: 'Print Any Year Card', description: 'Search approved or archived results by year, grade, section, student name, or ID and print combined report cards.', icon: Printer },
 ]
 
 export default function RegistrarDashboard({ onNavigate }) {

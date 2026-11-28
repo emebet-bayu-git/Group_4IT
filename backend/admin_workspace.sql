@@ -1,5 +1,7 @@
 USE school_sims_db;
 
+ALTER TABLE teacher_class_assignments MODIFY COLUMN teacher_id INT NULL;
+
 DROP PROCEDURE IF EXISTS add_column_if_missing;
 DELIMITER //
 CREATE PROCEDURE add_column_if_missing(
@@ -355,6 +357,14 @@ CREATE TABLE IF NOT EXISTS section_subject_teachers (
 
 ALTER TABLE section_subject_teachers MODIFY COLUMN teacher_id INT NULL;
 
+UPDATE school_grade_curriculum
+SET weekly_periods = CASE WHEN weekly_periods < 1 THEN 1 ELSE 7 END
+WHERE weekly_periods < 1 OR weekly_periods > 7;
+
+UPDATE section_subject_teachers
+SET weekly_periods = CASE WHEN weekly_periods < 1 THEN 1 ELSE 7 END
+WHERE weekly_periods < 1 OR weekly_periods > 7;
+
 INSERT IGNORE INTO school_academic_settings (school_id)
 SELECT id FROM schools;
 
@@ -391,13 +401,12 @@ WHERE (
 
 INSERT IGNORE INTO section_subject_teachers
   (school_id, academic_year_id, section_id, subject_id, teacher_id, weekly_periods)
-SELECT assignment.school_id, COALESCE(section.academic_year_id, year.id),
+SELECT assignment.school_id, section.academic_year_id,
        assignment.section_id, assignment.subject_id, MIN(assignment.teacher_id),
        COALESCE(curriculum.weekly_periods, 4)
 FROM teacher_subject_assignments assignment
 JOIN school_sections section ON section.id = assignment.section_id
   AND section.school_id = assignment.school_id
-JOIN academic_years year ON year.school_id = assignment.school_id AND year.is_active = TRUE
 JOIN school_grade_curriculum curriculum
   ON curriculum.school_id = assignment.school_id
   AND curriculum.grade_level = section.grade_level
@@ -406,9 +415,12 @@ JOIN school_grade_curriculum curriculum
     WHEN section.grade_level IN ('Grade 11', 'Grade 12') THEN section.stream
     ELSE 'General'
   END
-WHERE section.grade_level IN ('Grade 9', 'Grade 10')
-   OR section.stream IN ('Natural Science', 'Social Science')
-GROUP BY assignment.school_id, COALESCE(section.academic_year_id, year.id),
+WHERE section.academic_year_id IS NOT NULL
+    AND (
+      section.grade_level IN ('Grade 9', 'Grade 10')
+      OR section.stream IN ('Natural Science', 'Social Science')
+    )
+GROUP BY assignment.school_id, section.academic_year_id,
          assignment.section_id, assignment.subject_id, curriculum.weekly_periods;
 
 DELETE assignment

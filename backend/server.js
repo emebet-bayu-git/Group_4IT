@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { pool } from './config/db.js'
 import { ensureAuthenticationSchema } from './config/ensureAuthenticationSchema.js'
 import { ensureAdminWorkspaceSchema } from './config/ensureAdminWorkspaceSchema.js'
+import { ensureSchemaSync } from './config/ensureSchemaSync.js'
 import { ensureLocalDefaultAdmin } from './config/ensureLocalDefaultAdmin.js'
 import { isSystemAdminReadRouteAvailableDuringStartup } from './utils/workspaceReadiness.js'
 import authRoutes from './routes/authRoutes.js'
@@ -84,6 +85,7 @@ async function initializeDatabase() {
 
   try {
     await ensureAdminWorkspaceSchema()
+    await ensureSchemaSync()
     workspaceReady = true
     console.log('SIMS admin workspace schema is ready.')
   } catch (error) {

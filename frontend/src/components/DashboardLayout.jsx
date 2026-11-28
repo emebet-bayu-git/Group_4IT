@@ -20,6 +20,7 @@ import {
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
+  Printer,
   School,
   Settings,
   Users,
@@ -59,6 +60,7 @@ export const dashboardMenuByRole = {
     { id: 'section-allocation', label: 'Student Section Allocation', icon: Users },
     { id: 'transcripts', label: 'Grade 9–12 Transcripts', icon: FileText },
     { id: 'section-results', label: 'Submitted Section Results', icon: ClipboardCheck },
+    { id: 'year-card-search', label: 'Print Any Year Card', icon: Printer },
   ],
   Teacher: [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },

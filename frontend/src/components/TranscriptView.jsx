@@ -280,9 +280,9 @@ export default function TranscriptView({ onBack, registrarMode = false }) {
   const { t } = useTranslation()
   const school = useSchoolProfile()
   const [requestedId, setRequestedId] = useState('')
-  const [requestedAcademicYearId, setRequestedAcademicYearId] = useState('')
+  const [requestedAcademicYear, setRequestedAcademicYear] = useState('')
   const [academicYears, setAcademicYears] = useState([])
-  const [selectedAcademicYearId, setSelectedAcademicYearId] = useState('')
+  const [selectedAcademicYear, setSelectedAcademicYear] = useState('')
   const [studentSearch, setStudentSearch] = useState('')
   const [students, setStudents] = useState([])
   const [studentSearchLoading, setStudentSearchLoading] = useState(false)
@@ -301,7 +301,7 @@ export default function TranscriptView({ onBack, registrarMode = false }) {
     setStudentSearchLoading(Boolean(name))
     const timeout = window.setTimeout(async () => {
       const params = {}
-      if (selectedAcademicYearId) params.academicYearId = selectedAcademicYearId
+      if (selectedAcademicYear) params.academicYear = selectedAcademicYear
       if (name) params.name = name
       try {
         const { data } = await axios.get('/api/registrar/transcripts/search', {
@@ -311,8 +311,8 @@ export default function TranscriptView({ onBack, registrarMode = false }) {
         if (!active) return
         const availableYears = Array.isArray(data?.academicYears) ? data.academicYears : []
         setAcademicYears(availableYears)
-        if (!selectedAcademicYearId && availableYears.length) {
-          setSelectedAcademicYearId(String(availableYears[0].id))
+        if (!academicYears.length && !selectedAcademicYear && availableYears.length) {
+          setSelectedAcademicYear(String(availableYears[0].id))
         }
         setStudents(name && Array.isArray(data?.students) ? data.students : [])
       } catch (error) {
@@ -327,7 +327,7 @@ export default function TranscriptView({ onBack, registrarMode = false }) {
       active = false
       window.clearTimeout(timeout)
     }
-  }, [registrarMode, selectedAcademicYearId, studentSearch, t])
+  }, [registrarMode, academicYears.length, selectedAcademicYear, studentSearch, t])
 
   useEffect(() => {
     let active = true
@@ -345,8 +345,8 @@ export default function TranscriptView({ onBack, registrarMode = false }) {
     setLoading(true)
     axios.get(url, {
       headers: { Authorization: 'Bearer ' + readSessionToken() },
-      ...(registrarMode && requestedAcademicYearId
-        ? { params: { academicYearId: requestedAcademicYearId } }
+      ...(registrarMode && requestedAcademicYear
+        ? { params: { academicYear: requestedAcademicYear } }
         : {}),
     })
       .then(({ data }) => {
@@ -370,7 +370,7 @@ export default function TranscriptView({ onBack, registrarMode = false }) {
       })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [requestedId, requestedAcademicYearId, registrarMode])
+  }, [requestedId, requestedAcademicYear, registrarMode])
 
   const toggle = (key) => setOpenPeriods((current) => current.includes(key)
     ? current.filter((item) => item !== key) : [...current, key])
@@ -472,11 +472,11 @@ export default function TranscriptView({ onBack, registrarMode = false }) {
         event.preventDefault()
         setAccessError('')
         setRequestedId(selectedStudentId)
-        setRequestedAcademicYearId(selectedAcademicYearId)
+        setRequestedAcademicYear(selectedAcademicYear)
       }}>
         <label className="block text-sm font-medium text-slate-700">{t('End of academic year')}
-          <select value={selectedAcademicYearId} onChange={(event) => {
-            setSelectedAcademicYearId(event.target.value)
+          <select value={selectedAcademicYear} onChange={(event) => {
+            setSelectedAcademicYear(event.target.value)
             setSelectedStudentId('')
             setStudents([])
             setRequestedId('')
@@ -486,7 +486,7 @@ export default function TranscriptView({ onBack, registrarMode = false }) {
             setTranscriptSchool(null)
             setAccessError('')
           }} className="mt-1 h-10 rounded-md border border-slate-300 px-3">
-            <option value="">{t('Select an academic year')}</option>
+            <option value="">{t('All academic years')}</option>
             {academicYears.map((year) => <option key={year.id} value={year.id}>{year.name}</option>)}
           </select>
         </label>
@@ -557,7 +557,7 @@ export default function TranscriptView({ onBack, registrarMode = false }) {
             <div className="mt-4 grid grid-cols-1 gap-3 border border-slate-300 p-4 text-sm sm:grid-cols-3">
               <div><p className="text-xs text-slate-500">{t('Student name')}</p><p className="mt-1 font-bold">{latest.studentName}</p></div>
               <div><p className="text-xs text-slate-500">{t('Student ID')}</p><p className="mt-1 font-bold">{latest.studentNumber}</p></div>
-              <div><p className="text-xs text-slate-500">{t('Transcript through academic year')}</p><p className="mt-1 font-bold">{academicYears.find((year) => String(year.id) === requestedAcademicYearId)?.name || latest.academicYear}</p></div>
+              <div><p className="text-xs text-slate-500">{t('Transcript through academic year')}</p><p className="mt-1 font-bold">{academicYears.find((year) => String(year.id) === requestedAcademicYear)?.name || latest.academicYear}</p></div>
               {transcriptStudent?.photoUrl && <div><p className="text-xs text-slate-500">{t('Student photo')}</p><img src={transcriptStudent.photoUrl} alt={t('Student photo')} className="mt-1 h-20 w-16 object-cover" /></div>}
               <div><p className="text-xs text-slate-500">{t('Sex / Age')}</p><p className="mt-1 font-bold">{[transcriptStudent?.sex, getStudentAge(transcriptStudent?.dateOfBirth)].filter(Boolean).join(' / ') || '—'}</p></div>
               <div><p className="text-xs text-slate-500">{t('Admission date')}</p><p className="mt-1 font-bold">{transcriptStudent?.admissionDate ? formatEthiopianDate(transcriptStudent.admissionDate) : '—'}</p></div>

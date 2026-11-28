@@ -228,6 +228,8 @@ export default function DashboardPage({ user, onLogout, onUserUpdated, onRoleCha
       content = <TranscriptView onBack={() => navigateTask('overview')} registrarMode />
     } else if (currentTask === 'section-results') {
       content = <RegistrarResultsView />
+    } else if (currentTask === 'year-card-search') {
+      content = <RegistrarResultsView reportCardsMode />
     }
   } else if (role === 'Teacher') {
     if (currentTask === 'overview') {

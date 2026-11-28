@@ -123,11 +123,17 @@ export default function SectionAllocationView() {
         ...(mode === 'manual' ? { sectionId: Number(targetSection), studentIds: selectedIds } : {}),
       }
       const { data } = await axios.post('/api/registrar/assign-sections', payload, authConfig())
-      toast.success(t('Successfully allocated {count} students to sections in {grade}.', { count: data.assigned, grade: t(grade) }))
       setAllocationPreview(null)
+      setSelectedIds([])
       await load()
+      toast.success(t('Successfully allocated {count} students to sections in {grade}.', {
+        count: data.assigned,
+        grade: t(grade),
+      }), { id: 'section-allocation-confirm' })
     } catch (error) {
-      toast.error(t(error.response?.data?.message || 'Unable to assign students to sections.'))
+      toast.error(t(error.response?.data?.message || 'Unable to assign students to sections.'), {
+        id: 'section-allocation-confirm',
+      })
     } finally {
       setBusy(false)
     }

@@ -610,6 +610,7 @@ export async function ensureAdminWorkspaceSchema() {
     CONSTRAINT fk_teacher_assignment_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
     CONSTRAINT fk_teacher_assignment_section FOREIGN KEY (section_id) REFERENCES school_sections(id) ON DELETE CASCADE
   )`)
+  await ensureNullableColumn('teacher_class_assignments', 'teacher_id', 'INT NULL')
   const [usernameIndex] = await pool.execute(
     `SELECT 1 FROM information_schema.statistics
      WHERE table_schema = DATABASE() AND table_name = 'users'
@@ -696,6 +697,16 @@ export async function ensureAdminWorkspaceSchema() {
     CONSTRAINT fk_section_subject_teacher_user FOREIGN KEY (teacher_id) REFERENCES users(id) ON DELETE CASCADE
   )`)
   await ensureNullableColumn('section_subject_teachers', 'teacher_id', 'INT NULL')
+  await pool.query(
+    `UPDATE school_grade_curriculum
+     SET weekly_periods = CASE WHEN weekly_periods < 1 THEN 1 ELSE 7 END
+     WHERE weekly_periods < 1 OR weekly_periods > 7`
+  )
+  await pool.query(
+    `UPDATE section_subject_teachers
+     SET weekly_periods = CASE WHEN weekly_periods < 1 THEN 1 ELSE 7 END
+     WHERE weekly_periods < 1 OR weekly_periods > 7`
+  )
   await pool.query(`CREATE TABLE IF NOT EXISTS teacher_subject_assignments (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     teacher_id INT NOT NULL,
@@ -789,13 +800,12 @@ export async function ensureAdminWorkspaceSchema() {
   await pool.query(
     `INSERT IGNORE INTO section_subject_teachers
        (school_id, academic_year_id, section_id, subject_id, teacher_id, weekly_periods)
-     SELECT assignment.school_id, COALESCE(section.academic_year_id, year.id),
+    SELECT assignment.school_id, section.academic_year_id,
             assignment.section_id, assignment.subject_id, MIN(assignment.teacher_id),
             COALESCE(curriculum.weekly_periods, 4)
      FROM teacher_subject_assignments assignment
      JOIN school_sections section ON section.id = assignment.section_id
        AND section.school_id = assignment.school_id
-     JOIN academic_years year ON year.school_id = assignment.school_id AND year.is_active = TRUE
      JOIN school_grade_curriculum curriculum
        ON curriculum.school_id = assignment.school_id
        AND curriculum.grade_level = section.grade_level
@@ -804,9 +814,11 @@ export async function ensureAdminWorkspaceSchema() {
          WHEN section.grade_level IN ('Grade 11', 'Grade 12') THEN section.stream
          ELSE 'General'
        END
-     WHERE section.grade_level IN ('Grade 9', 'Grade 10')
+     WHERE section.academic_year_id IS NOT NULL
+       AND (section.grade_level IN ('Grade 9', 'Grade 10')
         OR section.stream IN ('Natural Science', 'Social Science')
-     GROUP BY assignment.school_id, COALESCE(section.academic_year_id, year.id),
+       )
+     GROUP BY assignment.school_id, section.academic_year_id,
               assignment.section_id, assignment.subject_id, curriculum.weekly_periods`
   )
   await pool.query(
