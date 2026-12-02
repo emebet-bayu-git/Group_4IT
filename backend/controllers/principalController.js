@@ -9,7 +9,12 @@ import {
 const normalizeGradeSql = (expression) =>
   `REPLACE(REPLACE(UPPER(TRIM(${expression})), 'GRADE', ''), ' ', '')`
 
-async function getPrincipalSchoolId(userId) {
+async function getPrincipalSchoolId(user) {
+  const actingSchoolId = Number(user?.schoolId)
+  if (user?.hasActingPrincipalAuthority
+    && Number.isSafeInteger(actingSchoolId) && actingSchoolId > 0) {
+    return actingSchoolId
+  }
   const [[principal]] = await pool.execute(
     `SELECT school_id AS schoolId
      FROM users
@@ -20,14 +25,14 @@ async function getPrincipalSchoolId(userId) {
            AND assignedRole.role = 'Principal' AND assignedRole.is_active = TRUE
        ))
      LIMIT 1`,
-    [userId]
+    [user?.id]
   )
   return principal?.schoolId || null
 }
 
 export async function getPrincipalWorkspaceOverview(req, res, next) {
   try {
-    const schoolId = await getPrincipalSchoolId(req.user.id)
+    const schoolId = await getPrincipalSchoolId(req.user)
     if (!schoolId) {
       return res.status(403).json({ message: 'Your Principal account is not assigned to a school.' })
     }
@@ -38,11 +43,12 @@ export async function getPrincipalWorkspaceOverview(req, res, next) {
               account.student_number AS studentNumber, account.role,
               account.is_active AS isActive
        FROM users account
-       WHERE account.school_id = ?
+       WHERE (account.school_id = ?
           OR EXISTS (
             SELECT 1 FROM school_admin_assignments membership
             WHERE membership.user_id = account.id AND membership.school_id = ?
-          )
+          ))
+         AND account.role <> 'School Admin'
        ORDER BY account.role, account.full_name, account.id`,
       [schoolId, schoolId]
     )
@@ -365,7 +371,7 @@ async function getSemesterPromotionStudents(schoolId, semesterMode) {
 
 export async function getPrincipalPromotionStatus(req, res, next) {
   try {
-    const schoolId = await getPrincipalSchoolId(req.user.id)
+    const schoolId = await getPrincipalSchoolId(req.user)
     if (!schoolId) {
       return res.status(403).json({ message: 'Your Principal account is not assigned to a school.' })
     }

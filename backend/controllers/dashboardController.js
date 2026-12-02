@@ -10,12 +10,18 @@ import { DEFAULT_TEMPORARY_PASSWORD } from '../utils/accountDefaults.js'
 import { getAcademicPeriodWorkflowState } from '../utils/academicPeriodWorkflow.js'
 import { getActiveAcademicPeriod } from '../utils/activeAcademicPeriod.js'
 import { recordActivity } from '../utils/activityLog.js'
+import { hasActingPrincipalAuthority } from './resultApprovalController.js'
 import { getCurrentYearSectionAssignments } from '../utils/currentYearSectionAssignments.js'
 import {
   selectAcademicSemester,
-  selectPreviousAcademicYear,
-  selectPriorSemesterTwoTerm,
+  selectPreviousArchivedAcademicYear,
+  selectPreviousAcademicYearPeriod,
 } from '../utils/reEnrollmentAcademicPeriod.js'
+import {
+  getArchivedReEnrollmentProgression,
+  getReEnrollmentProgression,
+  nextGradeByGrade,
+} from '../utils/reEnrollmentProgression.js'
 import { evaluateAnnualPromotion } from '../../shared/promotionRules.js'
 
 const studentPhotoDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../uploads/students')
@@ -132,24 +138,6 @@ function hasConfirmedCurrentYearCheckIn(student, period) {
     || Number(student?.promotedFromYearId) !== Number(period?.academicYearId))
 }
 
-const nextGradeByGrade = { 'Grade 9': 'Grade 10', 'Grade 10': 'Grade 11', 'Grade 11': 'Grade 12' }
-const priorGradeByGrade = Object.fromEntries(
-  Object.entries(nextGradeByGrade).map(([grade, nextGrade]) => [nextGrade, grade])
-)
-
-function getReEnrollmentProgression(student) {
-  const academicStatus = String(student.academicStatus || '')
-  const normalizedAcademicStatus = academicStatus.toLowerCase()
-  const promotionStatus = student.promotionStatus
-    || (normalizedAcademicStatus.startsWith('promoted to ') ? 'Promoted'
-      : normalizedAcademicStatus.startsWith('repeating grade ') ? 'Retained' : null)
-  const targetGradeLevel = student.targetGradeLevel || student.gradeLevel
-  const priorGradeLevel = student.priorGradeLevel
-    || (promotionStatus === 'Promoted' ? priorGradeByGrade[targetGradeLevel] : targetGradeLevel)
-    || student.gradeLevel
-  return { ...student, priorGradeLevel, targetGradeLevel, promotionStatus }
-}
-
 async function getPreviousAcademicYear(executor, schoolId, period) {
   const [periodColumns] = await executor.execute(
     `SELECT LOWER(CONVERT(table_name USING utf8mb4)) COLLATE utf8mb4_unicode_ci AS tableName,
@@ -180,7 +168,6 @@ async function getPreviousAcademicYear(executor, schoolId, period) {
      ORDER BY start_date DESC, id DESC`,
     [schoolId]
   )
-  const year = selectPreviousAcademicYear(years, period)
   const semesterNumberColumn = termColumns.has('semester_number')
     ? ', term.semester_number AS semesterNumber' : ''
   const [terms] = await executor.execute(
@@ -195,44 +182,37 @@ async function getPreviousAcademicYear(executor, schoolId, period) {
      ORDER BY term.start_date, term.id`,
     [schoolId]
   )
-  const yearTerms = year
-    ? terms.filter((term) => Number(term.academicYearId) === Number(year.id))
-    : []
-  const semesterOne = selectAcademicSemester(yearTerms, 1)
-  const semesterTwo = selectAcademicSemester(yearTerms, 2)
-  if (semesterTwo) {
-    return {
-      ...year,
-      id: Number(year.id),
-      semesterOneTermId: semesterOne ? Number(semesterOne.id) : null,
-      termId: Number(semesterTwo.id),
-      semesterTwoStartDate: semesterTwo.startDate,
-    }
-  }
-  const priorSemesterTwo = selectPriorSemesterTwoTerm(terms, period?.termId)
-  if (!priorSemesterTwo) {
-    return year
-      ? { ...year, id: Number(year.id), semesterOneTermId: null, termId: null, semesterTwoStartDate: null }
-      : null
-  }
-  const sourceYear = years.find(
-    (candidate) => Number(candidate.id) === Number(priorSemesterTwo.academicYearId)
+  const academicYearPeriod = selectPreviousAcademicYearPeriod(years, terms, period)
+  if (academicYearPeriod?.termId) return academicYearPeriod
+
+  const [archivedTerms] = await executor.execute(
+    `SELECT academic_year AS academicYear, academic_year_id AS academicYearId,
+            term_id AS termId, semester
+     FROM permanent_academic_records
+     WHERE school_id = ?
+     GROUP BY academic_year, academic_year_id, term_id, semester
+     ORDER BY academic_year, term_id`,
+    [schoolId]
   )
-  const sourceYearTerms = terms.filter(
-    (term) => Number(term.academicYearId) === Number(priorSemesterTwo.academicYearId)
+  const archivedYear = selectPreviousArchivedAcademicYear(
+    archivedTerms.map((term) => ({
+      name: term.academicYear,
+      academicYearId: Number(term.academicYearId),
+    })),
+    period
   )
-  const earlierSemesterOne = selectAcademicSemester(sourceYearTerms, 1)
-  const semesterOneTermId = earlierSemesterOne
-    && new Date(earlierSemesterOne.startDate).getTime() < new Date(priorSemesterTwo.startDate).getTime()
-    ? Number(earlierSemesterOne.id)
-    : null
+  if (!archivedYear) return academicYearPeriod
+  const archivedYearTerms = archivedTerms
+    .filter((term) => term.academicYear === archivedYear.name)
+    .map((term) => ({ id: Number(term.termId), name: term.semester }))
+  const semesterOne = selectAcademicSemester(archivedYearTerms, 1)
+  const semesterTwo = selectAcademicSemester(archivedYearTerms, 2)
   return {
-    ...(sourceYear || {}),
-    id: Number(priorSemesterTwo.academicYearId),
-    name: sourceYear?.name ?? priorSemesterTwo.academicYear,
-    semesterOneTermId,
-    termId: Number(priorSemesterTwo.id),
-    semesterTwoStartDate: priorSemesterTwo.startDate,
+    ...archivedYear,
+    id: Number(archivedYear.academicYearId),
+    semesterOneTermId: semesterOne ? Number(semesterOne.id) : null,
+    termId: semesterTwo ? Number(semesterTwo.id) : null,
+    semesterTwoStartDate: null,
   }
 }
 
@@ -256,8 +236,16 @@ async function getPriorYearPromotionDecisions(executor, schoolId, previousYear) 
       AND submission.school_id = summary.school_id
       AND ${finalizedSubmissionStatusSql()}
      WHERE summary.school_id = ? AND summary.academic_year_id = ?
-       AND summary.term_id = ?`,
-    [schoolId, previousYear.id, previousYear.termId]
+       AND summary.term_id = ?
+       AND EXISTS (
+         SELECT 1 FROM permanent_academic_records archived
+         WHERE archived.school_id = summary.school_id
+           AND archived.student_id = summary.student_id
+           AND archived.source_submission_id = summary.submission_id
+           AND ${collatedTextSql('archived.academic_year')}
+             = ${collatedTextSql('?')}
+       )`,
+    [schoolId, previousYear.id, previousYear.termId, previousYear.name]
   )
   const [archivedMarks] = await executor.execute(
     `SELECT record.student_id AS studentId,
@@ -275,9 +263,11 @@ async function getPriorYearPromotionDecisions(executor, schoolId, previousYear) 
       AND ${normalizedTextSql('subject.name')} = ${normalizedTextSql('record.subject')}
      WHERE record.school_id = ? AND record.academic_year_id = ?
        AND record.term_id IN (?, ?)
+       AND ${collatedTextSql('record.academic_year')} = ${collatedTextSql('?')}
      GROUP BY record.student_id, record.term_id,
               ${normalizedGradeSql('record.grade_level')}, subject.id`,
-    [schoolId, previousYear.id, previousYear.semesterOneTermId, previousYear.termId]
+    [schoolId, previousYear.id, previousYear.semesterOneTermId,
+      previousYear.termId, previousYear.name]
   )
   const decisions = new Map()
   for (const summary of summaries) {
@@ -721,6 +711,7 @@ export async function listRegistrarReEnrollment(req, res, next) {
         .map(getReEnrollmentProgression)
         .map((student) => [Number(student.id), student]))
       const candidatesById = new Map()
+      const priorYearStudentsByUserId = new Map()
 
       previousYear = await getPreviousAcademicYear(pool, schoolId, period)
       if (previousYear?.termId) {
@@ -774,13 +765,21 @@ export async function listRegistrarReEnrollment(req, res, next) {
              AND account.is_active = TRUE
            WHERE summary.school_id = ? AND summary.academic_year_id = ?
              AND summary.term_id = ?
+             AND EXISTS (
+               SELECT 1 FROM permanent_academic_records archived
+               WHERE archived.school_id = summary.school_id
+                 AND archived.student_id = summary.student_id
+                 AND archived.source_submission_id = summary.submission_id
+                 AND ${collatedTextSql('archived.academic_year')}
+                   = ${collatedTextSql('?')}
+             )
              AND ${normalizedPriorGrade}
                IN ('Grade 9', 'Grade 10', 'Grade 11', 'Grade 12')
              AND ${collatedTextSql('student.status')} IN ('Active', 'Unassigned')
              AND COALESCE(${collatedTextSql('student.academic_status')}, '') NOT IN ('Transferred', 'Withdrawn')
            ORDER BY ${normalizedPriorGrade}, student.full_name, student.user_id`,
           [previousYear.name, previousYear.id, period.academicYearId, period.academicYearId,
-            schoolId, previousYear.id, previousYear.termId]
+            schoolId, previousYear.id, previousYear.termId, previousYear.name]
         )
         const [archivedStudents] = await pool.execute(
           `SELECT DISTINCT student.user_id AS id, student.id AS studentId,
@@ -815,12 +814,13 @@ export async function listRegistrarReEnrollment(req, res, next) {
              AND account.is_active = TRUE
            WHERE record.school_id = ? AND record.academic_year_id = ?
              AND record.term_id = ?
+             AND ${collatedTextSql('record.academic_year')} = ${collatedTextSql('?')}
              AND ${normalizedGradeSql('record.grade_level')}
                IN ('Grade 9', 'Grade 10', 'Grade 11', 'Grade 12')
              AND ${collatedTextSql('student.status')} IN ('Active', 'Unassigned')
              AND COALESCE(${collatedTextSql('student.academic_status')}, '') NOT IN ('Transferred', 'Withdrawn')`,
           [previousYear.name, previousYear.id, period.academicYearId, period.academicYearId,
-            schoolId, previousYear.id, previousYear.termId]
+            schoolId, previousYear.id, previousYear.termId, previousYear.name]
         )
         const priorCandidatesByStudentId = new Map(
           priorYearStudents.map((student) => [Number(student.studentId), student])
@@ -831,6 +831,9 @@ export async function listRegistrarReEnrollment(req, res, next) {
           }
         }
         const priorCandidates = [...priorCandidatesByStudentId.values()]
+        for (const student of priorCandidates) {
+          priorYearStudentsByUserId.set(Number(student.id), student)
+        }
         const priorYearDecisions = await getPriorYearPromotionDecisions(
           pool, schoolId, previousYear
         )
@@ -859,6 +862,19 @@ export async function listRegistrarReEnrollment(req, res, next) {
             }
             : candidate)
         }
+      }
+      for (const student of markedCandidatesById.values()) {
+        const id = Number(student.id)
+        if (candidatesById.has(id)) continue
+        const progression = getArchivedReEnrollmentProgression(student, previousYear?.id)
+        if (!progression) continue
+        const priorYearRecord = priorYearStudentsByUserId.get(id)
+        candidatesById.set(id, {
+          ...progression,
+          previousAcademicYear: previousYear.name,
+          priorYearAverage: priorYearRecord?.priorYearAverage ?? null,
+          lastYearSection: priorYearRecord?.lastYearSection ?? null,
+        })
       }
       const allStudents = [...candidatesById.values()].sort((left, right) => (
         studentGrades.indexOf(left.priorGradeLevel) - studentGrades.indexOf(right.priorGradeLevel)
@@ -983,9 +999,12 @@ export async function checkInRegistrarStudent(req, res, next) {
       progression = priorDecision
       promotedFromYearId = Number(previousYear.id) === Number(period.academicYearId)
         ? null : previousYear.id
+    } else {
+      progression = getArchivedReEnrollmentProgression(student, previousYear?.id)
+      if (progression) promotedFromYearId = previousYear.id
     }
-    if (!progression || !progression.targetGradeLevel
-      || (progression.promotionStatus === 'Promoted' && !nextGradeByGrade[progression.priorGradeLevel])) {
+    if (!progression?.targetGradeLevel
+      || !['Promoted', 'Retained'].includes(progression.promotionStatus)) {
       await connection.rollback()
       return res.status(409).json({ message: 'This student is not awaiting check-in based on a published prior-year promotion decision.' })
     }
@@ -1526,8 +1545,9 @@ export async function assignRegistrarSections(req, res, next) {
            FROM school_sections section
            WHERE section.school_id = ?
              AND ${collatedTextSql('section.grade_level')} = ${collatedTextSql('?')}
-             AND section.academic_year_id = ? FOR UPDATE`,
-          [schoolId, grade, period.academicYearId]
+             AND section.academic_year_id = ?
+             AND section.academic_year_label = ? FOR UPDATE`,
+          [schoolId, grade, period.academicYearId, period.academicYear]
         )
         const usedNames = new Set(existingSectionNames.map(({ sectionName }) => sectionName.toLowerCase()))
         let suffixIndex = 0
@@ -1537,9 +1557,11 @@ export async function assignRegistrarSections(req, res, next) {
           if (usedNames.has(sectionName.toLowerCase())) continue
           const [result] = await connection.execute(
             `INSERT INTO school_sections
-               (grade_level, section_name, is_active, school_id, academic_year_id, academic_term_id)
-             VALUES (?, ?, TRUE, ?, ?, ?)`,
-            [grade, sectionName, schoolId, period.academicYearId, period.termId]
+               (grade_level, section_name, is_active, school_id, academic_year_id,
+                academic_year_label, academic_term_id)
+             VALUES (?, ?, TRUE, ?, ?, ?, ?)`,
+            [grade, sectionName, schoolId, period.academicYearId,
+              period.academicYear, period.termId]
           )
           const section = { id: Number(result.insertId), sectionName }
           activeSections.push({ ...section, assigned: 0 })
@@ -2400,7 +2422,11 @@ export async function getPublicSchoolProfile(_req, res, next) {
     const [rows] = await pool.execute(
       `SELECT setting_key AS settingKey, setting_value AS settingValue
        FROM school_settings
-       WHERE setting_key IN ('school_id', 'school_name', 'region', 'zone', 'wereda', 'logo_path', 'stamp_path')`
+       WHERE setting_key IN (
+         'school_id', 'school_name', 'region', 'zone', 'wereda', 'logo_path', 'stamp_path',
+         'principal_signature_url', 'vice_principal_signature_url',
+         'registrar_signature_url', 'teacher_signature_url'
+       )`
     )
     res.json(Object.fromEntries(rows.map((row) => [row.settingKey, row.settingValue])))
   } catch (error) { next(error) }
@@ -2411,9 +2437,14 @@ export async function getWorkspaceAcademicPeriod(req, res, next) {
     const schoolId = await getAccountSchoolId(req.user.id)
     if (!schoolId) return res.status(403).json({ message: 'Your account is not assigned to a school.' })
     const period = await getCurrentAcademicPeriod(pool, schoolId)
-    res.json(period
-      ? { academicYear: period.academicYear, semester: period.semester }
-      : null)
+    const actingPrincipalAuthority = req.user.role === 'Vice Principal'
+      ? await hasActingPrincipalAuthority(pool, schoolId, req.user.id)
+      : false
+    res.json({
+      academicYear: period?.academicYear ?? null,
+      semester: period?.semester ?? null,
+      hasActingPrincipalAuthority: actingPrincipalAuthority,
+    })
   } catch (error) { next(error) }
 }
 

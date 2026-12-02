@@ -19,6 +19,9 @@ export default function ResultApprovalDelegationPanel() {
   const [endsAt, setEndsAt] = useState('')
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
+  const visibleDelegations = (data?.delegations || []).filter(
+    (delegation) => String(delegation.status || '').toLowerCase() !== 'revoked'
+  )
 
   const load = async () => {
     setLoading(true)
@@ -107,7 +110,7 @@ export default function ResultApprovalDelegationPanel() {
         <button type="submit" disabled={loading || busy || !vicePrincipalId} className="h-10 rounded-md bg-primary-800 px-4 text-sm font-semibold text-white disabled:opacity-50">{busy ? t('Saving…') : t('Grant authority')}</button>
       </form>
 
-      {data?.delegations?.length > 0 && <div className="overflow-x-auto">
+      {visibleDelegations.length > 0 && <div className="overflow-x-auto">
         <table className="w-full min-w-[560px] text-left text-sm">
           <thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr>
             <th className="px-3 py-2">{t('Vice Principal')}</th>
@@ -115,7 +118,7 @@ export default function ResultApprovalDelegationPanel() {
             <th className="px-3 py-2">{t('Period')}</th>
             <th className="px-3 py-2">{t('Status')}</th>
           </tr></thead>
-          <tbody className="divide-y divide-slate-100">{data.delegations.map((delegation) => <tr key={delegation.id}>
+          <tbody className="divide-y divide-slate-100">{visibleDelegations.map((delegation) => <tr key={delegation.id}>
             <td className="px-3 py-2 font-medium">{delegation.vicePrincipalName}</td>
             <td className="px-3 py-2">{delegation.delegatedByName} · {t(delegation.delegatedByRole)}
               {delegation.revokedByName && <p className="mt-1 text-xs text-slate-500">{t('Revoked by {name}', { name: delegation.revokedByName })} · {formatDate(delegation.revokedAt)}</p>}

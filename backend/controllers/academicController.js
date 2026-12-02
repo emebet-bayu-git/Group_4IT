@@ -1,4 +1,5 @@
 import { pool } from '../config/db.js'
+import { hasActingPrincipalAuthority } from './resultApprovalController.js'
 import {
   getAcademicPeriodHint,
   getActiveAcademicPeriod as resolveActiveAcademicPeriod,
@@ -233,6 +234,9 @@ export async function getActiveAcademicPeriod(req, res, next) {
     const period = await resolveActiveAcademicPeriod(
       pool, schoolId, getAcademicPeriodHint(req), { requireTerm: false }
     )
+    const actingPrincipalAuthority = req.user.role === 'Vice Principal'
+      ? await hasActingPrincipalAuthority(pool, schoolId, req.user.id)
+      : false
     return res.json({
       schoolId: school.schoolId,
       schoolName: school.schoolName,
@@ -242,6 +246,7 @@ export async function getActiveAcademicPeriod(req, res, next) {
       semester: formatSemesterName(period?.semester),
       yearStartDate: period?.yearStartDate ?? null,
       yearEndDate: period?.yearEndDate ?? null,
+      hasActingPrincipalAuthority: actingPrincipalAuthority,
     })
   } catch (error) {
     return next(error)
@@ -519,7 +524,8 @@ function validateSection(body) {
 
 async function getActiveSectionPeriod(schoolId) {
   const [periods] = await pool.execute(
-    `SELECT year.id AS academicYearId, semester.id AS semesterId
+    `SELECT year.id AS academicYearId, year.name AS academicYearLabel,
+            semester.id AS semesterId
      FROM academic_years year
      JOIN academic_terms semester ON semester.academic_year_id = year.id
        AND semester.school_id = year.school_id
@@ -540,9 +546,11 @@ export async function createAcademicSection(req, res, next) {
     if (!period) return res.status(409).json({ message: 'Set an academic year and semester as active before adding grade sections.' })
     const [result] = await pool.execute(
       `INSERT INTO school_sections
-        (grade_level, section_name, is_active, school_id, academic_year_id, academic_term_id)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [body.gradeLevel, body.sectionName.trim(), body.isActive !== false, schoolId, period.academicYearId, period.semesterId]
+        (grade_level, section_name, is_active, school_id, academic_year_id,
+         academic_year_label, academic_term_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [body.gradeLevel, body.sectionName.trim(), body.isActive !== false, schoolId,
+        period.academicYearId, period.academicYearLabel, period.semesterId]
     )
     const section = await getAcademicSection(pool, result.insertId, schoolId)
     return res.status(201).json(section)

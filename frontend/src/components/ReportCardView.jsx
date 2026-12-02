@@ -7,6 +7,7 @@ import { readSessionToken } from '../pages/LoginPage.jsx'
 import { SchoolAddress, SchoolMark, useSchoolProfile } from './SchoolIdentity.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 import { isFailingMark } from '../../../shared/promotionRules.js'
+import { formatAbsentDays } from '../utils/academicCardAttendance.js'
 
 const authConfig = () => ({ headers: { Authorization: 'Bearer ' + readSessionToken() } })
 const displayReportMark = (value) => value === null || value === undefined || !Number.isFinite(Number(value))
@@ -102,9 +103,9 @@ export default function ReportCardView({ onBack }) {
   const semester1 = semesters.find((semester) => isSemester(semester.semester, 1))
   const semester2 = semesters.find((semester) => isSemester(semester.semester, 2))
   const reportSummaries = [
-    { label: 'Semester 1', data: semester1, average: semester1?.average, rank: semester1?.sectionRank },
-    { label: 'Semester 2', data: semester2, average: semester2?.average, rank: semester2?.sectionRank },
-    { label: 'Full Year / Annual Average', data: annualReport, average: annualReport?.annualAverage, rank: annualReport?.sectionRank },
+    { label: 'Semester 1', data: semester1, average: semester1?.average, rank: semester1?.sectionRank, absentDays: semester1?.absentDays },
+    { label: 'Semester 2', data: semester2, average: semester2?.average, rank: semester2?.sectionRank, absentDays: semester2?.absentDays },
+    { label: 'Full Year / Annual Average', data: annualReport, average: annualReport?.annualAverage, rank: annualReport?.sectionRank, absentDays: annualReport?.absentDays },
   ]
   const reportOfficial = annualReport?.annualAverage !== null
     && annualReport?.annualAverage !== undefined
@@ -165,15 +166,17 @@ export default function ReportCardView({ onBack }) {
               <th className="border border-slate-400 px-3 py-2 text-left">{t('Reporting period')}</th>
               <th className="border border-slate-400 px-3 py-2 text-center">{t('Total')}</th>
               <th className="border border-slate-400 px-3 py-2 text-center">{t('Average (%)')}</th>
+              <th className="border border-slate-400 px-3 py-2 text-center">{t('Absent days')}</th>
               <th className="border border-slate-400 px-3 py-2 text-center">{t('Failed subjects')}</th>
               <th className="border border-slate-400 px-3 py-2 text-center">{t('Section rank')}</th>
               <th className="border border-slate-400 px-3 py-2 text-center">{t('Promotion status')}</th>
             </tr></thead>
-            <tbody>{reportSummaries.map(({ label, data, average, rank }) => (
+            <tbody>{reportSummaries.map(({ label, data, average, rank, absentDays }) => (
               <tr key={label}>
                 <th className="border border-slate-300 px-3 py-2 text-left">{t(label)}</th>
                 <td className="border border-slate-300 px-3 py-2 text-center">{displayReportMark(data?.total)}</td>
                 <td className="border border-slate-300 px-3 py-2 text-center">{average == null ? '—' : `${displayReportMark(average)}%`}</td>
+                <td className="border border-slate-300 px-3 py-2 text-center">{formatAbsentDays(absentDays)}</td>
                 <td className="border border-slate-300 px-3 py-2 text-center">{data?.failedSubjectCount ?? '—'}</td>
                 <td className="border border-slate-300 px-3 py-2 text-center">{rank ?? '—'}</td>
                 <td className="border border-slate-300 px-3 py-2 text-center">{data?.promotionStatus ? t(data.promotionStatus) : '—'}</td>

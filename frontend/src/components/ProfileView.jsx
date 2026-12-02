@@ -23,6 +23,8 @@ export default function ProfileView({ open, onClose, onProfileUpdated }) {
   const [profile, setProfile] = useState(emptyProfile)
   const [selectedPhoto, setSelectedPhoto] = useState(null)
   const [photoPreview, setPhotoPreview] = useState('')
+  const [selectedSignature, setSelectedSignature] = useState(null)
+  const [signaturePreview, setSignaturePreview] = useState('')
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -36,12 +38,19 @@ export default function ProfileView({ open, onClose, onProfileUpdated }) {
   }, [photoPreview])
 
   useEffect(() => {
+    if (!signaturePreview) return undefined
+    return () => URL.revokeObjectURL(signaturePreview)
+  }, [signaturePreview])
+
+  useEffect(() => {
     if (!open) return undefined
     let active = true
     setLoading(true)
     setProfileLoaded(false)
     setSelectedPhoto(null)
     setPhotoPreview('')
+    setSelectedSignature(null)
+    setSignaturePreview('')
     axios.get('/api/auth/profile', authConfig())
       .then(({ data }) => {
         if (active) {
@@ -83,6 +92,27 @@ export default function ProfileView({ open, onClose, onProfileUpdated }) {
     setPhotoPreview(URL.createObjectURL(file))
   }
 
+  const selectSignature = (event) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      toast.error(t('Choose a JPEG, PNG, or WebP signature image.'))
+      setSelectedSignature(null)
+      setSignaturePreview('')
+      event.target.value = ''
+      return
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error(t('Staff signatures must be 5 MB or smaller.'))
+      setSelectedSignature(null)
+      setSignaturePreview('')
+      event.target.value = ''
+      return
+    }
+    setSelectedSignature(file)
+    setSignaturePreview(URL.createObjectURL(file))
+  }
+
   const save = async (event) => {
     event.preventDefault()
     if (newPassword && newPassword !== confirmPassword) {
@@ -101,6 +131,7 @@ export default function ProfileView({ open, onClose, onProfileUpdated }) {
       request.append('phone', profile.phone || '')
       request.append('department', profile.department || '')
       if (selectedPhoto) request.append('profilePhoto', selectedPhoto)
+      if (selectedSignature) request.append('profileSignature', selectedSignature)
       if (newPassword) {
         request.append('currentPassword', currentPassword)
         request.append('newPassword', newPassword)
@@ -110,6 +141,8 @@ export default function ProfileView({ open, onClose, onProfileUpdated }) {
       setProfile({ ...emptyProfile, ...data.profile })
       setSelectedPhoto(null)
       setPhotoPreview('')
+      setSelectedSignature(null)
+      setSignaturePreview('')
       setCurrentPassword('')
       setNewPassword('')
       setConfirmPassword('')
@@ -155,6 +188,30 @@ export default function ProfileView({ open, onClose, onProfileUpdated }) {
                 <input type="file" accept="image/jpeg,image/png" className="sr-only" onChange={selectPhoto} />
               </label>
               <p className="text-xs text-slate-500">{t('JPEG or PNG, up to 5 MB.')}</p>
+            </div>
+            <div className="flex flex-col gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center">
+              <div className="grid h-20 w-40 shrink-0 place-items-center overflow-hidden rounded-md border border-slate-200 bg-slate-50 p-2">
+                {signaturePreview || profile.signatureUrl
+                  ? <img
+                    src={signaturePreview || profile.signatureUrl}
+                    alt={t('Your signature')}
+                    className="max-h-full max-w-full object-contain"
+                  />
+                  : <span className="text-sm italic text-slate-400">{t('No signature uploaded')}</span>}
+              </div>
+              <div className="space-y-2">
+                <p className="text-sm font-semibold text-slate-800">{t('Personal signature')}</p>
+                <label className="inline-block cursor-pointer rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+                  {t('Upload or update signature')}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="sr-only"
+                    onChange={selectSignature}
+                  />
+                </label>
+                <p className="text-xs text-slate-500">{t('JPEG, PNG, or WebP, up to 5 MB.')}</p>
+              </div>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <label className="block text-sm font-medium text-slate-700">{t('Full name')}

@@ -12,7 +12,7 @@ async function getVicePrincipalContext(userId) {
   if (!validId(schoolId)) return null
   const period = await getActiveAcademicYear(pool, schoolId)
   const sections = period
-    ? await getActiveSections(pool, schoolId, period.academicYearId, period.termId)
+    ? await getActiveSections(pool, schoolId, period)
     : []
   return { schoolId, period, sections }
 }
@@ -199,9 +199,7 @@ export async function createUnitLeaderAssignment(req, res, next) {
       await connection.rollback()
       return res.status(409).json({ message: 'Configure an active academic year and term before assigning Unit Leaders.' })
     }
-    const activeSections = await getActiveSections(
-      connection, context.schoolId, period.academicYearId, period.termId
-    )
+    const activeSections = await getActiveSections(connection, context.schoolId, period)
     const activeSectionIds = new Set(activeSections.map((section) => Number(section.id)))
     if (!activeSectionIds.has(Number(sectionId))) {
       await connection.rollback()
@@ -254,7 +252,7 @@ export async function updateUnitLeaderAssignment(req, res, next) {
     await connection.beginTransaction()
     const period = await getActiveAcademicYear(connection, context.schoolId)
     const activeSections = period
-      ? await getActiveSections(connection, context.schoolId, period.academicYearId, period.termId)
+      ? await getActiveSections(connection, context.schoolId, period)
       : []
     const [[current]] = await connection.execute(
       `SELECT id, unit_leader_id AS unitLeaderId, section_id AS sectionId

@@ -78,21 +78,36 @@ export function selectAcademicSemester(terms, semesterNumber) {
   )) || null
 }
 
-export function selectPriorSemesterTwoTerm(terms, activeTermId) {
-  const available = Array.isArray(terms) ? terms : []
-  const activeTerm = available.find((term) => Number(term.id) === Number(activeTermId))
-  const activeStartDate = getDateValue(activeTerm?.startDate ?? activeTerm?.start_date)
-  if (activeStartDate === null) return null
-  return available
-    .filter((term) => {
-      const startDate = getDateValue(term.startDate ?? term.start_date)
-      return Number(term.id) !== Number(activeTermId)
-        && startDate !== null && startDate < activeStartDate
-        && selectAcademicSemester([term], 2)
-    })
-    .sort((left, right) => (
-      getDateValue(right.startDate ?? right.start_date)
-        - getDateValue(left.startDate ?? left.start_date)
-      || byIdDescending(left, right)
-    ))[0] || null
+export function selectPreviousAcademicYearPeriod(years, terms, activePeriod) {
+  const year = selectPreviousAcademicYear(years, activePeriod)
+  if (!year) return null
+  const yearTerms = (Array.isArray(terms) ? terms : [])
+    .filter((term) => Number(term.academicYearId ?? term.academic_year_id) === Number(year.id))
+  const semesterOne = selectAcademicSemester(yearTerms, 1)
+  const semesterTwo = selectAcademicSemester(yearTerms, 2)
+  return {
+    ...year,
+    id: Number(year.id),
+    semesterOneTermId: semesterOne ? Number(semesterOne.id) : null,
+    termId: semesterTwo ? Number(semesterTwo.id) : null,
+    semesterTwoStartDate: semesterTwo?.startDate ?? semesterTwo?.start_date ?? null,
+  }
+}
+
+export function selectPreviousArchivedAcademicYear(years, activePeriod) {
+  const uniqueYears = [...new Map((Array.isArray(years) ? years : [])
+    .map((year) => [String(year.name ?? '').trim(), year])
+    .filter(([name]) => name)).values()]
+  const candidates = uniqueYears.map((year, index) => {
+    const range = parseYearRange(year.name)
+    return {
+      ...year,
+      id: -(index + 1),
+      startDate: range ? `${range.startYear}-01-01` : year.startDate,
+    }
+  })
+  const previous = selectPreviousAcademicYear(candidates, activePeriod)
+  return previous
+    ? uniqueYears.find((year) => String(year.name).trim() === String(previous.name).trim()) || null
+    : null
 }

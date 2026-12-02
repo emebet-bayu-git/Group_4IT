@@ -16,7 +16,7 @@ export function updateSessionToken(token) {
   storage.setItem('sims_auth_token', token)
 }
 
-export function updateSessionRole(role, effectiveRoles) {
+export function updateSessionRole(role, effectiveRoles, hasActingPrincipalAuthority) {
   const storage = localStorage.getItem('sims_auth_token') ? localStorage : sessionStorage
   const savedUser = storage.getItem('sims_auth_user')
   if (!savedUser) return
@@ -27,7 +27,24 @@ export function updateSessionRole(role, effectiveRoles) {
     systemRole: normalizeRole(role),
     effectiveRoles: Array.isArray(effectiveRoles) ? normalizeRoles(effectiveRoles) : [],
     assignedRoles: Array.isArray(effectiveRoles) ? normalizeRoles(effectiveRoles) : [],
+    hasActingPrincipalAuthority: typeof hasActingPrincipalAuthority === 'boolean'
+      ? hasActingPrincipalAuthority : Boolean(user.hasActingPrincipalAuthority),
   }))
+}
+
+export function updateSessionActingPrincipalAuthority(hasAuthority) {
+  const storage = localStorage.getItem('sims_auth_token') ? localStorage : sessionStorage
+  const savedUser = storage.getItem('sims_auth_user')
+  if (!savedUser) return
+  try {
+    const user = JSON.parse(savedUser)
+    storage.setItem('sims_auth_user', JSON.stringify({
+      ...user,
+      hasActingPrincipalAuthority: Boolean(hasAuthority),
+    }))
+  } catch (error) {
+    console.error('Unable to update saved Acting Principal authority:', error.message)
+  }
 }
 
 export function updateSessionPasswordStatus(mustChangePassword) {
@@ -78,6 +95,7 @@ export function readSessionUser() {
           identifier: typeof user.identifier === 'string' ? user.identifier : '',
           avatarPath: typeof user.avatarPath === 'string' ? user.avatarPath : '',
           mustChangePassword: Boolean(user.mustChangePassword),
+          hasActingPrincipalAuthority: Boolean(user.hasActingPrincipalAuthority),
         }
       }
     } catch (error) {
@@ -111,6 +129,7 @@ export function storeSessionToken(token, rememberMe, user) {
     identifier: user.identifier || '',
     avatarPath: user.avatarPath || '',
     mustChangePassword: Boolean(user.mustChangePassword),
+    hasActingPrincipalAuthority: Boolean(user.hasActingPrincipalAuthority),
   }))
 }
 
@@ -170,6 +189,7 @@ export default function LoginPage({ onLogin, onBack }) {
         identifier: result.identifier || identifier,
         avatarPath: result.avatarPath || '',
         mustChangePassword: Boolean(result.mustChangePassword),
+        hasActingPrincipalAuthority: Boolean(result.hasActingPrincipalAuthority),
       })
     } catch (requestError) {
       const errorMessage = requestError.response?.status === 502

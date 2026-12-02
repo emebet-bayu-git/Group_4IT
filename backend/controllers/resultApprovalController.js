@@ -97,6 +97,29 @@ export async function getResultApprovalAuthority(executor, schoolId, userId, for
   }
 }
 
+export async function hasActingPrincipalAuthority(executor, schoolId, userId) {
+  if (!validId(schoolId) || !validId(userId)) return false
+  const authority = await getResultApprovalAuthority(executor, schoolId, userId)
+  return authority.actingPrincipal
+}
+
+export async function authorizePrincipalOrActing(req, res, next) {
+  if (req.user?.role === 'Principal') return next()
+  if (req.user?.role !== 'Vice Principal') {
+    return res.status(403).json({ message: 'Principal workspace access requires an active Principal or Acting Principal authority.' })
+  }
+  try {
+    const hasAuthority = await hasActingPrincipalAuthority(pool, req.user.schoolId, req.user.id)
+    if (!hasAuthority) {
+      return res.status(403).json({ message: 'An active Acting Principal delegation is required for this workspace.' })
+    }
+    req.user.hasActingPrincipalAuthority = true
+    return next()
+  } catch (error) {
+    return next(error)
+  }
+}
+
 export async function getResultApprovalDelegation(req, res, next) {
   try {
     const manager = await getDelegationManager(req)

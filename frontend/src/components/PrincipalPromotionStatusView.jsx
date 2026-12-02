@@ -7,8 +7,10 @@ import { useTranslation } from '../i18n/I18nContext.jsx'
 const authConfig = () => ({ headers: { Authorization: `Bearer ${readSessionToken()}` } })
 const percentage = (part, total) => total ? `${(part / total * 100).toFixed(1)}%` : '0.0%'
 const isRetained = (status) => status === 'Retained' || status === 'Detained'
+const isActingPrincipalDelegationError = (error) => error.response?.status === 403
+  && error.response?.data?.message === 'An active Acting Principal delegation is required for this workspace.'
 
-export default function PrincipalPromotionStatusView({ view = 'all' }) {
+export default function PrincipalPromotionStatusView({ view = 'all', onAuthorityLost }) {
   const { t } = useTranslation()
   const subjectsOnly = view === 'subjects'
   const [students, setStudents] = useState([])
@@ -40,7 +42,9 @@ export default function PrincipalPromotionStatusView({ view = 'all' }) {
         }
       })
       .catch((requestError) => {
-        if (active) setError(requestError.response?.data?.message || 'Unable to load promotion results.')
+        if (!active) return
+        if (onAuthorityLost && isActingPrincipalDelegationError(requestError)) onAuthorityLost()
+        else setError(requestError.response?.data?.message || 'Unable to load promotion results.')
       })
       .finally(() => {
         if (active) setLoading(false)

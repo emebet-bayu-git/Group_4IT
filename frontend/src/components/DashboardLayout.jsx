@@ -1,14 +1,16 @@
-import React, { useState } from 'react'
-import AppFooter from './AppFooter.jsx'
+import React, { useEffect, useState } from 'react'
+import axios from 'axios'
 import LanguageSwitcher from './LanguageSwitcher.jsx'
 import ProfileView from './ProfileView.jsx'
 import { toast } from 'react-hot-toast'
 import { useSchoolProfile } from './SchoolIdentity.jsx'
 import { useAcademicContext } from '../contexts/AcademicContext.jsx'
+import { readSessionToken } from '../pages/LoginPage.jsx'
 import { normalizeRole } from '../../../shared/roles.js'
 import {
   Bell,
   BadgeCheck,
+  ArrowLeftRight,
   BookOpen,
   CalendarDays,
   ChevronDown,
@@ -40,9 +42,11 @@ export const dashboardMenuByRole = {
   ],
   'School Admin': [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'staff-attendance', label: 'Staff Attendance', icon: CalendarDays },
     { id: 'staff-oversight', label: 'School Staff Oversight', icon: UserRound },
     { id: 'academic-infrastructure', label: 'Academic Infrastructure', icon: BookOpen },
     { id: 'subject-register', label: 'Subject Register', icon: BookOpen },
+    { id: 'attendance-reports', label: 'Submitted Attendance Reports', icon: CalendarDays },
     { id: 'school-profile', label: 'School Profile & Metadata', icon: Settings },
     { id: 'staff-registration', label: 'Register Staff', icon: UserRound },
     { id: 'role-assign', label: 'Role Assign', icon: BadgeCheck },
@@ -51,30 +55,42 @@ export const dashboardMenuByRole = {
   Admin: [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'students', label: 'Students', icon: Users },
+    { id: 'staff-attendance', label: 'Staff Attendance', icon: CalendarDays },
+    { id: 'attendance-reports', label: 'Submitted Attendance Reports', icon: CalendarDays },
     { id: 'system-access', label: 'System Administration', icon: Settings },
   ],
   Registrar: [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'student-records', label: 'Student Records', icon: Users },
     { id: 're-enrollment', label: 'Student Re-Enrollment / Check-In', icon: ClipboardCheck },
+    { id: 'attendance-reports', label: 'Submitted Attendance Reports', icon: CalendarDays },
     { id: 'section-allocation', label: 'Student Section Allocation', icon: Users },
     { id: 'transcripts', label: 'Grade 9–12 Transcripts', icon: FileText },
+    { id: 'transfer-results', label: 'Transfer Results', icon: ArrowLeftRight },
     { id: 'section-results', label: 'Submitted Section Results', icon: ClipboardCheck },
     { id: 'year-card-search', label: 'Print Any Year Card', icon: Printer },
   ],
   Teacher: [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'schedule', label: 'Class Schedule', icon: CalendarDays },
     { id: 'grade-entry', label: 'Marks Entry', icon: GraduationCap },
     { id: 'roster', label: 'Student Roster', icon: Users },
+    { id: 'attendance', label: 'Attendance Management', icon: CalendarDays },
     { id: 'section-results', label: 'Section Results Review', icon: ClipboardCheck },
   ],
   'Vice Principal': [
     { id: 'overview', label: 'Academic Overview', icon: LayoutDashboard },
+    { id: 'class-schedule-management', label: 'Class Schedule Management', icon: CalendarDays },
+    { id: 'staff-attendance', label: 'Staff Attendance', icon: CalendarDays },
+    { id: 'attendance-reports', label: 'Submitted Attendance Reports', icon: CalendarDays },
     { id: 'teacher-assignments', label: 'View Teacher Assignments', icon: BookOpen },
     { id: 'subject-assignments', label: 'Subject Assignment', icon: BookOpen },
   ],
   Principal: [
     { id: 'overview', label: 'Leadership Overview', icon: LayoutDashboard },
+    { id: 'schedule-approval', label: 'Class Schedule Approval', icon: CalendarDays },
+    { id: 'staff-attendance', label: 'Staff Attendance', icon: CalendarDays },
+    { id: 'attendance-reports', label: 'Submitted Attendance Reports', icon: CalendarDays },
     { id: 'promotion-status', label: 'Pass & Fail Students', icon: ClipboardCheck },
     { id: 'subject-overview', label: 'Subject Pass & Fail Overview', icon: BookOpen },
     { id: 'leadership-results', label: 'Review Student Results', icon: ClipboardCheck },
@@ -82,6 +98,7 @@ export const dashboardMenuByRole = {
   Supervisor: [{ id: 'overview', label: 'Leadership Overview', icon: LayoutDashboard }],
   'Unit Leader': [
     { id: 'overview', label: 'Unit Leadership Overview', icon: LayoutDashboard },
+    { id: 'attendance-reports', label: 'Submitted Attendance Reports', icon: CalendarDays },
     { id: 'assigned-classes', label: 'Assigned Classes & Grades', icon: GraduationCap },
     { id: 'student-list', label: 'Student List', icon: Users },
     { id: 'submit-marks', label: 'Submit Marks', icon: ClipboardCheck },
@@ -95,6 +112,18 @@ export const dashboardMenuByRole = {
   ],
 }
 
+const actingPrincipalMenu = dashboardMenuByRole.Principal.map((item) => ({
+  ...item,
+  id: item.id === 'overview' ? 'acting-principal-overview' : item.id,
+}))
+
+export function getDashboardMenuItems(role, hasActingPrincipalAuthority = false) {
+  const items = dashboardMenuByRole[role] ?? []
+  return role === 'Vice Principal' && hasActingPrincipalAuthority
+    ? [...items, ...actingPrincipalMenu]
+    : items
+}
+
 export default function DashboardLayout({
   children,
   user,
@@ -103,24 +132,26 @@ export default function DashboardLayout({
   onLogout,
   onUserUpdated,
   onRoleChange,
+  hasActingPrincipalAuthority = false,
 }) {
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
   const [roleSwitching, setRoleSwitching] = useState(false)
+  const [periodEffectiveRoles, setPeriodEffectiveRoles] = useState(null)
   const school = useSchoolProfile()
   const { period: activeAcademicPeriod, loading: academicPeriodLoading, error: academicPeriodError } = useAcademicContext()
   const { t } = useTranslation()
   const schoolName = activeAcademicPeriod?.schoolName || school.school_name || t('Amhara Region Secondary School')
   const role = normalizeRole(user.role || user.systemRole) || user.role || user.systemRole
-  const effectiveRoles = Array.isArray(user.effectiveRoles)
-    ? [...new Set(user.effectiveRoles.map(normalizeRole).filter(Boolean))]
+  const effectiveRoles = !academicPeriodLoading && activeAcademicPeriod?.academicYearId
+    ? periodEffectiveRoles || []
     : []
   const userName = user.name || user.identifier || role
   const canEditProfile = ['Super Admin', 'School Admin', 'Registrar', 'Teacher', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader'].includes(role)
   const seenTaskIds = new Set()
-  const items = (dashboardMenuByRole[role] ?? []).filter(({ id }) => {
+  const items = getDashboardMenuItems(role, hasActingPrincipalAuthority).filter(({ id }) => {
     if (seenTaskIds.has(id)) return false
     seenTaskIds.add(id)
     return true
@@ -131,6 +162,53 @@ export default function DashboardLayout({
     .slice(0, 2)
     .map((part) => part[0]?.toUpperCase() ?? '')
     .join('') || 'U'
+
+  useEffect(() => {
+    if (academicPeriodLoading) return undefined
+    if (!activeAcademicPeriod?.academicYearId) {
+      setPeriodEffectiveRoles(null)
+      return undefined
+    }
+
+    let active = true
+    setPeriodEffectiveRoles(null)
+    const headers = {
+      Authorization: `Bearer ${readSessionToken()}`,
+      'X-Academic-Year-Id': String(activeAcademicPeriod.academicYearId),
+      ...(activeAcademicPeriod.semesterId
+        ? { 'X-Academic-Semester-Id': String(activeAcademicPeriod.semesterId) }
+        : {}),
+    }
+    axios.get('/api/auth/me', { headers }).then(async ({ data }) => {
+      const roles = Array.isArray(data?.effectiveRoles)
+        ? [...new Set(data.effectiveRoles.map(normalizeRole).filter(Boolean))]
+        : []
+      if (!Array.isArray(data?.effectiveRoles)
+        || data.effectiveRoles.some((assignedRole) => !normalizeRole(assignedRole))
+        || !roles.length) {
+        throw new Error('Invalid period-specific role assignments.')
+      }
+      if (!active) return
+      setPeriodEffectiveRoles(roles)
+      if (!roles.includes(role) && onRoleChange) {
+        await onRoleChange(roles[0], activeAcademicPeriod)
+      }
+    }).catch((error) => {
+      if (!active) return
+      setPeriodEffectiveRoles([])
+      toast.error(t(error.response?.data?.message || error.message || 'Unable to verify roles for the selected academic period.'), {
+        id: 'period-specific-role-load',
+      })
+    })
+    return () => { active = false }
+  }, [
+    academicPeriodLoading,
+    activeAcademicPeriod?.academicYearId,
+    activeAcademicPeriod?.semesterId,
+    onRoleChange,
+    role,
+    t,
+  ])
 
   const selectTask = (id) => {
     onNavigate?.(id)
@@ -173,16 +251,16 @@ export default function DashboardLayout({
   )
 
   return (
-    <div className="flex min-h-screen bg-slate-50">
+    <div className="flex h-screen overflow-hidden bg-slate-50">
       <aside className={`fixed inset-y-0 left-0 z-40 hidden bg-primary-900 transition-[width] lg:block ${collapsed ? 'w-20' : 'w-64'}`}>{sidebar}</aside>
       {mobileOpen && <><button type="button" className="fixed inset-0 z-40 bg-slate-950/50 lg:hidden" onClick={() => setMobileOpen(false)} aria-label={t('Close navigation')} /><aside className="fixed inset-y-0 left-0 z-50 w-72 bg-primary-900 lg:hidden">{sidebar}</aside></>}
-      <div className={`flex min-h-screen min-w-0 flex-1 flex-col transition-[margin] ${collapsed ? 'lg:ml-20' : 'lg:ml-64'}`}>
+      <div className={`flex h-screen min-w-0 flex-1 flex-col overflow-hidden transition-[margin] ${collapsed ? 'lg:ml-20' : 'lg:ml-64'}`}>
         <header className="dashboard-topbar sticky top-0 z-30 flex h-16 items-center justify-between gap-3 bg-emerald-700 px-4 text-white shadow-sm sm:px-6">
           <div className="flex min-w-0 items-center gap-3"><button className="rounded-md p-2 text-emerald-50 hover:bg-emerald-800 lg:hidden" onClick={() => setMobileOpen(true)} aria-label={t('Open menu')}><Menu className="h-5 w-5" /></button><div className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-md bg-white/10">{school.logo_path ? <img src={school.logo_path} alt="" className="h-full w-full object-contain" /> : <GraduationCap className="h-6 w-6" />}</div><div className="min-w-0"><p className="truncate text-sm font-bold sm:text-base">{schoolName}</p><p className="truncate text-xs text-emerald-100">{academicPeriodLoading ? t('Loading academic period…') : academicPeriodError ? t(academicPeriodError) : [activeAcademicPeriod?.academicYear, activeAcademicPeriod?.semester].filter(Boolean).map(t).join(' · ') || t('No active academic period')}</p></div></div>
           <div className="flex items-center gap-1 sm:gap-3">
             <button className="relative rounded-md p-2 text-emerald-50 hover:bg-emerald-800" aria-label={t('Notifications')}><Bell className="h-5 w-5" /><span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-danger-500 ring-2 ring-emerald-700" /></button>
             <LanguageSwitcher />
-            {effectiveRoles.length > 1 && <select
+            {effectiveRoles.length > 1 ? <select
               aria-label={t('Switch workspace role')}
               value={role}
               disabled={roleSwitching}
@@ -191,7 +269,7 @@ export default function DashboardLayout({
                 if (!onRoleChange || nextRole === role) return
                 setRoleSwitching(true)
                 try {
-                  await onRoleChange(nextRole)
+                  await onRoleChange(nextRole, activeAcademicPeriod)
                 } catch (error) {
                   toast.error(t(error.response?.data?.message || error.message || 'Unable to switch workspace role.'))
                 } finally {
@@ -201,13 +279,14 @@ export default function DashboardLayout({
               className="max-w-36 rounded-md border border-emerald-500 bg-emerald-800 px-2 py-1.5 text-xs font-semibold text-white outline-none disabled:opacity-60 sm:max-w-44 sm:text-sm"
             >
               {effectiveRoles.map((effectiveRole) => <option key={effectiveRole} value={effectiveRole} className="text-slate-900">{t(effectiveRole)}</option>)}
-            </select>}
+            </select> : <span className="whitespace-nowrap rounded-md px-2 py-1 text-xs font-semibold text-emerald-50 sm:text-sm">
+              {t(effectiveRoles[0] || role)}
+            </span>}
             <div className="relative"><button type="button" onClick={() => setMenuOpen(!menuOpen)} className="flex items-center gap-2 rounded-md p-1.5 hover:bg-emerald-800" aria-label={t('Open account menu')} aria-expanded={menuOpen}><div className="grid h-8 w-8 place-items-center overflow-hidden rounded-full bg-white text-xs font-bold text-emerald-800">{user.avatarPath ? <img src={user.avatarPath} alt="" className="h-full w-full object-cover" /> : initials}</div><ChevronDown className="hidden h-4 w-4 text-emerald-100 sm:block" /></button>{menuOpen && <div className="absolute right-0 mt-2 w-56 rounded-md border border-slate-200 bg-white p-1.5 text-slate-900 shadow-panel"><div className="px-3 py-2"><p className="truncate text-sm font-semibold">{userName}</p><p className="text-xs text-slate-500">{t(role)}</p></div>{canEditProfile && <button type="button" onClick={() => { setMenuOpen(false); setProfileOpen(true) }} className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-100"><UserRound className="h-4 w-4" />{t('My Profile')}</button>}</div>}</div>
             <button onClick={onLogout} className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm font-semibold text-white hover:bg-emerald-800" aria-label={t('Log out')}><LogOut className="h-4 w-4" /><span className="hidden sm:inline">{t('Logout')}</span></button>
           </div>
         </header>
-        <main className="scrollbar-subtle flex-1 overflow-y-auto"><div className="workspace-card-scope mx-auto w-full max-w-screen-2xl p-4 sm:p-6 lg:p-8"><div className="dashboard-welcome mb-6"><h1 className="text-2xl font-bold text-slate-900">{t('Welcome, {name}!', { name: userName })}</h1><p className="mt-1 text-sm text-slate-500">{role === 'Super Admin' ? t('SYSTEM ADMIN WORKSPACE') : t('{role} workspace', { role: t(role) })}</p></div>{children}</div></main>
-        <AppFooter schoolName={schoolName} />
+        <main className="scrollbar-subtle min-h-0 flex-1 overflow-y-auto"><div className="workspace-card-scope mx-auto w-full max-w-screen-2xl p-4 sm:p-6 lg:p-8"><div className="dashboard-welcome mb-6"><h1 className="text-2xl font-bold text-slate-900">{t('Welcome, {name}!', { name: userName })}</h1><p className="mt-1 text-sm text-slate-500">{role === 'Super Admin' ? t('SYSTEM ADMIN WORKSPACE') : t('{role} workspace', { role: t(role) })}</p></div>{children}</div></main>
       </div>
       {canEditProfile && <ProfileView open={profileOpen} onClose={() => setProfileOpen(false)} onProfileUpdated={onUserUpdated} />}
     </div>

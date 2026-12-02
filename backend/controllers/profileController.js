@@ -5,13 +5,24 @@ import jwt from 'jsonwebtoken'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { pool } from '../config/db.js'
+import { getStaffSignatureImageExtension } from '../utils/staffSignatureImage.js'
 
 const avatarDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../uploads/staff-avatars')
+const signatureDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../uploads/staff-signatures')
+
+function removeManagedImage(directory, storedPath, filenamePattern, description) {
+  const filename = typeof storedPath === 'string' ? path.basename(storedPath) : ''
+  if (!filenamePattern.test(filename)) return
+  fs.unlink(path.join(directory, filename)).catch((error) => {
+    if (error.code !== 'ENOENT') console.error(`Unable to remove previous staff ${description}:`, error.message)
+  })
+}
 
 export async function getStaffProfile(req, res, next) {
   try {
     const [rows] = await pool.execute(
-      `SELECT id, full_name AS name, email, phone, department, role, avatar_path AS avatarPath
+      `SELECT id, full_name AS name, email, phone, department, role,
+              avatar_path AS avatarPath, signature_url AS signatureUrl
        FROM users WHERE id = ? LIMIT 1`,
       [req.user.id]
     )
@@ -24,6 +35,8 @@ export async function getStaffProfile(req, res, next) {
 
 export async function updateStaffProfile(req, res, next) {
   const body = req.body ?? {}
+  const photoFile = req.files?.profilePhoto?.[0]
+  const signatureFile = req.files?.profileSignature?.[0]
   const allowedFields = ['name', 'email', 'phone', 'department', 'currentPassword', 'newPassword']
   if (Object.keys(body).some((field) => !allowedFields.includes(field))) {
     return res.status(400).json({ message: 'The profile contains an unsupported field.' })
@@ -62,14 +75,17 @@ export async function updateStaffProfile(req, res, next) {
     assignments.push('department = ?')
     values.push(body.department.trim() || null)
   }
-  if (req.file) {
-    const isJpeg = req.file.mimetype === 'image/jpeg'
-      && req.file.buffer[0] === 0xff && req.file.buffer[1] === 0xd8 && req.file.buffer[2] === 0xff
-    const isPng = req.file.mimetype === 'image/png'
-      && req.file.buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  if (photoFile) {
+    const isJpeg = photoFile.mimetype === 'image/jpeg'
+      && photoFile.buffer[0] === 0xff && photoFile.buffer[1] === 0xd8 && photoFile.buffer[2] === 0xff
+    const isPng = photoFile.mimetype === 'image/png'
+      && photoFile.buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
     if (!isJpeg && !isPng) {
       return res.status(400).json({ message: 'Upload a valid JPEG or PNG image.' })
     }
+  }
+  if (signatureFile && !getStaffSignatureImageExtension(signatureFile)) {
+    return res.status(400).json({ message: 'Upload a valid JPEG, PNG, or WebP signature image.' })
   }
 
   const changingPassword = Object.hasOwn(body, 'newPassword')
@@ -113,35 +129,52 @@ export async function updateStaffProfile(req, res, next) {
     }
   }
 
-  if (!assignments.length && !req.file) {
+  if (!assignments.length && !photoFile && !signatureFile) {
     return res.status(400).json({ message: 'Update at least one profile field.' })
   }
 
-  let newAvatarPath
-  let avatarPersisted = false
+  const newImagePaths = []
+  let profileUpdated = false
   try {
-    let oldAvatarPath
-    if (req.file) {
+    let oldAvatarPath = null
+    let oldSignaturePath = null
+    if (photoFile || signatureFile) {
       const [[currentProfile]] = await pool.execute(
-        'SELECT avatar_path AS avatarPath FROM users WHERE id = ? LIMIT 1',
+        `SELECT avatar_path AS avatarPath, signature_url AS signatureUrl
+         FROM users WHERE id = ? LIMIT 1`,
         [req.user.id]
       )
       if (!currentProfile) return res.status(404).json({ message: 'Your account could not be found.' })
       oldAvatarPath = currentProfile.avatarPath
-      await fs.mkdir(avatarDirectory, { recursive: true })
-      const extension = req.file.mimetype === 'image/png' ? '.png' : '.jpg'
-      const filename = `${req.user.id}-${crypto.randomUUID()}${extension}`
-      await fs.writeFile(path.join(avatarDirectory, filename), req.file.buffer, { flag: 'wx' })
-      newAvatarPath = `/uploads/staff-avatars/${filename}`
-      assignments.push('avatar_path = ?')
-      values.push(newAvatarPath)
+      oldSignaturePath = currentProfile.signatureUrl
+      if (photoFile) {
+        await fs.mkdir(avatarDirectory, { recursive: true })
+        const extension = photoFile.mimetype === 'image/png' ? '.png' : '.jpg'
+        const filename = `${req.user.id}-${crypto.randomUUID()}${extension}`
+        await fs.writeFile(path.join(avatarDirectory, filename), photoFile.buffer, { flag: 'wx' })
+        const avatarPath = `/uploads/staff-avatars/${filename}`
+        newImagePaths.push({ directory: avatarDirectory, path: avatarPath })
+        assignments.push('avatar_path = ?')
+        values.push(avatarPath)
+      }
+      if (signatureFile) {
+        const extension = getStaffSignatureImageExtension(signatureFile)
+        await fs.mkdir(signatureDirectory, { recursive: true })
+        const filename = `${req.user.id}-${crypto.randomUUID()}${extension}`
+        await fs.writeFile(path.join(signatureDirectory, filename), signatureFile.buffer, { flag: 'wx' })
+        const signaturePath = `/uploads/staff-signatures/${filename}`
+        newImagePaths.push({ directory: signatureDirectory, path: signaturePath })
+        assignments.push('signature_url = ?')
+        values.push(signaturePath)
+      }
     }
     values.push(req.user.id)
     await pool.execute(`UPDATE users SET ${assignments.join(', ')} WHERE id = ?`, values)
-    avatarPersisted = Boolean(newAvatarPath)
+    profileUpdated = true
     const [rows] = await pool.execute(
       `SELECT id, full_name AS name, email, phone, department, role,
-              avatar_path AS avatarPath, token_version AS tokenVersion
+              avatar_path AS avatarPath, signature_url AS signatureUrl,
+              token_version AS tokenVersion
        FROM users WHERE id = ? LIMIT 1`,
       [req.user.id]
     )
@@ -163,19 +196,19 @@ export async function updateStaffProfile(req, res, next) {
     }
     delete profile.tokenVersion
     if (oldAvatarPath && oldAvatarPath !== profile.avatarPath) {
-      const oldFilename = path.basename(oldAvatarPath)
-      if (/^\d+-[a-f0-9-]+\.(?:jpg|png)$/.test(oldFilename)) {
-        fs.unlink(path.join(avatarDirectory, oldFilename)).catch((error) => {
-          if (error.code !== 'ENOENT') console.error('Unable to remove previous staff profile image:', error.message)
-        })
-      }
+      removeManagedImage(avatarDirectory, oldAvatarPath, /^\d+-[a-f0-9-]+\.(?:jpg|png)$/, 'profile image')
+    }
+    if (oldSignaturePath && oldSignaturePath !== profile.signatureUrl) {
+      removeManagedImage(signatureDirectory, oldSignaturePath, /^\d+-[a-f0-9-]+\.(?:jpg|png|webp)$/, 'signature image')
     }
     return res.json({ profile, ...(token ? { token } : {}) })
   } catch (error) {
-    if (newAvatarPath && !avatarPersisted) {
-      fs.unlink(path.join(avatarDirectory, path.basename(newAvatarPath))).catch((cleanupError) => {
-        if (cleanupError.code !== 'ENOENT') console.error('Unable to remove an unsaved staff profile image:', cleanupError.message)
-      })
+    if (!profileUpdated) {
+      for (const image of newImagePaths) {
+        fs.unlink(path.join(image.directory, path.basename(image.path))).catch((cleanupError) => {
+          if (cleanupError.code !== 'ENOENT') console.error('Unable to remove an unsaved staff profile image:', cleanupError.message)
+        })
+      }
     }
     if (error.code === 'ER_DUP_ENTRY') {
       return res.status(409).json({ message: 'A user with this email address already exists.' })

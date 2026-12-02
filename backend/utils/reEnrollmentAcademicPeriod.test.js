@@ -3,7 +3,8 @@ import test from 'node:test'
 import {
   selectAcademicSemester,
   selectPreviousAcademicYear,
-  selectPriorSemesterTwoTerm,
+  selectPreviousArchivedAcademicYear,
+  selectPreviousAcademicYearPeriod,
 } from './reEnrollmentAcademicPeriod.js'
 
 test('selects the preceding academic year by normalized adjacent year labels', () => {
@@ -50,11 +51,58 @@ test('recognizes semester number fields and common Semester 2 labels', () => {
   ], 2).id, 2)
 })
 
-test('finds an earlier Semester 2 term when the academic year row is reused', () => {
+test('does not use an older year Semester 2 when the preceding academic year has none', () => {
+  const years = [
+    { id: 10, name: '2029/2030', startDate: '2029-09-01' },
+    { id: 9, name: '2028/2029', startDate: '2028-09-01' },
+    { id: 8, name: '2027/2028', startDate: '2027-09-01' },
+  ]
   const terms = [
-    { id: 9, academicYearId: 16, name: 'Semester 2', startDate: '2027-01-30' },
-    { id: 10, academicYearId: 16, name: 'Semester 1', startDate: '2028-09-20' },
+    { id: 80, academicYearId: 8, name: 'Semester 2', startDate: '2028-01-30' },
+    { id: 90, academicYearId: 9, name: 'Semester 1', startDate: '2028-09-20' },
+    { id: 100, academicYearId: 10, name: 'Semester 1', startDate: '2029-09-20' },
   ]
 
-  assert.equal(selectPriorSemesterTwoTerm(terms, 10).id, 9)
+  assert.deepEqual(
+    selectPreviousAcademicYearPeriod(years, terms, { academicYearId: 10 }),
+    {
+      ...years[1],
+      id: 9,
+      semesterOneTermId: 90,
+      termId: null,
+      semesterTwoStartDate: null,
+    }
+  )
+})
+
+test('uses Semester 2 from the immediately preceding academic year', () => {
+  const years = [
+    { id: 10, name: '2029/2030', startDate: '2029-09-01' },
+    { id: 9, name: '2028/2029', startDate: '2028-09-01' },
+  ]
+  const terms = [
+    { id: 90, academicYearId: 9, name: 'Semester 1', startDate: '2028-09-20' },
+    { id: 91, academicYearId: 9, name: 'Semester 2', startDate: '2029-01-30' },
+  ]
+
+  assert.equal(
+    selectPreviousAcademicYearPeriod(years, terms, { academicYearId: 10 }).termId,
+    91
+  )
+})
+
+test('selects the preceding archived year label when archival reuses the active year ID', () => {
+  const archivedYears = [
+    { academicYearId: 16, name: '2027/2028' },
+    { academicYearId: 16, name: '2028/2029' },
+    { academicYearId: 16, name: '2029/2030' },
+  ]
+
+  assert.deepEqual(
+    selectPreviousArchivedAcademicYear(archivedYears, {
+      academicYearId: 16,
+      academicYear: '2029/2030',
+    }),
+    archivedYears[1]
+  )
 })

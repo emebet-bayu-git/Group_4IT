@@ -72,9 +72,11 @@ async function ensureSchoolScopedUniqueIndex(table, indexName, columns, legacyCo
      GROUP BY index_name, non_unique`,
     [table]
   )
-  const legacySignature = legacyColumns.join(',')
+  const legacySignatures = Array.isArray(legacyColumns[0])
+    ? legacyColumns.map((signature) => signature.join(','))
+    : [legacyColumns.join(',')]
   for (const index of indexes) {
-    if (Number(index.nonUnique) === 0 && index.indexColumns === legacySignature) {
+    if (Number(index.nonUnique) === 0 && legacySignatures.includes(index.indexColumns)) {
       if (table === 'school_grade_curriculum') {
         await ensureIndex(table, 'idx_school_grade_curriculum_school', ['school_id'])
       }
@@ -358,6 +360,7 @@ export async function ensureAdminWorkspaceSchema() {
   await ensureColumn('users', 'subjects', 'TEXT NULL')
   await ensureColumn('users', 'previous_role', "ENUM('Teacher','Registrar') NULL")
   await ensureColumn('users', 'student_number', 'VARCHAR(50) NULL')
+  await ensureColumn('users', 'signature_url', 'VARCHAR(500) NULL')
   await pool.execute("UPDATE users SET must_change_password = FALSE WHERE role = 'Super Admin'")
   await pool.execute("UPDATE users SET role = 'Principal' WHERE role = 'Headmaster'")
   await pool.query(`ALTER TABLE users MODIFY role ENUM(
@@ -423,6 +426,7 @@ export async function ensureAdminWorkspaceSchema() {
     principal_signature_url VARCHAR(500) NULL,
     vice_principal_signature_url VARCHAR(500) NULL,
     registrar_signature_url VARCHAR(500) NULL,
+    teacher_signature_url VARCHAR(500) NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
   )`)
@@ -447,6 +451,7 @@ export async function ensureAdminWorkspaceSchema() {
   await ensureColumn('schools', 'principal_signature_url', 'VARCHAR(500) NULL')
   await ensureColumn('schools', 'vice_principal_signature_url', 'VARCHAR(500) NULL')
   await ensureColumn('schools', 'registrar_signature_url', 'VARCHAR(500) NULL')
+  await ensureColumn('schools', 'teacher_signature_url', 'VARCHAR(500) NULL')
   await ensureColumn('schools', 'updated_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP')
   await pool.query(
     `UPDATE schools
@@ -573,8 +578,10 @@ export async function ensureAdminWorkspaceSchema() {
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     school_id INT NOT NULL DEFAULT 1,
     academic_year_id INT NULL,
+    academic_year_label VARCHAR(20) NULL,
     academic_term_id INT NULL,
-    UNIQUE KEY uq_school_period_grade_section (school_id, academic_year_id, academic_term_id, grade_level, section_name, stream),
+    UNIQUE KEY uq_school_year_grade_section (school_id, academic_year_id, academic_year_label, grade_level, section_name),
+    UNIQUE KEY uq_school_period_grade_section (school_id, academic_year_id, academic_year_label, academic_term_id, grade_level, section_name, stream),
     CONSTRAINT fk_school_section_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE RESTRICT,
     CONSTRAINT fk_school_section_term FOREIGN KEY (academic_term_id) REFERENCES academic_terms(id) ON DELETE RESTRICT
   )`)
@@ -584,6 +591,7 @@ export async function ensureAdminWorkspaceSchema() {
   await ensureColumn('academic_terms', 'is_current', 'BOOLEAN NOT NULL DEFAULT FALSE')
   await ensureColumn('school_sections', 'school_id', 'INT NOT NULL DEFAULT 1')
   await ensureColumn('school_sections', 'academic_year_id', 'INT NULL')
+  await ensureColumn('school_sections', 'academic_year_label', 'VARCHAR(20) NULL')
   await ensureColumn('school_sections', 'academic_term_id', 'INT NULL')
   await ensureColumn('school_sections', 'stream', 'VARCHAR(30) NULL')
   const [sectionStreamColumn] = await pool.execute(
@@ -695,6 +703,60 @@ export async function ensureAdminWorkspaceSchema() {
     CONSTRAINT fk_section_subject_teacher_section FOREIGN KEY (section_id) REFERENCES school_sections(id) ON DELETE CASCADE,
     CONSTRAINT fk_section_subject_teacher_subject FOREIGN KEY (subject_id) REFERENCES school_subjects(id) ON DELETE CASCADE,
     CONSTRAINT fk_section_subject_teacher_user FOREIGN KEY (teacher_id) REFERENCES users(id) ON DELETE CASCADE
+  )`)
+  await pool.query(`CREATE TABLE IF NOT EXISTS class_schedules (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    school_id INT NOT NULL,
+    academic_year_id INT NOT NULL,
+    academic_term_id INT NOT NULL,
+    section_id INT NOT NULL,
+    status ENUM('Draft', 'Published') NOT NULL DEFAULT 'Draft',
+    created_by INT NOT NULL,
+    updated_by INT NOT NULL,
+    published_by INT NULL,
+    published_at DATETIME NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_class_schedule_section_period (school_id, academic_year_id, academic_term_id, section_id),
+    INDEX idx_class_schedule_period_status (school_id, academic_year_id, academic_term_id, status),
+    CONSTRAINT fk_class_schedule_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+    CONSTRAINT fk_class_schedule_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
+    CONSTRAINT fk_class_schedule_term FOREIGN KEY (academic_term_id) REFERENCES academic_terms(id) ON DELETE CASCADE,
+    CONSTRAINT fk_class_schedule_section FOREIGN KEY (section_id) REFERENCES school_sections(id) ON DELETE CASCADE,
+    CONSTRAINT fk_class_schedule_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_class_schedule_updater FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_class_schedule_publisher FOREIGN KEY (published_by) REFERENCES users(id) ON DELETE SET NULL
+  )`)
+  await ensureColumn('class_schedules', 'status', "ENUM('Draft', 'Published') NOT NULL DEFAULT 'Draft'")
+  await ensureColumn('class_schedules', 'published_by', 'INT NULL')
+  await ensureColumn('class_schedules', 'published_at', 'DATETIME NULL')
+  await ensureForeignKey(
+    'class_schedules',
+    'fk_class_schedule_publisher',
+    'ALTER TABLE class_schedules ADD CONSTRAINT fk_class_schedule_publisher FOREIGN KEY (published_by) REFERENCES users(id) ON DELETE SET NULL'
+  )
+  await pool.query(`CREATE TABLE IF NOT EXISTS class_schedule_entries (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    schedule_id BIGINT NOT NULL,
+    school_id INT NOT NULL,
+    academic_year_id INT NOT NULL,
+    academic_term_id INT NOT NULL,
+    section_id INT NOT NULL,
+    day_of_week ENUM('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday') NOT NULL,
+    period_number TINYINT UNSIGNED NOT NULL,
+    subject_id INT NOT NULL,
+    teacher_id INT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_class_schedule_section_slot (schedule_id, day_of_week, period_number),
+    UNIQUE KEY uq_class_schedule_teacher_slot (school_id, academic_year_id, academic_term_id, day_of_week, period_number, teacher_id),
+    INDEX idx_class_schedule_entry_period (school_id, academic_year_id, academic_term_id, section_id, day_of_week, period_number),
+    CONSTRAINT fk_class_schedule_entry_schedule FOREIGN KEY (schedule_id) REFERENCES class_schedules(id) ON DELETE CASCADE,
+    CONSTRAINT fk_class_schedule_entry_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+    CONSTRAINT fk_class_schedule_entry_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
+    CONSTRAINT fk_class_schedule_entry_term FOREIGN KEY (academic_term_id) REFERENCES academic_terms(id) ON DELETE CASCADE,
+    CONSTRAINT fk_class_schedule_entry_section FOREIGN KEY (section_id) REFERENCES school_sections(id) ON DELETE CASCADE,
+    CONSTRAINT fk_class_schedule_entry_subject FOREIGN KEY (subject_id) REFERENCES school_subjects(id) ON DELETE CASCADE,
+    CONSTRAINT fk_class_schedule_entry_teacher FOREIGN KEY (teacher_id) REFERENCES users(id) ON DELETE CASCADE
   )`)
   await ensureNullableColumn('section_subject_teachers', 'teacher_id', 'INT NULL')
   await pool.query(
@@ -932,20 +994,19 @@ export async function ensureAdminWorkspaceSchema() {
   await ensureSchoolScopedUniqueIndex(
     'school_sections',
     'uq_school_period_grade_section',
-    ['school_id', 'academic_year_id', 'academic_term_id', 'grade_level', 'section_name', 'stream'],
-    ['school_id', 'academic_year_id', 'academic_term_id', 'grade_level', 'section_name']
+    ['school_id', 'academic_year_id', 'academic_year_label', 'academic_term_id', 'grade_level', 'section_name', 'stream'],
+    [
+      ['school_id', 'academic_year_id', 'academic_term_id', 'grade_level', 'section_name', 'stream'],
+      ['school_id', 'academic_year_id', 'academic_term_id', 'grade_level', 'section_name'],
+      ['grade_level', 'section_name'],
+      ['school_id', 'grade_level', 'section_name'],
+    ]
   )
   await ensureSchoolScopedUniqueIndex(
     'school_sections',
-    'uq_school_period_grade_section',
-    ['school_id', 'academic_year_id', 'academic_term_id', 'grade_level', 'section_name', 'stream'],
-    ['grade_level', 'section_name']
-  )
-  await ensureSchoolScopedUniqueIndex(
-    'school_sections',
-    'uq_school_period_grade_section',
-    ['school_id', 'academic_year_id', 'academic_term_id', 'grade_level', 'section_name', 'stream'],
-    ['school_id', 'grade_level', 'section_name']
+    'uq_school_year_grade_section',
+    ['school_id', 'academic_year_id', 'academic_year_label', 'grade_level', 'section_name'],
+    ['school_id', 'academic_year_id', 'grade_level', 'section_name']
   )
   await pool.query(
     `UPDATE school_sections
@@ -1309,6 +1370,101 @@ export async function ensureAdminWorkspaceSchema() {
     CONSTRAINT fk_student_grade_term FOREIGN KEY (term_id) REFERENCES academic_terms(id) ON DELETE CASCADE,
     CONSTRAINT fk_student_grade_updated_by FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE RESTRICT
   )`)
+  await pool.query(`CREATE TABLE IF NOT EXISTS student_attendance (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    school_id INT NOT NULL,
+    student_id INT NOT NULL,
+    academic_year_id INT NOT NULL,
+    term_id INT NOT NULL,
+    semester ENUM('1', '2') NOT NULL,
+    section_id INT NOT NULL,
+    attendance_date DATE NOT NULL,
+    status ENUM('Present', 'Absent', 'Late', 'Excused') NOT NULL DEFAULT 'Present',
+    remarks VARCHAR(500) NULL,
+    created_by INT NOT NULL,
+    updated_by INT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_student_attendance_day (school_id, student_id, academic_year_id, term_id, semester, attendance_date),
+    INDEX idx_student_attendance_section_date (school_id, section_id, academic_year_id, term_id, attendance_date, status),
+    INDEX idx_student_attendance_student_period (school_id, student_id, academic_year_id, term_id, section_id, semester, status),
+    CONSTRAINT fk_student_attendance_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+    CONSTRAINT fk_student_attendance_student FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+    CONSTRAINT fk_student_attendance_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
+    CONSTRAINT fk_student_attendance_term FOREIGN KEY (term_id) REFERENCES academic_terms(id) ON DELETE CASCADE,
+    CONSTRAINT fk_student_attendance_section FOREIGN KEY (section_id) REFERENCES school_sections(id) ON DELETE CASCADE,
+    CONSTRAINT fk_student_attendance_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_student_attendance_updater FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE RESTRICT
+  ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
+  await pool.query(`CREATE TABLE IF NOT EXISTS student_attendance_semester_totals (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    school_id INT NOT NULL,
+    student_id INT NOT NULL,
+    academic_year_id INT NOT NULL,
+    term_id INT NOT NULL,
+    semester ENUM('1', '2') NOT NULL,
+    section_id INT NOT NULL,
+    absent_days INT UNSIGNED NOT NULL,
+    created_by INT NOT NULL,
+    updated_by INT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_student_attendance_semester_total (school_id, student_id, academic_year_id, term_id, semester, section_id),
+    INDEX idx_student_attendance_totals_section (school_id, section_id, academic_year_id, term_id, semester),
+    CONSTRAINT fk_student_attendance_total_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+    CONSTRAINT fk_student_attendance_total_student FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+    CONSTRAINT fk_student_attendance_total_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
+    CONSTRAINT fk_student_attendance_total_term FOREIGN KEY (term_id) REFERENCES academic_terms(id) ON DELETE CASCADE,
+    CONSTRAINT fk_student_attendance_total_section FOREIGN KEY (section_id) REFERENCES school_sections(id) ON DELETE CASCADE,
+    CONSTRAINT fk_student_attendance_total_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE RESTRICT,
+    CONSTRAINT fk_student_attendance_total_updater FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE RESTRICT
+  ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
+  await pool.query(`CREATE TABLE IF NOT EXISTS attendance_report_submissions (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    school_id INT NOT NULL,
+    academic_year_id INT NOT NULL,
+    term_id INT NOT NULL,
+    semester ENUM('1', '2') NOT NULL,
+    report_type ENUM('Monthly', 'Semester') NOT NULL,
+    report_month CHAR(7) NOT NULL DEFAULT '',
+    section_id INT NOT NULL,
+    summary_json JSON NOT NULL,
+    status ENUM('Draft', 'Submitted', 'Reviewed') NOT NULL DEFAULT 'Draft',
+    submitted_by INT NOT NULL,
+    submitted_at TIMESTAMP NULL DEFAULT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_attendance_report_period (school_id, academic_year_id, term_id, section_id, report_type, report_month),
+    INDEX idx_attendance_report_submissions (school_id, status, academic_year_id, term_id, section_id),
+    CONSTRAINT fk_attendance_report_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+    CONSTRAINT fk_attendance_report_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
+    CONSTRAINT fk_attendance_report_term FOREIGN KEY (term_id) REFERENCES academic_terms(id) ON DELETE CASCADE,
+    CONSTRAINT fk_attendance_report_section FOREIGN KEY (section_id) REFERENCES school_sections(id) ON DELETE CASCADE,
+    CONSTRAINT fk_attendance_report_submitter FOREIGN KEY (submitted_by) REFERENCES users(id) ON DELETE RESTRICT
+  ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
+  await pool.query(`CREATE TABLE IF NOT EXISTS staff_attendance (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    school_id INT NOT NULL,
+    staff_id INT NOT NULL,
+    staff_role ENUM('Teacher', 'Registrar', 'Vice Principal', 'Principal') NOT NULL,
+    academic_year_id INT NOT NULL,
+    term_id INT NOT NULL,
+    attendance_date DATE NOT NULL,
+    check_in_time TIME NULL,
+    status ENUM('Present', 'Absent', 'Late', 'Excused/Permission') NOT NULL,
+    remarks VARCHAR(500) NULL,
+    verification_method ENUM('Office Desk', 'School Network', 'Campus Geofence') NOT NULL,
+    recorded_by INT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_staff_attendance_staff_day (staff_id, attendance_date),
+    INDEX idx_staff_attendance_school_period (school_id, academic_year_id, term_id, attendance_date),
+    CONSTRAINT fk_staff_attendance_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+    CONSTRAINT fk_staff_attendance_staff FOREIGN KEY (staff_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_staff_attendance_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
+    CONSTRAINT fk_staff_attendance_term FOREIGN KEY (term_id) REFERENCES academic_terms(id) ON DELETE CASCADE,
+    CONSTRAINT fk_staff_attendance_recorder FOREIGN KEY (recorded_by) REFERENCES users(id) ON DELETE RESTRICT
+  ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
   await pool.query(`CREATE TABLE IF NOT EXISTS section_result_submissions (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     section_id INT NOT NULL,
@@ -1318,6 +1474,7 @@ export async function ensureAdminWorkspaceSchema() {
     status ENUM('submitted_to_registrar', 'submitted_to_principal', 'approved_by_principal', 'returned_to_unit_leader', 'published') NOT NULL DEFAULT 'submitted_to_registrar',
     registrar_return_note VARCHAR(500) NULL,
     submitted_by INT NOT NULL,
+    registrar_user_id INT NULL,
     submitted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     published_by INT NULL,
     published_at TIMESTAMP NULL,
@@ -1380,6 +1537,7 @@ export async function ensureAdminWorkspaceSchema() {
     await pool.query("ALTER TABLE section_result_submissions MODIFY status ENUM('submitted_to_registrar', 'submitted_to_principal', 'approved_by_principal', 'returned_to_unit_leader', 'published') NOT NULL DEFAULT 'submitted_to_registrar'")
   }
   await ensureColumn('section_result_submissions', 'registrar_return_note', 'VARCHAR(500) NULL')
+  await ensureColumn('section_result_submissions', 'registrar_user_id', 'INT NULL')
   await ensureColumn('section_result_submissions', 'approved_by', 'INT NULL')
   await ensureColumn('section_result_submissions', 'approved_at', 'TIMESTAMP NULL')
   await ensureColumn('section_result_submissions', 'approval_stamp_path', 'VARCHAR(500) NULL')
@@ -1403,6 +1561,11 @@ export async function ensureAdminWorkspaceSchema() {
     'section_result_submissions',
     'fk_section_submission_approver',
     'ALTER TABLE section_result_submissions ADD CONSTRAINT fk_section_submission_approver FOREIGN KEY (approved_by) REFERENCES users(id) ON DELETE RESTRICT'
+  )
+  await ensureForeignKey(
+    'section_result_submissions',
+    'fk_section_submission_registrar',
+    'ALTER TABLE section_result_submissions ADD CONSTRAINT fk_section_submission_registrar FOREIGN KEY (registrar_user_id) REFERENCES users(id) ON DELETE SET NULL'
   )
   await pool.query('ALTER TABLE section_result_submissions MODIFY approval_name VARCHAR(200) NULL')
   await pool.query(`CREATE TABLE IF NOT EXISTS principal_result_approval_delegations (
@@ -1554,6 +1717,102 @@ export async function ensureAdminWorkspaceSchema() {
     INDEX idx_permanent_student_history (school_id, student_id, archived_at),
     INDEX idx_permanent_school_period (school_id, academic_year_id, term_id)
   ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
+  await pool.query(`CREATE TABLE IF NOT EXISTS prior_school_transcript_periods (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    school_id INT NOT NULL,
+    student_id INT NOT NULL,
+    source_school_name VARCHAR(150) NOT NULL,
+    source_school_identifier VARCHAR(50) NULL,
+    source_school_location VARCHAR(200) NULL,
+    grade_level VARCHAR(30) NOT NULL,
+    section_name VARCHAR(30) NULL,
+    academic_year VARCHAR(20) NOT NULL,
+    semester VARCHAR(40) NOT NULL,
+    rank_value INT NULL,
+    conduct VARCHAR(100) NULL,
+    attachment_file_name VARCHAR(255) NULL,
+    attachment_mime_type VARCHAR(100) NULL,
+    created_by INT NULL,
+    updated_by INT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_prior_transcript_period (school_id, student_id, grade_level, academic_year, semester),
+    INDEX idx_prior_transcript_student_year (school_id, student_id, academic_year),
+    CONSTRAINT fk_prior_transcript_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+    CONSTRAINT fk_prior_transcript_student FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+    CONSTRAINT fk_prior_transcript_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL,
+    CONSTRAINT fk_prior_transcript_updater FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL
+  ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
+  await ensureColumn('prior_school_transcript_periods', 'source_school_identifier', 'VARCHAR(50) NULL')
+  await pool.query(`CREATE TABLE IF NOT EXISTS prior_school_transcript_subjects (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    period_id BIGINT NOT NULL,
+    subject VARCHAR(100) NOT NULL,
+    total_100 DECIMAL(5,2) NULL,
+    UNIQUE KEY uq_prior_transcript_subject (period_id, subject),
+    CONSTRAINT fk_prior_transcript_subject_period FOREIGN KEY (period_id)
+      REFERENCES prior_school_transcript_periods(id) ON DELETE CASCADE
+  ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
+  await pool.query(`CREATE TABLE IF NOT EXISTS registrar_student_result_transfers (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    sender_school_id INT NOT NULL,
+    recipient_school_id INT NOT NULL,
+    source_student_id INT NULL,
+    source_student_name VARCHAR(100) NOT NULL,
+    source_student_number VARCHAR(50) NULL,
+    source_student_photo_url VARCHAR(500) NULL,
+    source_student_gender VARCHAR(20) NULL,
+    source_student_date_of_birth DATE NULL,
+    source_student_age SMALLINT NULL,
+    source_student_address VARCHAR(1000) NULL,
+    source_student_guardian_name VARCHAR(150) NULL,
+    source_student_guardian_phone VARCHAR(40) NULL,
+    source_student_initial_admission_date DATE NULL,
+    source_school_name VARCHAR(150) NOT NULL,
+    source_school_identifier VARCHAR(50) NULL,
+    recipient_student_id INT NULL,
+    status ENUM('Pending', 'Accepted') NOT NULL DEFAULT 'Pending',
+    sent_by INT NULL,
+    accepted_by INT NULL,
+    sent_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    accepted_at DATETIME NULL,
+    INDEX idx_result_transfer_inbox (recipient_school_id, status, sent_at),
+    INDEX idx_result_transfer_sender (sender_school_id, sent_at),
+    CONSTRAINT fk_result_transfer_sender_school FOREIGN KEY (sender_school_id) REFERENCES schools(id) ON DELETE CASCADE,
+    CONSTRAINT fk_result_transfer_recipient_school FOREIGN KEY (recipient_school_id) REFERENCES schools(id) ON DELETE CASCADE,
+    CONSTRAINT fk_result_transfer_source_student FOREIGN KEY (source_student_id) REFERENCES students(id) ON DELETE SET NULL,
+    CONSTRAINT fk_result_transfer_recipient_student FOREIGN KEY (recipient_student_id) REFERENCES students(id) ON DELETE SET NULL,
+    CONSTRAINT fk_result_transfer_sender_user FOREIGN KEY (sent_by) REFERENCES users(id) ON DELETE SET NULL,
+    CONSTRAINT fk_result_transfer_acceptor_user FOREIGN KEY (accepted_by) REFERENCES users(id) ON DELETE SET NULL
+  ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
+  await ensureColumn('registrar_student_result_transfers', 'source_student_photo_url', 'VARCHAR(500) NULL')
+  await ensureColumn('registrar_student_result_transfers', 'source_student_gender', 'VARCHAR(20) NULL')
+  await ensureColumn('registrar_student_result_transfers', 'source_student_date_of_birth', 'DATE NULL')
+  await ensureColumn('registrar_student_result_transfers', 'source_student_age', 'SMALLINT NULL')
+  await ensureColumn('registrar_student_result_transfers', 'source_student_address', 'VARCHAR(1000) NULL')
+  await ensureColumn('registrar_student_result_transfers', 'source_student_guardian_name', 'VARCHAR(150) NULL')
+  await ensureColumn('registrar_student_result_transfers', 'source_student_guardian_phone', 'VARCHAR(40) NULL')
+  await ensureColumn('registrar_student_result_transfers', 'source_student_initial_admission_date', 'DATE NULL')
+  await pool.query(`CREATE TABLE IF NOT EXISTS registrar_student_result_transfer_periods (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    transfer_id BIGINT NOT NULL,
+    grade_level VARCHAR(30) NOT NULL,
+    section_name VARCHAR(30) NULL,
+    academic_year VARCHAR(20) NOT NULL,
+    semester VARCHAR(40) NOT NULL,
+    UNIQUE KEY uq_result_transfer_period (transfer_id, grade_level, academic_year, semester),
+    CONSTRAINT fk_result_transfer_period_transfer FOREIGN KEY (transfer_id)
+      REFERENCES registrar_student_result_transfers(id) ON DELETE CASCADE
+  ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
+  await pool.query(`CREATE TABLE IF NOT EXISTS registrar_student_result_transfer_subjects (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    period_id BIGINT NOT NULL,
+    subject VARCHAR(100) NOT NULL,
+    total_100 DECIMAL(5,2) NULL,
+    UNIQUE KEY uq_result_transfer_subject (period_id, subject),
+    CONSTRAINT fk_result_transfer_subject_period FOREIGN KEY (period_id)
+      REFERENCES registrar_student_result_transfer_periods(id) ON DELETE CASCADE
+  ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
   await ensureColumn('permanent_academic_records', 'homeroom_teacher_name', 'VARCHAR(150) NULL')
   await ensureColumn('permanent_academic_records', 'school_code', 'VARCHAR(50) NULL')
   await ensureColumn('permanent_academic_records', 'school_address', 'VARCHAR(255) NULL')
@@ -1597,4 +1856,74 @@ export async function ensureAdminWorkspaceSchema() {
      WHERE archived.approved_by IS NULL OR archived.approved_at IS NULL
         OR archived.approved_by_role IS NULL OR archived.approval_context IS NULL`
   )
+  const [sectionYearMigration] = await pool.execute(
+    `SELECT 1 FROM schema_migrations
+     WHERE migration_key = 'section_assignment_academic_year_labels_v1' LIMIT 1`
+  )
+  if (!sectionYearMigration.length) {
+    const [ambiguousSectionYears] = await pool.query(
+      `SELECT submission.school_id AS schoolId, submission.section_id AS sectionId
+       FROM permanent_academic_records record
+       JOIN section_result_submissions submission
+         ON submission.id = record.source_submission_id
+         AND submission.school_id = record.school_id
+       WHERE record.academic_year IS NOT NULL AND record.academic_year <> ''
+       GROUP BY submission.school_id, submission.section_id
+       HAVING COUNT(DISTINCT record.academic_year) > 1
+       LIMIT 1`
+    )
+    if (ambiguousSectionYears.length) {
+      const { schoolId, sectionId } = ambiguousSectionYears[0]
+      throw new Error(
+        `Section ${sectionId} in school ${schoolId} has archived results from multiple academic years; assignment year labels need manual resolution.`
+      )
+    }
+    await pool.query(
+      `UPDATE school_sections section
+       LEFT JOIN (
+         SELECT submission.school_id, submission.section_id,
+                MIN(record.academic_year) AS academicYearLabel,
+                COUNT(DISTINCT record.academic_year) AS academicYearCount
+         FROM permanent_academic_records record
+         JOIN section_result_submissions submission
+           ON submission.id = record.source_submission_id
+           AND submission.school_id = record.school_id
+         WHERE record.academic_year IS NOT NULL AND record.academic_year <> ''
+         GROUP BY submission.school_id, submission.section_id
+       ) archivedYear ON archivedYear.school_id = section.school_id
+         AND archivedYear.section_id = section.id
+       LEFT JOIN academic_years sectionYear ON sectionYear.id = section.academic_year_id
+         AND sectionYear.school_id = section.school_id
+       SET section.academic_year_label = CASE
+         WHEN archivedYear.academicYearCount = 1 THEN archivedYear.academicYearLabel
+         WHEN archivedYear.academicYearCount IS NULL THEN sectionYear.name
+         ELSE NULL
+       END
+       WHERE section.academic_year_label IS NULL`
+    )
+    const [archivedYears] = await pool.query(
+      `SELECT DISTINCT school_id AS schoolId, academic_year AS name
+       FROM permanent_academic_records
+       WHERE academic_year REGEXP '^[0-9]{4}/[0-9]{4}$'`
+    )
+    for (const archivedYear of archivedYears) {
+      const match = /^(\d{4})\/(\d{4})$/.exec(String(archivedYear.name))
+      if (!match) continue
+      await pool.execute(
+        `INSERT INTO academic_years (name, start_date, end_date, is_active, school_id)
+         VALUES (?, ?, ?, FALSE, ?)
+         ON DUPLICATE KEY UPDATE name = VALUES(name)`,
+        [
+          archivedYear.name,
+          `${match[1]}-09-01`,
+          `${match[2]}-06-30`,
+          archivedYear.schoolId,
+        ]
+      )
+    }
+    await pool.execute(
+      `INSERT INTO schema_migrations (migration_key)
+       VALUES ('section_assignment_academic_year_labels_v1')`
+    )
+  }
 }

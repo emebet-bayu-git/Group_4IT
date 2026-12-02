@@ -1419,7 +1419,7 @@ export async function getSetup(req, res, next) {
                 contact_details, contact,
                 COALESCE(school_stamp_url, stamp_path, stamp_url) AS school_stamp_url,
                 logo_path, COALESCE(principal_signature_url, signature_path) AS principal_signature_url,
-                vice_principal_signature_url, registrar_signature_url
+                vice_principal_signature_url, registrar_signature_url, teacher_signature_url
          FROM schools WHERE id = ? LIMIT 1`,
         [schoolId]
       )
@@ -1454,8 +1454,8 @@ export async function saveSetup(req, res, next) {
   }
   const isSchoolAdmin = req.user.role === 'School Admin'
   const allowedSettings = isSchoolAdmin
-    ? ['school_name', 'address', 'region', 'zone', 'wereda', 'contact_details', 'contact', 'school_stamp_url', 'stamp_path', 'logo_path', 'signature_path', 'principal_signature_url', 'vice_principal_signature_url', 'registrar_signature_url']
-    : ['school_id', 'school_name', 'address', 'region', 'wereda', 'stamp_path', 'school_stamp_url', 'logo_path', 'signature_path', 'principal_signature_url', 'vice_principal_signature_url', 'registrar_signature_url']
+    ? ['school_name', 'address', 'region', 'zone', 'wereda', 'contact_details', 'contact', 'school_stamp_url', 'stamp_path', 'logo_path', 'signature_path', 'principal_signature_url', 'vice_principal_signature_url', 'registrar_signature_url', 'teacher_signature_url']
+    : ['school_id', 'school_name', 'address', 'region', 'wereda', 'stamp_path', 'school_stamp_url', 'logo_path', 'signature_path', 'principal_signature_url', 'vice_principal_signature_url', 'registrar_signature_url', 'teacher_signature_url']
   if (Object.entries(school).some(([key, value]) => !allowedSettings.includes(key)
     || typeof value !== 'string' || value.length > 1000)) {
     return res.status(400).json({ message: 'Invalid school metadata.' })
@@ -1467,7 +1467,7 @@ export async function saveSetup(req, res, next) {
   if (isSchoolAdmin && ((school.address || '').length > 255
     || ['region', 'zone', 'wereda'].some((key) => (school[key] || '').length > 100)
     || ['contact', 'contact_details'].some((key) => (school[key] || '').length > 255)
-    || ['school_stamp_url', 'stamp_path', 'logo_path', 'signature_path', 'principal_signature_url', 'vice_principal_signature_url', 'registrar_signature_url'].some((key) => (school[key] || '').length > 500))) {
+    || ['school_stamp_url', 'stamp_path', 'logo_path', 'signature_path', 'principal_signature_url', 'vice_principal_signature_url', 'registrar_signature_url', 'teacher_signature_url'].some((key) => (school[key] || '').length > 500))) {
     return res.status(400).json({ message: 'School metadata exceeds the allowed field lengths.' })
   }
   let connection
@@ -1551,6 +1551,7 @@ export async function saveSetup(req, res, next) {
       for (const [key, column] of [
         ['vice_principal_signature_url', 'vice_principal_signature_url'],
         ['registrar_signature_url', 'registrar_signature_url'],
+        ['teacher_signature_url', 'teacher_signature_url'],
       ]) {
         addSchoolUpdate(key, column)
       }
@@ -1597,6 +1598,7 @@ export async function uploadSchoolAsset(req, res, next) {
     'principal-signature': ['principal_signature_url', 'signature_path'],
     'vice-principal-signature': ['vice_principal_signature_url'],
     'registrar-signature': ['registrar_signature_url'],
+    'teacher-signature': ['teacher_signature_url'],
   }
   if (!req.file || !Object.hasOwn(assetColumns, assetType)) {
     if (req.file) await fs.unlink(req.file.path)

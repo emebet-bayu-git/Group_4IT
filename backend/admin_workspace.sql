@@ -115,10 +115,13 @@ DEALLOCATE PREPARE add_employee_index_statement;
 
 CREATE TABLE IF NOT EXISTS academic_years (
   id INT AUTO_INCREMENT PRIMARY KEY,
-  name VARCHAR(20) NOT NULL UNIQUE,
+  name VARCHAR(20) NOT NULL,
   start_date DATE NOT NULL,
   end_date DATE NOT NULL,
-  is_active BOOLEAN NOT NULL DEFAULT FALSE
+  is_active BOOLEAN NOT NULL DEFAULT FALSE,
+  is_current BOOLEAN NOT NULL DEFAULT FALSE,
+  school_id INT NOT NULL DEFAULT 1,
+  UNIQUE KEY uq_academic_year_school_name (school_id, name)
 );
 
 CREATE TABLE IF NOT EXISTS academic_terms (
@@ -127,9 +130,18 @@ CREATE TABLE IF NOT EXISTS academic_terms (
   name VARCHAR(40) NOT NULL,
   start_date DATE NOT NULL,
   end_date DATE NOT NULL,
+  is_active BOOLEAN NOT NULL DEFAULT FALSE,
+  is_current BOOLEAN NOT NULL DEFAULT FALSE,
+  school_id INT NOT NULL DEFAULT 1,
   UNIQUE KEY uq_academic_term (academic_year_id, name),
   CONSTRAINT fk_term_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE
 );
+
+CALL add_column_if_missing('academic_years', 'school_id', 'INT NOT NULL DEFAULT 1');
+CALL add_column_if_missing('academic_years', 'is_current', 'BOOLEAN NOT NULL DEFAULT FALSE');
+CALL add_column_if_missing('academic_terms', 'school_id', 'INT NOT NULL DEFAULT 1');
+CALL add_column_if_missing('academic_terms', 'is_active', 'BOOLEAN NOT NULL DEFAULT FALSE');
+CALL add_column_if_missing('academic_terms', 'is_current', 'BOOLEAN NOT NULL DEFAULT FALSE');
 
 CREATE TABLE IF NOT EXISTS school_sections (
   id INT AUTO_INCREMENT PRIMARY KEY,
@@ -138,14 +150,17 @@ CREATE TABLE IF NOT EXISTS school_sections (
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   school_id INT NOT NULL DEFAULT 1,
   academic_year_id INT NULL,
+  academic_year_label VARCHAR(20) NULL,
   academic_term_id INT NULL,
   stream VARCHAR(30) NULL,
-  UNIQUE KEY uq_school_period_grade_section (school_id, academic_year_id, academic_term_id, grade_level, section_name, stream),
+  UNIQUE KEY uq_school_year_grade_section (school_id, academic_year_id, academic_year_label, grade_level, section_name),
+  UNIQUE KEY uq_school_period_grade_section (school_id, academic_year_id, academic_year_label, academic_term_id, grade_level, section_name, stream),
   CONSTRAINT fk_school_section_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE RESTRICT,
   CONSTRAINT fk_school_section_term FOREIGN KEY (academic_term_id) REFERENCES academic_terms(id) ON DELETE RESTRICT
 );
 
 CALL add_column_if_missing('school_sections', 'stream', 'VARCHAR(30) NULL');
+CALL add_column_if_missing('school_sections', 'academic_year_label', 'VARCHAR(20) NULL');
 CALL add_column_if_missing('school_sections', 'homeroom_teacher_id', 'INT NULL');
 
 SET @section_stream_data_type = (
@@ -355,6 +370,54 @@ CREATE TABLE IF NOT EXISTS section_subject_teachers (
   CONSTRAINT fk_section_subject_teacher_user FOREIGN KEY (teacher_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS class_schedules (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  school_id INT NOT NULL,
+  academic_year_id INT NOT NULL,
+  academic_term_id INT NOT NULL,
+  section_id INT NOT NULL,
+  status ENUM('Draft', 'Published') NOT NULL DEFAULT 'Draft',
+  created_by INT NOT NULL,
+  updated_by INT NOT NULL,
+  published_by INT NULL,
+  published_at DATETIME NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_class_schedule_section_period (school_id, academic_year_id, academic_term_id, section_id),
+  INDEX idx_class_schedule_period_status (school_id, academic_year_id, academic_term_id, status),
+  CONSTRAINT fk_class_schedule_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+  CONSTRAINT fk_class_schedule_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
+  CONSTRAINT fk_class_schedule_term FOREIGN KEY (academic_term_id) REFERENCES academic_terms(id) ON DELETE CASCADE,
+  CONSTRAINT fk_class_schedule_section FOREIGN KEY (section_id) REFERENCES school_sections(id) ON DELETE CASCADE,
+  CONSTRAINT fk_class_schedule_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_class_schedule_updater FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_class_schedule_publisher FOREIGN KEY (published_by) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS class_schedule_entries (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  schedule_id BIGINT NOT NULL,
+  school_id INT NOT NULL,
+  academic_year_id INT NOT NULL,
+  academic_term_id INT NOT NULL,
+  section_id INT NOT NULL,
+  day_of_week ENUM('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday') NOT NULL,
+  period_number TINYINT UNSIGNED NOT NULL,
+  subject_id INT NOT NULL,
+  teacher_id INT NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_class_schedule_section_slot (schedule_id, day_of_week, period_number),
+  UNIQUE KEY uq_class_schedule_teacher_slot (school_id, academic_year_id, academic_term_id, day_of_week, period_number, teacher_id),
+  INDEX idx_class_schedule_entry_period (school_id, academic_year_id, academic_term_id, section_id, day_of_week, period_number),
+  CONSTRAINT fk_class_schedule_entry_schedule FOREIGN KEY (schedule_id) REFERENCES class_schedules(id) ON DELETE CASCADE,
+  CONSTRAINT fk_class_schedule_entry_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+  CONSTRAINT fk_class_schedule_entry_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
+  CONSTRAINT fk_class_schedule_entry_term FOREIGN KEY (academic_term_id) REFERENCES academic_terms(id) ON DELETE CASCADE,
+  CONSTRAINT fk_class_schedule_entry_section FOREIGN KEY (section_id) REFERENCES school_sections(id) ON DELETE CASCADE,
+  CONSTRAINT fk_class_schedule_entry_subject FOREIGN KEY (subject_id) REFERENCES school_subjects(id) ON DELETE CASCADE,
+  CONSTRAINT fk_class_schedule_entry_teacher FOREIGN KEY (teacher_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
 ALTER TABLE section_subject_teachers MODIFY COLUMN teacher_id INT NULL;
 
 UPDATE school_grade_curriculum
@@ -458,6 +521,105 @@ WHERE section.grade_level IN ('Grade 11', 'Grade 12')
 DELETE FROM school_grade_curriculum
 WHERE grade_level IN ('Grade 11', 'Grade 12') AND stream = 'General';
 
+CREATE TABLE IF NOT EXISTS student_attendance (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  school_id INT NOT NULL,
+  student_id INT NOT NULL,
+  academic_year_id INT NOT NULL,
+  term_id INT NOT NULL,
+  semester ENUM('1', '2') NOT NULL,
+  section_id INT NOT NULL,
+  attendance_date DATE NOT NULL,
+  status ENUM('Present', 'Absent', 'Late', 'Excused') NOT NULL DEFAULT 'Present',
+  remarks VARCHAR(500) NULL,
+  created_by INT NOT NULL,
+  updated_by INT NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_student_attendance_day (school_id, student_id, academic_year_id, term_id, semester, attendance_date),
+  INDEX idx_student_attendance_section_date (school_id, section_id, academic_year_id, term_id, attendance_date, status),
+  INDEX idx_student_attendance_student_period (school_id, student_id, academic_year_id, term_id, section_id, semester, status),
+  CONSTRAINT fk_student_attendance_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+  CONSTRAINT fk_student_attendance_student FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+  CONSTRAINT fk_student_attendance_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
+  CONSTRAINT fk_student_attendance_term FOREIGN KEY (term_id) REFERENCES academic_terms(id) ON DELETE CASCADE,
+  CONSTRAINT fk_student_attendance_section FOREIGN KEY (section_id) REFERENCES school_sections(id) ON DELETE CASCADE,
+  CONSTRAINT fk_student_attendance_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_student_attendance_updater FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE RESTRICT
+);
+
+CREATE TABLE IF NOT EXISTS student_attendance_semester_totals (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  school_id INT NOT NULL,
+  student_id INT NOT NULL,
+  academic_year_id INT NOT NULL,
+  term_id INT NOT NULL,
+  semester ENUM('1', '2') NOT NULL,
+  section_id INT NOT NULL,
+  absent_days INT UNSIGNED NOT NULL,
+  created_by INT NOT NULL,
+  updated_by INT NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_student_attendance_semester_total (school_id, student_id, academic_year_id, term_id, semester, section_id),
+  INDEX idx_student_attendance_totals_section (school_id, section_id, academic_year_id, term_id, semester),
+  CONSTRAINT fk_student_attendance_total_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+  CONSTRAINT fk_student_attendance_total_student FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+  CONSTRAINT fk_student_attendance_total_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
+  CONSTRAINT fk_student_attendance_total_term FOREIGN KEY (term_id) REFERENCES academic_terms(id) ON DELETE CASCADE,
+  CONSTRAINT fk_student_attendance_total_section FOREIGN KEY (section_id) REFERENCES school_sections(id) ON DELETE CASCADE,
+  CONSTRAINT fk_student_attendance_total_creator FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_student_attendance_total_updater FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE RESTRICT
+);
+
+CREATE TABLE IF NOT EXISTS attendance_report_submissions (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  school_id INT NOT NULL,
+  academic_year_id INT NOT NULL,
+  term_id INT NOT NULL,
+  semester ENUM('1', '2') NOT NULL,
+  report_type ENUM('Monthly', 'Semester') NOT NULL,
+  report_month CHAR(7) NOT NULL DEFAULT '',
+  section_id INT NOT NULL,
+  summary_json JSON NOT NULL,
+  status ENUM('Draft', 'Submitted', 'Reviewed') NOT NULL DEFAULT 'Draft',
+  submitted_by INT NOT NULL,
+  submitted_at TIMESTAMP NULL DEFAULT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_attendance_report_period (school_id, academic_year_id, term_id, section_id, report_type, report_month),
+  INDEX idx_attendance_report_submissions (school_id, status, academic_year_id, term_id, section_id),
+  CONSTRAINT fk_attendance_report_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+  CONSTRAINT fk_attendance_report_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
+  CONSTRAINT fk_attendance_report_term FOREIGN KEY (term_id) REFERENCES academic_terms(id) ON DELETE CASCADE,
+  CONSTRAINT fk_attendance_report_section FOREIGN KEY (section_id) REFERENCES school_sections(id) ON DELETE CASCADE,
+  CONSTRAINT fk_attendance_report_submitter FOREIGN KEY (submitted_by) REFERENCES users(id) ON DELETE RESTRICT
+);
+
+CREATE TABLE IF NOT EXISTS staff_attendance (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  school_id INT NOT NULL,
+  staff_id INT NOT NULL,
+  staff_role ENUM('Teacher', 'Registrar', 'Vice Principal', 'Principal') NOT NULL,
+  academic_year_id INT NOT NULL,
+  term_id INT NOT NULL,
+  attendance_date DATE NOT NULL,
+  check_in_time TIME NULL,
+  status ENUM('Present', 'Absent', 'Late', 'Excused/Permission') NOT NULL,
+  remarks VARCHAR(500) NULL,
+  verification_method ENUM('Office Desk', 'School Network', 'Campus Geofence') NOT NULL,
+  recorded_by INT NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_staff_attendance_staff_day (staff_id, attendance_date),
+  INDEX idx_staff_attendance_school_period (school_id, academic_year_id, term_id, attendance_date),
+  CONSTRAINT fk_staff_attendance_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+  CONSTRAINT fk_staff_attendance_staff FOREIGN KEY (staff_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_staff_attendance_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
+  CONSTRAINT fk_staff_attendance_term FOREIGN KEY (term_id) REFERENCES academic_terms(id) ON DELETE CASCADE,
+  CONSTRAINT fk_staff_attendance_recorder FOREIGN KEY (recorded_by) REFERENCES users(id) ON DELETE RESTRICT
+);
+
 CREATE TABLE IF NOT EXISTS section_result_submissions (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   section_id INT NOT NULL,
@@ -486,6 +648,7 @@ CREATE TABLE IF NOT EXISTS section_result_submissions (
   delegated_by_user_id INT NULL,
   approval_delegation_id BIGINT NULL,
   submitted_by INT NOT NULL,
+  registrar_user_id INT NULL,
   submitted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   published_by INT NULL,
   published_at TIMESTAMP NULL,
@@ -495,6 +658,7 @@ CREATE TABLE IF NOT EXISTS section_result_submissions (
   CONSTRAINT fk_section_submission_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
   CONSTRAINT fk_section_submission_term FOREIGN KEY (term_id) REFERENCES academic_terms(id) ON DELETE CASCADE,
   CONSTRAINT fk_section_submission_submitter FOREIGN KEY (submitted_by) REFERENCES users(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_section_submission_registrar FOREIGN KEY (registrar_user_id) REFERENCES users(id) ON DELETE SET NULL,
   CONSTRAINT fk_section_submission_publisher FOREIGN KEY (published_by) REFERENCES users(id) ON DELETE RESTRICT
 );
 

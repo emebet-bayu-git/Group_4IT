@@ -5,6 +5,7 @@ import { toast } from 'react-hot-toast'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 import { isFailingMark } from '../../../shared/promotionRules.js'
+import { formatAbsentDays } from '../utils/academicCardAttendance.js'
 
 const authConfig = () => ({ headers: { Authorization: `Bearer ${readSessionToken()}` } })
 const displayMark = (mark) => mark === null || mark === undefined || !Number.isFinite(Number(mark))
@@ -507,6 +508,9 @@ export default function RegistrarResultsView({ reportCardsMode = false }) {
                       const stampPath = approval?.stampPath
                       const homeroomTeacherName = approval?.homeroomTeacherName || card.homeroomTeacherName
                         || details?.submission?.homeroomTeacherName
+                      const homeroomSignaturePath = approval?.homeroomSignaturePath
+                        || card.homeroomSignaturePath
+                        || details?.submission?.homeroomSignaturePath
                       const reportOfficial = card.annual?.average !== null
                         && card.annual?.average !== undefined
                         && ['approved_by_principal', 'published'].includes(approval?.status)
@@ -555,6 +559,7 @@ export default function RegistrarResultsView({ reportCardsMode = false }) {
                                 <th colSpan={subjects.length * 3} className="px-1 py-1">{t('Subjects')}</th>
                                 <th rowSpan={3} className="px-1 py-1">{t('Total')}</th>
                                 <th rowSpan={3} className="px-1 py-1">{t('Average (%)')}</th>
+                                <th rowSpan={3} className="px-1 py-1">{t('Absent days')}</th>
                                 <th rowSpan={3} className="px-1 py-1">{t('GPA')}</th>
                                 <th rowSpan={3} className="px-1 py-1">{t('Section Rank')}</th>
                                 <th rowSpan={3} className="px-1 py-1">{t('Failed subjects')}</th>
@@ -586,12 +591,13 @@ export default function RegistrarResultsView({ reportCardsMode = false }) {
                                   <td key={`${subject.subjectId ?? subject.name}-sem2`} className={`px-1 py-2 ${isFailingMark(getTermMark(2, subject)) ? 'font-bold text-red-700' : ''}`}>{displayMark(getTermMark(2, subject))}</td>,
                                   <td key={`${subject.subjectId ?? subject.name}-annual`} className={`px-1 py-2 ${isFailingMark(getAnnualMark(subject)) ? 'font-bold text-red-700' : ''}`}>{displayMark(getAnnualMark(subject))}</td>,
                                 ])}
-                                <td colSpan={8} className="px-1 py-2 text-slate-500">{t('Summary details below')}</td>
+                                <td colSpan={9} className="px-1 py-2 text-slate-500">{t('Summary details below')}</td>
                               </tr>
                               {summaryRows.map(({ label, data }) => <tr key={label}>
                                 <th colSpan={4 + subjects.length * 3} className="px-1 py-2 text-left">{t(label)}</th>
                                 <td className="px-1 py-2">{displayMark(data?.total)}</td>
                                 <td className="px-1 py-2">{data?.average == null ? '—' : `${displayMark(data.average)}%`}</td>
+                                <td className="px-1 py-2">{formatAbsentDays(data?.absentDays)}</td>
                                 <td className="px-1 py-2">{displayMark(data?.gpa)}</td>
                                 <td className="px-1 py-2">{displayMark(data?.rank)}</td>
                                 <td className="px-1 py-2">{data?.failedSubjectCount ?? '—'}</td>
@@ -604,7 +610,15 @@ export default function RegistrarResultsView({ reportCardsMode = false }) {
                         </div>
                         <footer className="report-card-footer mt-4 space-y-2 text-[10px]">
                           <p><strong>የት/ቤቱ አስተያየት / School&apos;s Remark:</strong> {card.schoolRemark || '________________________________________'}</p>
-                          <p><strong>የክፍል ኃላፊ መምህር ስም / Name of Home Room Teacher:</strong> {homeroomTeacherName || '________________'} &nbsp; Sign: ________ &nbsp; Date: ________</p>
+                          <p className="flex flex-wrap items-center gap-1">
+                            <strong>የክፍል ኃላፊ መምህር ስም / Name of Home Room Teacher:</strong>
+                            <span>{homeroomTeacherName || '________________'}</span>
+                            <span>Sign:</span>
+                            {homeroomSignaturePath
+                              ? <img src={homeroomSignaturePath} alt={t('Teacher digital signature')} className="h-6 max-w-24 object-contain" />
+                              : <span>________</span>}
+                            <span>Date: ________</span>
+                          </p>
                           <p><strong>የወላጅ ወይም የአሳዳጊ ስምና ፊርማ / Name &amp; Sign of Parent or Guardian:</strong> __________________</p>
                           <div className="grid grid-cols-4 gap-3 pt-2">
                             <div className="border-t border-black pt-1">

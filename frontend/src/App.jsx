@@ -44,25 +44,48 @@ function AppContent() {
     let active = true
     axios.get('/api/auth/me', {
       headers: { Authorization: `Bearer ${readSessionToken()}` },
-    }).then(({ data }) => {
-      const role = normalizeRole(data.role)
-      const effectiveRoles = Array.isArray(data.effectiveRoles)
+    }).then(async ({ data }) => {
+      let role = normalizeRole(data.role)
+      let effectiveRoles = Array.isArray(data.effectiveRoles)
         ? [...new Set(data.effectiveRoles.map(normalizeRole).filter(Boolean))]
         : []
-      if (!role
-        || !Array.isArray(data.effectiveRoles)
+      let hasActingPrincipalAuthority = Boolean(data.hasActingPrincipalAuthority)
+      if (!Array.isArray(data.effectiveRoles)
         || data.effectiveRoles.some((assignedRole) => !normalizeRole(assignedRole))
-        || !effectiveRoles.includes(role)) {
+        || !effectiveRoles.length) {
+        throw new Error('Invalid authenticated role assignments.')
+      }
+      if (!effectiveRoles.includes(role)) {
+        const { data: activation } = await axios.post('/api/auth/activate-role', {
+          role: effectiveRoles[0],
+        }, {
+          headers: { Authorization: `Bearer ${readSessionToken()}` },
+        })
+        role = normalizeRole(activation.role)
+        effectiveRoles = Array.isArray(activation.effectiveRoles)
+          ? [...new Set(activation.effectiveRoles.map(normalizeRole).filter(Boolean))]
+          : []
+        hasActingPrincipalAuthority = Boolean(activation.hasActingPrincipalAuthority)
+        if (!activation.token
+          || !Array.isArray(activation.effectiveRoles)
+          || activation.effectiveRoles.some((assignedRole) => !normalizeRole(assignedRole))
+          || !effectiveRoles.includes(role)) {
+          throw new Error('Invalid role activation response.')
+        }
+        updateSessionToken(activation.token)
+      }
+      if (!role || !effectiveRoles.includes(role)) {
         throw new Error('Invalid authenticated role assignments.')
       }
       if (!active) return
-      updateSessionRole(role, effectiveRoles)
+      updateSessionRole(role, effectiveRoles, hasActingPrincipalAuthority)
       setAuthUser((current) => current && ({
         ...current,
         role,
         systemRole: role,
         effectiveRoles,
         assignedRoles: effectiveRoles,
+        hasActingPrincipalAuthority,
         name: data.name || current.name,
         identifier: String(data.id || current.identifier),
       }))
@@ -107,6 +130,7 @@ function AppContent() {
       systemRole: normalizeRole(data.systemRole) || role,
       effectiveRoles,
       assignedRoles: effectiveRoles,
+      hasActingPrincipalAuthority: Boolean(data.hasActingPrincipalAuthority),
       name: data.name,
       identifier: data.identifier || credentials.identifier,
       avatarPath: data.avatarPath || '',
@@ -117,9 +141,17 @@ function AppContent() {
     return { ...data, ...user }
   }
 
-  const changeActiveRole = async (role) => {
+  const changeActiveRole = async (role, period = null) => {
     const { data } = await axios.post('/api/auth/activate-role', { role }, {
-      headers: { Authorization: `Bearer ${readSessionToken()}` },
+      headers: {
+        Authorization: `Bearer ${readSessionToken()}`,
+        ...(period?.academicYearId
+          ? { 'X-Academic-Year-Id': String(period.academicYearId) }
+          : {}),
+        ...(period?.semesterId
+          ? { 'X-Academic-Semester-Id': String(period.semesterId) }
+          : {}),
+      },
     })
     const activeRole = normalizeRole(data.role)
     const effectiveRoles = Array.isArray(data.effectiveRoles)
@@ -132,13 +164,15 @@ function AppContent() {
       throw new Error('Invalid role switch response.')
     }
     updateSessionToken(data.token)
-    updateSessionRole(activeRole, effectiveRoles)
+    const hasActingPrincipalAuthority = Boolean(data.hasActingPrincipalAuthority)
+    updateSessionRole(activeRole, effectiveRoles, hasActingPrincipalAuthority)
     setAuthUser((current) => ({
       ...current,
       role: activeRole,
       systemRole: activeRole,
       effectiveRoles,
       assignedRoles: effectiveRoles,
+      hasActingPrincipalAuthority,
     }))
     setAssignedRolesVerified(true)
   }

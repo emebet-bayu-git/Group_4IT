@@ -19,7 +19,7 @@ const grades = ['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12']
 const blankYear = { name: '', startDate: '', endDate: '', isActive: false }
 const blankTerm = { academicYearId: '', name: '', startDate: '', endDate: '', isActive: false }
 const blankSection = { gradeLevel: 'Grade 9', sectionName: '', isActive: true }
-const blankSchool = { school_id: '', school_name: '', school_code: '', address: '', region: '', zone: '', wereda: '', contact: '', contact_details: '', school_stamp_url: '', logo_path: '', principal_signature_url: '', vice_principal_signature_url: '', registrar_signature_url: '' }
+const blankSchool = { school_id: '', school_name: '', school_code: '', address: '', region: '', zone: '', wereda: '', contact: '', contact_details: '', school_stamp_url: '', logo_path: '', principal_signature_url: '', vice_principal_signature_url: '', registrar_signature_url: '', teacher_signature_url: '' }
 const blankRegisteredSchool = { name: '', code: '', region: '', zone: '', wereda: '', contactDetails: '', stamp: null, logo: null, stampPath: '', logoPath: '' }
 const blankUser = { name: '', email: '', role: 'School Admin', schoolId: '' }
 const auditRoleOptions = [
@@ -227,7 +227,10 @@ export default function AdminWorkspace({ activeTask, user }) {
           && (granted.has('setup') || accessData.role === 'School Admin')) {
           tasks.push(request('get', '/setup').then(({ data }) => setSetup({
             ...data,
-            school: { ...blankSchool, ...data.school },
+            school: {
+              ...blankSchool,
+              ...data.school,
+            },
             years: data.years.map((item) => ({ ...item, isActive: Boolean(item.isActive) })),
             terms: data.terms.map((item) => ({ ...item, name: String(item.name || '').replace(/^(?:term|semester|semister)\s*/i, 'Semester ').trim(), isActive: Boolean(item.isActive) })),
             sections: data.sections.map((item) => ({ ...item, isActive: Boolean(item.isActive) })),
@@ -649,10 +652,15 @@ export default function AdminWorkspace({ activeTask, user }) {
               <label className="block text-sm font-medium text-slate-700">{t('Upload Registrar digital signature (JPEG, PNG, WebP; max 3 MB)')}<input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={(event) => uploadAsset('registrar-signature', event.target.files?.[0])} className="mt-1 block w-full text-sm" /></label>
               {setup.school.registrar_signature_url && <img src={setup.school.registrar_signature_url} alt={t('Registrar digital signature')} className="h-16 max-w-48 object-contain" />}
             </div>
+            <div className="space-y-3">
+              <Field label="Teacher signature URL" maxLength={500} value={setup.school.teacher_signature_url || ''} onChange={(event) => updateSchool('teacher_signature_url', event.target.value)} />
+              <label className="block text-sm font-medium text-slate-700">{t('Upload default teacher signature (JPEG, PNG, WebP; max 3 MB)')}<input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={(event) => uploadAsset('teacher-signature', event.target.files?.[0])} className="mt-1 block w-full text-sm" /></label>
+              {setup.school.teacher_signature_url && <img src={setup.school.teacher_signature_url} alt={t('Default teacher signature')} className="h-16 max-w-48 object-contain" />}
+            </div>
           </div>
           <button disabled={busy} onClick={() => {
-            const { school_name, address, region, zone, wereda, contact_details, logo_path, school_stamp_url, principal_signature_url, vice_principal_signature_url, registrar_signature_url } = setup.school
-            doAction(() => request('put', '/setup', { school: { school_name, address, region, zone, wereda, contact_details, logo_path, school_stamp_url, principal_signature_url, vice_principal_signature_url, registrar_signature_url } }), 'School profile saved.')
+            const { school_name, address, region, zone, wereda, contact_details, logo_path, school_stamp_url, principal_signature_url, vice_principal_signature_url, registrar_signature_url, teacher_signature_url } = setup.school
+            doAction(() => request('put', '/setup', { school: { school_name, address, region, zone, wereda, contact_details, logo_path, school_stamp_url, principal_signature_url, vice_principal_signature_url, registrar_signature_url, teacher_signature_url } }), 'School profile saved.')
           }} className="rounded-md bg-primary-800 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{t('Save school profile')}</button>
         </div> : <div className="w-full space-y-6">
           {activeTask === 'system-access' && <>

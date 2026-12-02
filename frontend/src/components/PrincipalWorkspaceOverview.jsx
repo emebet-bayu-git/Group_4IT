@@ -7,7 +7,10 @@ import ResultApprovalDelegationPanel from './ResultApprovalDelegationPanel.jsx'
 
 const authConfig = () => ({ headers: { Authorization: `Bearer ${readSessionToken()}` } })
 
-export default function PrincipalWorkspaceOverview() {
+const isActingPrincipalDelegationError = (error) => error.response?.status === 403
+  && error.response?.data?.message === 'An active Acting Principal delegation is required for this workspace.'
+
+export default function PrincipalWorkspaceOverview({ isActingPrincipal = false, onAuthorityLost }) {
   const { t } = useTranslation()
   const [overview, setOverview] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -26,7 +29,9 @@ export default function PrincipalWorkspaceOverview() {
         }
       })
       .catch((requestError) => {
-        if (active) setError(requestError.response?.data?.message || 'Unable to load Principal workspace overview.')
+        if (!active) return
+        if (onAuthorityLost && isActingPrincipalDelegationError(requestError)) onAuthorityLost()
+        else setError(requestError.response?.data?.message || 'Unable to load Principal workspace overview.')
       })
       .finally(() => {
         if (active) setLoading(false)
@@ -68,7 +73,7 @@ export default function PrincipalWorkspaceOverview() {
         <p className="mt-1 text-sm text-slate-500">{t('Users and role counts for your school only.')}</p>
       </header>
 
-      <ResultApprovalDelegationPanel />
+      {!isActingPrincipal && <ResultApprovalDelegationPanel />}
 
       {error && <p role="alert" className="rounded-md border border-red-200 bg-red-50 p-4 text-sm text-red-700">{t(error)}</p>}
       <section className="space-y-3" aria-label={t('School user counts')}>

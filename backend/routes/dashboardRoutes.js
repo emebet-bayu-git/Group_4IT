@@ -11,6 +11,14 @@ import {
   getLeadershipSectionSubmission,
   getMyPermanentAcademicRecords,
   getRegistrarStudentAcademicRecords,
+  getRegistrarResultTransferOptions,
+  getRegistrarResultTransferStudentPeriods,
+  sendRegistrarStudentResults,
+  listRegistrarIncomingResultTransfers,
+  acceptRegistrarIncomingResultTransfer,
+  saveRegistrarPriorSchoolTranscriptRecord,
+  deleteRegistrarPriorSchoolTranscriptRecord,
+  downloadRegistrarPriorSchoolTranscriptAttachment,
   getStudentApprovedReportCard,
   searchRegistrarTranscriptStudents,
   getRegistrarSectionSubmission,
@@ -34,6 +42,7 @@ import {
   submitTeacherAdvisorSectionResults,
 } from '../controllers/teacherController.js'
 import {
+  authorizePrincipalOrActing,
   getResultApprovalDelegation,
   grantResultApprovalDelegation,
   revokeResultApprovalDelegation,
@@ -57,6 +66,29 @@ import {
   listUnitLeaderAssignments,
   updateUnitLeaderAssignment,
 } from '../controllers/unitLeaderAssignmentController.js'
+import {
+  getAttendanceReportOptions,
+  getAttendanceOptions,
+  getAttendanceRoster,
+  getSubmittedAttendanceReports,
+  saveDailyAttendance,
+  saveSemesterAbsenceTotals,
+  submitAttendanceReport,
+} from '../controllers/attendanceController.js'
+import {
+  getStaffAttendanceOptions,
+  getStaffAttendanceReport,
+  getStaffAttendanceRoster,
+  saveStaffDailyAttendance,
+} from '../controllers/staffAttendanceController.js'
+import {
+  getClassScheduleApprovals,
+  getClassScheduleOptions,
+  getManagedClassSchedule,
+  getMyClassSchedule,
+  saveManagedClassSchedule,
+  updateClassScheduleStatus,
+} from '../controllers/classScheduleController.js'
 
 const router = Router()
 const directory = path.dirname(fileURLToPath(import.meta.url))
@@ -78,10 +110,44 @@ const upload = multer({
     else callback(new Error('Only JPEG, PNG, and WebP images are allowed.'))
   },
 })
+const priorTranscriptUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, callback) => {
+    const extension = path.extname(file.originalname).toLowerCase()
+    const allowed = new Map([
+      ['.pdf', 'application/pdf'],
+      ['.jpg', 'image/jpeg'],
+      ['.jpeg', 'image/jpeg'],
+      ['.png', 'image/png'],
+    ])
+    if (allowed.get(extension) === file.mimetype) return callback(null, true)
+    const error = new Error('Attach a PDF, JPEG, or PNG transcript file.')
+    error.status = 400
+    return callback(error)
+  },
+})
 
 router.get('/home-images', getHomeImages)
 router.get('/school-profile', getPublicSchoolProfile)
 router.get('/workspace-academic-period', authenticateUser, getWorkspaceAcademicPeriod)
+router.get('/attendance/options', authenticateUser, authorizeRoles('Teacher'), getAttendanceOptions)
+router.get('/attendance/roster', authenticateUser, authorizeRoles('Teacher'), getAttendanceRoster)
+router.put('/attendance/daily', authenticateUser, authorizeRoles('Teacher'), saveDailyAttendance)
+router.put('/attendance/semester-totals', authenticateUser, authorizeRoles('Teacher'), saveSemesterAbsenceTotals)
+router.post('/attendance/reports', authenticateUser, authorizeRoles('Teacher'), submitAttendanceReport)
+router.get('/attendance/reports/options', authenticateUser, authorizeRoles('Registrar', 'Unit Leader', 'Vice Principal', 'Admin', 'Principal', 'School Admin'), getAttendanceReportOptions)
+router.get('/attendance/reports', authenticateUser, authorizeRoles('Registrar', 'Unit Leader', 'Vice Principal', 'Admin', 'Principal', 'School Admin'), getSubmittedAttendanceReports)
+router.get('/staff-attendance/options', authenticateUser, authorizeRoles('Admin', 'School Admin', 'Vice Principal', 'Principal'), getStaffAttendanceOptions)
+router.get('/staff-attendance/roster', authenticateUser, authorizeRoles('Admin', 'School Admin', 'Vice Principal'), getStaffAttendanceRoster)
+router.put('/staff-attendance/daily', authenticateUser, authorizeRoles('Admin', 'School Admin', 'Vice Principal'), saveStaffDailyAttendance)
+router.get('/staff-attendance/reports', authenticateUser, authorizeRoles('Admin', 'School Admin', 'Vice Principal', 'Principal'), getStaffAttendanceReport)
+router.get('/class-schedules/my', authenticateUser, authorizeRoles('Teacher', 'Student'), getMyClassSchedule)
+router.get('/class-schedules/options', authenticateUser, authorizeRoles('Vice Principal', 'Principal', 'Teacher', 'Student'), getClassScheduleOptions)
+router.get('/class-schedules/section', authenticateUser, authorizeRoles('Vice Principal'), getManagedClassSchedule)
+router.put('/class-schedules/sections/:sectionId', authenticateUser, authorizeRoles('Vice Principal'), saveManagedClassSchedule)
+router.get('/class-schedules/approvals', authenticateUser, authorizePrincipalOrActing, getClassScheduleApprovals)
+router.put('/class-schedules/:scheduleId/status', authenticateUser, authorizeRoles('Vice Principal', 'Principal'), updateClassScheduleStatus)
 router.get('/academic-options', authenticateUser, authorizeRoles('Registrar'), getAcademicOptions)
 router.get('/students/me', authenticateUser, getStudentProfile)
 router.get('/teacher/classes', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), listTeacherClasses)
@@ -95,18 +161,26 @@ router.get('/vice-principal/unit-leader-assignments', authenticateUser, authoriz
 router.post('/vice-principal/unit-leader-assignments', authenticateUser, authorizeRoles('Vice Principal'), createUnitLeaderAssignment)
 router.put('/vice-principal/unit-leader-assignments/:id', authenticateUser, authorizeRoles('Vice Principal'), updateUnitLeaderAssignment)
 router.delete('/vice-principal/unit-leader-assignments/:id', authenticateUser, authorizeRoles('Vice Principal'), deleteUnitLeaderAssignment)
-router.get('/leadership/section-results', authenticateUser, authorizeRoles('Principal', 'Vice Principal'), listLeadershipSectionSubmissions)
-router.get('/leadership/section-results/:id', authenticateUser, authorizeRoles('Principal', 'Vice Principal'), getLeadershipSectionSubmission)
-router.post('/leadership/section-results/:id/approve', authenticateUser, authorizeRoles('Principal', 'Vice Principal'), approveLeadershipSectionSubmission)
+router.get('/leadership/section-results', authenticateUser, authorizePrincipalOrActing, listLeadershipSectionSubmissions)
+router.get('/leadership/section-results/:id', authenticateUser, authorizePrincipalOrActing, getLeadershipSectionSubmission)
+router.post('/leadership/section-results/:id/approve', authenticateUser, authorizePrincipalOrActing, approveLeadershipSectionSubmission)
 router.get('/result-approval/delegation', authenticateUser, authorizeRoles('Principal', 'School Admin'), getResultApprovalDelegation)
 router.post('/result-approval/delegation', authenticateUser, authorizeRoles('Principal', 'School Admin'), grantResultApprovalDelegation)
 router.delete('/result-approval/delegation/:id', authenticateUser, authorizeRoles('Principal', 'School Admin'), revokeResultApprovalDelegation)
-router.get('/principal/overview', authenticateUser, authorizeRoles('Principal'), getPrincipalWorkspaceOverview)
-router.get('/principal/promotion-status', authenticateUser, authorizeRoles('Principal'), getPrincipalPromotionStatus)
+router.get('/principal/overview', authenticateUser, authorizePrincipalOrActing, getPrincipalWorkspaceOverview)
+router.get('/principal/promotion-status', authenticateUser, authorizePrincipalOrActing, getPrincipalPromotionStatus)
 router.get('/student/report-card', authenticateUser, authorizeRoles('Student'), getStudentApprovedReportCard)
 router.get('/student/academic-records', authenticateUser, authorizeRoles('Student'), getMyPermanentAcademicRecords)
 router.get('/registrar/transcripts/search', authenticateUser, authorizeRoles('Registrar'), searchRegistrarTranscriptStudents)
+router.get('/registrar/result-transfers/options', authenticateUser, authorizeRoles('Registrar'), getRegistrarResultTransferOptions)
+router.get('/registrar/result-transfers/incoming', authenticateUser, authorizeRoles('Registrar'), listRegistrarIncomingResultTransfers)
+router.get('/registrar/result-transfers/students/:studentId/periods', authenticateUser, authorizeRoles('Registrar'), getRegistrarResultTransferStudentPeriods)
+router.post('/registrar/result-transfers', authenticateUser, authorizeRoles('Registrar'), sendRegistrarStudentResults)
+router.post('/registrar/result-transfers/:transferId/accept', authenticateUser, authorizeRoles('Registrar'), acceptRegistrarIncomingResultTransfer)
 router.get('/registrar/academic-records/:studentId', authenticateUser, authorizeRoles('Registrar'), getRegistrarStudentAcademicRecords)
+router.put('/registrar/academic-records/:studentId/prior-records', authenticateUser, authorizeRoles('Registrar'), priorTranscriptUpload.single('attachment'), saveRegistrarPriorSchoolTranscriptRecord)
+router.delete('/registrar/academic-records/:studentId/prior-records/:recordId', authenticateUser, authorizeRoles('Registrar'), deleteRegistrarPriorSchoolTranscriptRecord)
+router.get('/registrar/prior-school-records/:recordId/attachment', authenticateUser, authorizeRoles('Registrar'), downloadRegistrarPriorSchoolTranscriptAttachment)
 router.post('/registrar/students/:studentId/transfer-out', authenticateUser, authorizeRoles('Registrar'), markRegistrarStudentTransferredOut)
 router.get('/registrar/section-allocation', authenticateUser, authorizeRoles('Registrar'), getRegistrarSectionAllocation)
 router.post('/registrar/section-allocation/preview', authenticateUser, authorizeRoles('Registrar'), previewRegistrarSections)

@@ -32,7 +32,12 @@ function MetricCard({ label, value, icon: Icon }) {
   </article>
 }
 
-export default function AcademicVicePrincipalWorkspace({ view = 'overview', curriculumApiBase = '/api/admin' }) {
+export default function AcademicVicePrincipalWorkspace({
+  view = 'overview',
+  curriculumApiBase = '/api/admin',
+  hasActingPrincipalAuthority = false,
+  onAuthorityLost,
+}) {
   const { t } = useTranslation()
   const [workspace, setWorkspace] = useState(null)
   const [grade, setGrade] = useState(grades[0])
@@ -106,7 +111,7 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview', curr
         setWorkloadAcademicYearId(String(data.activeAcademicYearId))
       }
       const periodSections = data.sections.filter(
-        (section) => Number(section.academicYearId) === Number(data.academicYearId),
+        (section) => section.academicYearLabel === data.academicYear,
       )
       const sectionExists = periodSections.some((section) => String(section.id) === String(nextSectionId))
       if (!sectionExists && selectFirstSection) {
@@ -156,7 +161,7 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview', curr
   }, [sectionId])
 
   const sections = (workspace?.sections || []).filter(
-    (section) => Number(section.academicYearId) === Number(workspace?.academicYearId),
+    (section) => section.academicYearLabel === workspace?.academicYear,
   )
   const allGradeSections = sections.filter((section) => section.gradeLevel === grade)
   const gradeSections = requiresStream(grade) && streams.includes(sectionStream)
@@ -574,7 +579,7 @@ export default function AcademicVicePrincipalWorkspace({ view = 'overview', curr
               <MetricCard label={t('Teachers Near Workload Target')} value={stats.teachersNearPeriodLimit || 0} icon={Users} />
               <MetricCard label={t('Sections Without Homeroom Teachers')} value={stats.sectionsWithoutHomeroomTeachers || 0} icon={CalendarDays} />
             </div>
-            <LeadershipResultsView />
+            {hasActingPrincipalAuthority && <LeadershipResultsView onAuthorityLost={onAuthorityLost} />}
           </div>
           : <div className="space-y-5">
             {!selectedSection && !isWorkload && !isSubjectRegister && !isSubjectAssignments

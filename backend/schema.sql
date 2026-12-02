@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS users (
   gender ENUM('Female', 'Male') NULL,
   school_id INT NULL,
   avatar_path VARCHAR(500) NULL,
+  signature_url VARCHAR(500) NULL,
   password VARCHAR(255) NOT NULL,
   must_change_password BOOLEAN NOT NULL DEFAULT TRUE,
   role ENUM(

@@ -7,7 +7,10 @@ import { isFailingMark } from '../../../shared/promotionRules.js'
 
 const authConfig = () => ({ headers: { Authorization: 'Bearer ' + readSessionToken() } })
 
-export default function LeadershipResultsView() {
+const isActingPrincipalDelegationError = (error) => error.response?.status === 403
+  && error.response?.data?.message === 'An active Acting Principal delegation is required for this workspace.'
+
+export default function LeadershipResultsView({ onAuthorityLost }) {
   const { t } = useTranslation()
   const [submissions, setSubmissions] = useState([])
   const [selectedId, setSelectedId] = useState('')
@@ -28,6 +31,10 @@ export default function LeadershipResultsView() {
       setSelectedId((current) => available.some((item) => String(item.id) === current)
         ? current : String(available[0]?.id || ''))
     } catch (error) {
+      if (onAuthorityLost && isActingPrincipalDelegationError(error)) {
+        onAuthorityLost()
+        return
+      }
       toast.error(t(error.response?.data?.message || 'Unable to load submitted section results.'))
     } finally {
       setLoading(false)
@@ -49,7 +56,8 @@ export default function LeadershipResultsView() {
     } catch (error) {
       if (request === requestId.current) {
         setDetails(null)
-        toast.error(t(error.response?.data?.message || 'Unable to load submitted section results.'))
+        if (onAuthorityLost && isActingPrincipalDelegationError(error)) onAuthorityLost()
+        else toast.error(t(error.response?.data?.message || 'Unable to load submitted section results.'))
       }
     } finally {
       if (request === requestId.current) setLoadingDetails(false)
@@ -69,7 +77,8 @@ export default function LeadershipResultsView() {
       toast.success(t('Section results approved.'))
       await loadSubmissions()
     } catch (error) {
-      toast.error(t(error.response?.data?.message || 'Unable to approve section results.'))
+      if (onAuthorityLost && isActingPrincipalDelegationError(error)) onAuthorityLost()
+      else toast.error(t(error.response?.data?.message || 'Unable to approve section results.'))
     } finally {
       setApproving(false)
     }

@@ -1,4 +1,10 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import bcrypt from 'bcryptjs'
 import { pool } from '../config/db.js'
+import { DEFAULT_TEMPORARY_PASSWORD } from '../utils/accountDefaults.js'
 import { getEffectiveRoles } from '../utils/effectiveRoles.js'
 import { isValidMarkPair, parseMark } from '../utils/markValidation.js'
 import { getCurrentYearSectionAssignments, isSameSectionAssignment } from '../utils/currentYearSectionAssignments.js'
@@ -13,11 +19,63 @@ import {
   normalizeSemesterNumber,
 } from '../utils/activeAcademicPeriod.js'
 import { getAcademicYearStart, mergeAcademicYearOptions } from '../utils/academicYearOptions.js'
+import {
+  validatePriorSchoolTranscriptPayload,
+  validatePriorTranscriptAttachment,
+} from '../utils/priorSchoolTranscript.js'
+import {
+  validateResultTransferPayload,
+  validateTransferStudentProfile,
+} from '../utils/resultTransfer.js'
 
 const validId = (value) => /^\d+$/.test(String(value)) && Number.isSafeInteger(Number(value)) && Number(value) > 0
+const priorTranscriptDirectory = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../private_uploads/prior-school-transcripts'
+)
+const studentPhotoDirectory = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../uploads/students'
+)
 const normalizeSemesterName = (name) => {
   const semesterNumber = normalizeSemesterNumber(name)
   return semesterNumber ? `semester ${semesterNumber}` : String(name || '').trim().toLowerCase()
+}
+
+async function copyTransferStudentPhoto(photoUrl, prefix) {
+  const value = typeof photoUrl === 'string' ? photoUrl.trim() : ''
+  if (!value || value.length > 500) return { url: null, filePath: null }
+  if (/^https?:\/\//i.test(value)) return { url: value, filePath: null }
+  const photoPrefix = '/uploads/students/'
+  if (!value.startsWith(photoPrefix)) return { url: null, filePath: null }
+  const sourceFileName = path.basename(value.slice(photoPrefix.length))
+  const extension = path.extname(sourceFileName).toLowerCase()
+  if (value !== `${photoPrefix}${sourceFileName}`
+    || !['.jpg', '.jpeg', '.png', '.webp'].includes(extension)) {
+    return { url: null, filePath: null }
+  }
+  const targetFileName = `${prefix}-${crypto.randomUUID()}${extension}`
+  const sourcePath = path.join(studentPhotoDirectory, sourceFileName)
+  const targetPath = path.join(studentPhotoDirectory, targetFileName)
+  await fs.mkdir(studentPhotoDirectory, { recursive: true })
+  try {
+    await fs.copyFile(sourcePath, targetPath)
+  } catch (error) {
+    if (error.code === 'ENOENT') return { url: null, filePath: null }
+    throw error
+  }
+  return { url: `${photoPrefix}${targetFileName}`, filePath: targetPath }
+}
+
+async function removeTransferStudentPhoto(filePath) {
+  if (!filePath) return
+  try {
+    await fs.unlink(filePath)
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      console.error('Unable to remove a result-transfer student photo:', error.message)
+    }
+  }
 }
 
 const roundedAverage = (values) => Math.round(values.reduce((sum, value) => sum + Number(value), 0) / values.length * 100) / 100
@@ -213,7 +271,7 @@ async function canUnitLeaderAccessSection(context, userId, sectionId, executor =
 async function getUnitLeaderAssignedActiveSections(context, userId, executor = pool) {
   if (!context.period) return []
   const activeSections = await getActiveSections(
-    executor, context.schoolId, context.period.academicYearId, context.period.termId
+    executor, context.schoolId, context.period
   )
   if (!activeSections.length) return []
   const assignments = context.role === 'Unit Leader'
@@ -236,7 +294,7 @@ async function getUnitLeaderAssignedActiveSections(context, userId, executor = p
 async function getActiveHomeroomSections(context, userId, executor = pool) {
   if (!context.period) return []
   const sections = await getActiveSections(
-    executor, context.schoolId, context.period.academicYearId, context.period.termId
+    executor, context.schoolId, context.period
   )
   return sections.filter((section) => Number(section.homeroomTeacherId) === Number(userId))
 }
@@ -301,6 +359,7 @@ export async function listTeacherClasses(req, res, next) {
          AND studentAccount.role = 'Student' AND studentAccount.is_active = TRUE
        WHERE assignment.teacher_id = ? AND assignment.school_id = ? AND section.id IS NOT NULL
          AND section.academic_year_id = ?
+         AND section.academic_year_label = ?
          AND (? <> 'Unit Leader' OR ? = TRUE OR EXISTS (
            SELECT 1 FROM unit_leader_section_assignments unitAssignment
            WHERE unitAssignment.school_id = assignment.school_id
@@ -314,17 +373,28 @@ export async function listTeacherClasses(req, res, next) {
         context.period?.academicYearId ?? null, context.period?.termId ?? null,
         context.period?.academicYearId ?? null,
         req.user.id, context.schoolId, context.period?.academicYearId ?? null,
+        context.period?.academicYear ?? null,
         context.role, context.hasTeacherRole ? 1 : 0]
     )
+    const currentYearAssignments = context.period
+      ? await getCurrentYearSectionAssignments(pool, context.schoolId, context.period)
+      : []
     if (context.period) {
-      const currentYearAssignments = await getCurrentYearSectionAssignments(pool, context.schoolId, context.period)
       for (const assignedClass of classes) {
         assignedClass.studentCount = currentYearAssignments.filter((student) => (
           isSameSectionAssignment(student, assignedClass)
         )).length
       }
     }
-    return res.json({ classes, advisorSections: [], period: context.period })
+    const advisorSections = context.period
+      ? (await getActiveHomeroomSections(context, req.user.id)).map((section) => ({
+        ...section,
+        studentCount: currentYearAssignments.filter((student) => (
+          isSameSectionAssignment(student, section)
+        )).length,
+      }))
+      : []
+    return res.json({ classes, advisorSections, period: context.period })
   } catch (error) {
     logTeacherEndpointError('GET /api/teacher/classes', error)
     return res.status(503).json({ message: 'Unable to load assigned classes. Please retry or contact your school administrator.' })
@@ -1397,9 +1467,15 @@ export async function approveLeadershipSectionSubmission(req, res, next) {
       ? `Approved by ${authority.user.name} (Acting Principal)`
       : `Approved by ${authority.user.name} (Principal)`
     const delegation = authority.delegation
-    const approverSignaturePath = authority.user.role === 'Vice Principal'
-      ? school.vicePrincipalSignaturePath
-      : school.principalSignaturePath
+    const [[approverProfile]] = await connection.execute(
+      'SELECT signature_url AS signatureUrl FROM users WHERE id = ? AND school_id = ? LIMIT 1',
+      [authority.user.id, schoolId]
+    )
+    const approverSignaturePath = approverProfile?.signatureUrl || (
+      authority.user.role === 'Vice Principal'
+        ? school.vicePrincipalSignaturePath
+        : school.principalSignaturePath
+    )
     await connection.execute(
       `UPDATE section_result_submissions
        SET status = 'approved_by_principal', approved_by = ?, approved_by_role = ?,
@@ -1554,9 +1630,9 @@ export async function submitRegistrarSectionSubmission(req, res, next) {
     }
     await connection.execute(
       `UPDATE section_result_submissions
-       SET status = 'submitted_to_principal', registrar_return_note = NULL
+       SET status = 'submitted_to_principal', registrar_return_note = NULL, registrar_user_id = ?
        WHERE id = ? AND school_id = ?`,
-      [submission.id, schoolId]
+      [req.user.id, submission.id, schoolId]
     )
     await recordActivity(connection, req, {
       action: 'result_submission.sent_to_principal',
@@ -1606,7 +1682,7 @@ export async function returnRegistrarSectionSubmission(req, res, next) {
     }
     await connection.execute(
       `UPDATE section_result_submissions
-       SET status = 'returned_to_unit_leader', registrar_return_note = ?
+       SET status = 'returned_to_unit_leader', registrar_return_note = ?, registrar_user_id = NULL
        WHERE id = ? AND school_id = ?`,
       [reason, submission.id, schoolId]
     )
@@ -1850,14 +1926,21 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
               school.stamp_url
             ) AS stampPath,
             COALESCE(
-              submission.approval_signature_path,
-              school.principal_signature_url,
-              school.signature_path
+              approver.signature_url,
+              CASE
+                WHEN COALESCE(submission.approved_by_role, approver.role) = 'Vice Principal'
+                  THEN school.vice_principal_signature_url
+                ELSE COALESCE(school.principal_signature_url, school.signature_path)
+              END,
+              submission.approval_signature_path
             ) AS signaturePath,
             COALESCE(
-              submission.approval_registrar_signature_path,
-              school.registrar_signature_url
+              archivalRegistrar.signature_url,
+              registrarReviewer.signature_url,
+              school.registrar_signature_url,
+              submission.approval_registrar_signature_path
             ) AS registrarSignaturePath,
+            COALESCE(archivalRegistrar.full_name, registrarReviewer.full_name) AS registrarName,
             submission.approval_school_logo_path AS logoPath,
             submission.approval_school_name AS schoolName,
             submission.approval_school_code AS schoolCode,
@@ -1868,13 +1951,25 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
             submission.approval_school_contact AS schoolContact,
             submission.approval_context AS approvalContext,
             section.id AS sectionId,
-            homeroom.full_name AS homeroomTeacherName
+            homeroom.full_name AS homeroomTeacherName,
+            COALESCE(homeroom.signature_url, school.teacher_signature_url) AS homeroomSignaturePath
      FROM section_result_submissions submission
      JOIN school_sections section ON section.id = submission.section_id
        AND section.school_id = submission.school_id
      JOIN schools school ON school.id = submission.school_id
      LEFT JOIN users approver ON approver.id = submission.approved_by
      LEFT JOIN users homeroom ON homeroom.id = section.homeroom_teacher_id
+       AND homeroom.school_id = submission.school_id
+     LEFT JOIN users archivalRegistrar ON archivalRegistrar.id = (
+       SELECT archivedRecord.archived_by
+       FROM permanent_academic_records archivedRecord
+       WHERE archivedRecord.school_id = submission.school_id
+         AND archivedRecord.source_submission_id = submission.id
+       ORDER BY archivedRecord.id
+       LIMIT 1
+     ) AND archivalRegistrar.school_id = submission.school_id
+     LEFT JOIN users registrarReviewer ON registrarReviewer.id = submission.registrar_user_id
+       AND registrarReviewer.school_id = submission.school_id
      WHERE submission.school_id = ?
        AND submission.academic_year_id = ? AND submission.term_id IN (${termPlaceholders})
        AND submission.status IN ('approved_by_principal', 'published')
@@ -2039,7 +2134,26 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
     `SELECT summary.student_id AS studentId, summary.term_id AS termId,
             summary.average_100 AS average, summary.section_rank AS sectionRank,
             summary.annual_average_100 AS annualAverage,
-            summary.annual_rank AS annualRank, summary.promotion_status AS promotionStatus
+            summary.annual_rank AS annualRank, summary.promotion_status AS promotionStatus,
+            (SELECT COUNT(*) FROM student_attendance daily
+             WHERE daily.school_id = summary.school_id
+               AND daily.student_id = summary.student_id
+               AND daily.academic_year_id = summary.academic_year_id
+               AND daily.term_id = summary.term_id
+               AND daily.section_id = summary.section_id) AS dailyAttendanceCount,
+            (SELECT SUM(daily.status = 'Absent') FROM student_attendance daily
+             WHERE daily.school_id = summary.school_id
+               AND daily.student_id = summary.student_id
+               AND daily.academic_year_id = summary.academic_year_id
+               AND daily.term_id = summary.term_id
+               AND daily.section_id = summary.section_id) AS dailyAbsentCount,
+            (SELECT manual.absent_days FROM student_attendance_semester_totals manual
+             WHERE manual.school_id = summary.school_id
+               AND manual.student_id = summary.student_id
+               AND manual.academic_year_id = summary.academic_year_id
+               AND manual.term_id = summary.term_id
+               AND manual.section_id = summary.section_id
+             LIMIT 1) AS manualAbsentDays
      FROM approved_student_term_summaries summary
      JOIN section_result_submissions approvedSubmission
        ON approvedSubmission.id = summary.submission_id
@@ -2083,6 +2197,11 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
       : null
     const decision = evaluatePromotion(marks)
     const summary = summariesByStudent.get(studentId)?.get(termId)
+    const manualAbsentDays = summary?.manualAbsentDays === null || summary?.manualAbsentDays === undefined
+      ? null
+      : Number(summary.manualAbsentDays)
+    const supportsAttendanceCard = ['Grade 9', 'Grade 10', 'Grade 11'].includes(submission.gradeLevel)
+    const hasAttendanceRecords = Number(summary?.dailyAttendanceCount) > 0
     return {
       subjects: subjects.map((subject, index) => ({
         subjectId: subject.subjectId,
@@ -2099,6 +2218,11 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
         ? Number(summary.sectionRank)
         : null,
       gpa: gradePointAverage(marks),
+      absentDays: supportsAttendanceCard
+        ? manualAbsentDays !== null
+          ? manualAbsentDays
+          : hasAttendanceRecords ? Number(summary.dailyAbsentCount) || 0 : null
+        : null,
       approval: approvalByStudentTerm.get(studentId)?.get(termId) || null,
     }
   }
@@ -2121,6 +2245,11 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
         ? round(annualMarks.reduce((sum, mark) => sum + mark, 0))
         : null
       const annualAverage = hasAnnual ? annualDecision.average : null
+      const annualAbsentDays = [semester1Row?.absentDays, semester2Row?.absentDays]
+        .filter((value) => value !== null && value !== undefined)
+      const totalAnnualAbsentDays = annualAbsentDays.length === 2
+        ? annualAbsentDays.reduce((sum, value) => sum + Number(value), 0)
+        : null
       const termApprovals = approvalByStudentTerm.get(studentId) || new Map()
       const approvalFor = (term) => term ? termApprovals.get(Number(term.id)) || null : null
       const sex = String(detail.sex || '').toUpperCase()
@@ -2161,6 +2290,9 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
           })),
           total: annualTotal,
           average: annualAverage,
+          absentDays: ['Grade 9', 'Grade 10', 'Grade 11'].includes(submission.gradeLevel)
+            ? totalAnnualAbsentDays
+            : null,
           failedSubjectCount: annualDecision.failedSubjectCount,
           promotionStatus: annualSummary?.promotionStatus || annualDecision.promotionStatus,
           rank: annualSummary?.annualRank === null || annualSummary?.annualRank === undefined
@@ -2643,8 +2775,23 @@ async function loadApprovedStudentReportCard(executor, student, schoolId, academ
             submission.approval_context AS approvalContext,
             grantor.full_name AS delegatedByName,
             submission.approval_stamp_path AS stampPath,
-            submission.approval_signature_path AS signaturePath,
-            submission.approval_registrar_signature_path AS registrarSignaturePath,
+            COALESCE(
+              approver.signature_url,
+              CASE
+                WHEN COALESCE(submission.approved_by_role, approver.role) = 'Vice Principal'
+                  THEN school.vice_principal_signature_url
+                ELSE COALESCE(school.principal_signature_url, school.signature_path)
+              END,
+              submission.approval_signature_path
+            ) AS signaturePath,
+            COALESCE(
+              archivalRegistrar.signature_url,
+              registrarReviewer.signature_url,
+              school.registrar_signature_url,
+              submission.approval_registrar_signature_path
+            ) AS registrarSignaturePath,
+            COALESCE(archivalRegistrar.full_name, registrarReviewer.full_name) AS registrarName,
+            COALESCE(homeroom.signature_url, school.teacher_signature_url) AS homeroomSignaturePath,
             submission.approval_school_logo_path AS logoPath,
             submission.approval_school_code AS schoolCode,
             submission.approval_school_address AS schoolAddress,
@@ -2654,7 +2801,26 @@ async function loadApprovedStudentReportCard(executor, student, schoolId, academ
             submission.approval_school_contact AS schoolContact,
             COALESCE(submission.approval_school_name, school.name) AS schoolName,
             year.name AS academicYear,
-            term.name AS semester
+            term.name AS semester,
+            (SELECT COUNT(*) FROM student_attendance daily
+             WHERE daily.school_id = summary.school_id
+               AND daily.student_id = summary.student_id
+               AND daily.academic_year_id = summary.academic_year_id
+               AND daily.term_id = summary.term_id
+               AND daily.section_id = summary.section_id) AS dailyAttendanceCount,
+            (SELECT SUM(daily.status = 'Absent') FROM student_attendance daily
+             WHERE daily.school_id = summary.school_id
+               AND daily.student_id = summary.student_id
+               AND daily.academic_year_id = summary.academic_year_id
+               AND daily.term_id = summary.term_id
+               AND daily.section_id = summary.section_id) AS dailyAbsentCount,
+            (SELECT manual.absent_days FROM student_attendance_semester_totals manual
+             WHERE manual.school_id = summary.school_id
+               AND manual.student_id = summary.student_id
+               AND manual.academic_year_id = summary.academic_year_id
+               AND manual.term_id = summary.term_id
+               AND manual.section_id = summary.section_id
+             LIMIT 1) AS manualAbsentDays
      FROM approved_student_term_summaries summary
      JOIN section_result_submissions submission ON submission.id = summary.submission_id
        AND submission.status IN ('approved_by_principal', 'published')
@@ -2664,7 +2830,19 @@ async function loadApprovedStudentReportCard(executor, student, schoolId, academ
      LEFT JOIN school_sections section ON section.id = summary.section_id
        AND section.school_id = summary.school_id
      LEFT JOIN users homeroom ON homeroom.id = section.homeroom_teacher_id
+       AND homeroom.school_id = summary.school_id
      LEFT JOIN users approver ON approver.id = submission.approved_by
+     LEFT JOIN users archivalRegistrar ON archivalRegistrar.id = (
+       SELECT archivedRecord.archived_by
+       FROM permanent_academic_records archivedRecord
+       WHERE archivedRecord.school_id = summary.school_id
+         AND archivedRecord.student_id = summary.student_id
+         AND archivedRecord.source_submission_id = submission.id
+       ORDER BY archivedRecord.id DESC
+       LIMIT 1
+     ) AND archivalRegistrar.school_id = summary.school_id
+     LEFT JOIN users registrarReviewer ON registrarReviewer.id = submission.registrar_user_id
+       AND registrarReviewer.school_id = summary.school_id
      LEFT JOIN users grantor ON grantor.id = submission.delegated_by_user_id
      WHERE summary.school_id = ? AND summary.student_id = ? ${yearCondition}
      ORDER BY year.start_date DESC, term.start_date DESC, term.id DESC`,
@@ -2679,6 +2857,11 @@ async function loadApprovedStudentReportCard(executor, student, schoolId, academ
     if (!results.length) continue
     const decision = evaluatePromotion(results.map((result) => result.total100))
     const resultMarks = results.map((result) => Number(result.total100))
+    const hasAttendanceRecords = Number(summary.dailyAttendanceCount) > 0
+    const supportsAttendanceCard = ['Grade 9', 'Grade 10', 'Grade 11'].includes(summary.gradeLevel)
+    const manualAbsentDays = summary.manualAbsentDays === null || summary.manualAbsentDays === undefined
+      ? null
+      : Number(summary.manualAbsentDays)
     semesters.push({
       semester: formatSemesterName(summary.semester),
       gradeLevel: summary.gradeLevel,
@@ -2692,6 +2875,14 @@ async function loadApprovedStudentReportCard(executor, student, schoolId, academ
         ? null
         : Number(summary.average),
       failedSubjectCount: decision.failedSubjectCount,
+      absentDays: supportsAttendanceCard
+        ? manualAbsentDays !== null
+          ? manualAbsentDays
+          : hasAttendanceRecords ? Number(summary.dailyAbsentCount) || 0 : null
+        : null,
+      attendanceSource: !supportsAttendanceCard
+        ? 'unrecorded'
+        : manualAbsentDays !== null ? 'manual' : hasAttendanceRecords ? 'daily' : 'unrecorded',
       promotionStatus: decision.promotionStatus,
       sectionRank: summary.sectionRank === null || summary.sectionRank === undefined
         ? null
@@ -2715,6 +2906,8 @@ async function loadApprovedStudentReportCard(executor, student, schoolId, academ
         stampPath: summary.stampPath,
         signaturePath: summary.signaturePath,
         registrarSignaturePath: summary.registrarSignaturePath,
+        registrarName: summary.registrarName || '',
+        homeroomSignaturePath: summary.homeroomSignaturePath,
         logoPath: summary.logoPath,
         schoolCode: summary.schoolCode,
         schoolAddress: summary.schoolAddress,
@@ -2773,6 +2966,8 @@ async function loadApprovedStudentReportCard(executor, student, schoolId, academ
     }
     const canFinalizeAnnual = sameAnnualStream && annualDecision.complete
     const metadataSemester = semester2 || semester1
+    const annualAbsentDays = [semester1?.absentDays, semester2?.absentDays]
+      .filter((value) => value !== null && value !== undefined)
     annualReport = {
       gradeLevel: metadataSemester.gradeLevel,
       sectionName: metadataSemester.sectionName,
@@ -2782,6 +2977,10 @@ async function loadApprovedStudentReportCard(executor, student, schoolId, academ
         ? Math.round(annualDecision.subjects.reduce((sum, subject) => sum + subject.annualMark, 0) * 100) / 100
         : null,
       annualAverage: canFinalizeAnnual ? annualDecision.average : null,
+      absentDays: ['Grade 9', 'Grade 10', 'Grade 11'].includes(metadataSemester.gradeLevel)
+        && annualAbsentDays.length === 2
+        ? annualAbsentDays.reduce((sum, value) => sum + Number(value), 0)
+        : null,
       failedSubjectCount: canFinalizeAnnual ? annualDecision.failedSubjectCount : null,
       sectionRank: canFinalizeAnnual && metadataSemester.annualRank !== null
         && metadataSemester.annualRank !== undefined
@@ -2876,8 +3075,22 @@ async function loadPermanentRecords(schoolId, studentId, throughAcademicYear = n
             record.school_region AS schoolRegion, record.school_zone AS schoolZone,
             record.school_wereda AS schoolWereda, record.school_contact AS schoolContact,
             record.logo_path AS logoPath, record.stamp_path AS stampPath,
-            record.signature_path AS signaturePath,
-            record.registrar_signature_path AS registrarSignaturePath,
+            COALESCE(
+              approver.signature_url,
+              CASE
+                WHEN COALESCE(record.approved_by_role, approver.role) = 'Vice Principal'
+                  THEN school.vice_principal_signature_url
+                ELSE COALESCE(school.principal_signature_url, school.signature_path)
+              END,
+              record.signature_path
+            ) AS signaturePath,
+            COALESCE(
+              archivalRegistrar.signature_url,
+              school.registrar_signature_url,
+              record.registrar_signature_path
+            ) AS registrarSignaturePath,
+            archivalRegistrar.full_name AS registrarName,
+            COALESCE(homeroom.signature_url, school.teacher_signature_url) AS homeroomSignaturePath,
             record.principal_name AS principalName,
             record.homeroom_teacher_name AS homeroomTeacherName,
             record.approved_at AS approvedAt, record.archived_at AS archivedAt,
@@ -2896,11 +3109,26 @@ async function loadPermanentRecords(schoolId, studentId, throughAcademicYear = n
        ON summary.school_id = record.school_id AND summary.student_id = record.student_id
        AND summary.academic_year_id = record.academic_year_id AND summary.term_id = record.term_id
      LEFT JOIN users approver ON approver.id = record.approved_by
+     LEFT JOIN users archivalRegistrar ON archivalRegistrar.id = record.archived_by
+       AND archivalRegistrar.school_id = record.school_id
+     LEFT JOIN schools school ON school.id = record.school_id
+     LEFT JOIN section_result_submissions sourceSubmission
+       ON sourceSubmission.id = record.source_submission_id
+       AND sourceSubmission.school_id = record.school_id
+     LEFT JOIN school_sections sourceSection ON sourceSection.id = sourceSubmission.section_id
+       AND sourceSection.school_id = record.school_id
+     LEFT JOIN users homeroom ON homeroom.id = sourceSection.homeroom_teacher_id
+       AND homeroom.school_id = record.school_id
      LEFT JOIN users grantor ON grantor.id = record.delegated_by_user_id
      WHERE record.school_id = ? AND record.student_id = ? ${yearCondition}
      ORDER BY record.academic_year DESC, record.term_id DESC, record.subject`,
     queryValues
   )
+  const nullableTranscriptNumber = (value) => {
+    if (value === null || value === undefined || (typeof value === 'string' && value.trim() === '')) return null
+    const number = Number(value)
+    return Number.isFinite(number) ? number : null
+  }
   const records = throughAcademicYearName
     ? loadedRecords.filter((record) => {
       const startYear = getAcademicYearStart(record.academicYear)
@@ -2911,7 +3139,12 @@ async function loadPermanentRecords(schoolId, studentId, throughAcademicYear = n
     : loadedRecords
   const periods = new Map()
   for (const record of records) {
-    const key = `${record.academicYear}:${record.semester}`
+    const key = JSON.stringify([
+      record.gradeLevel,
+      record.academicYear,
+      record.semester,
+      record.stream || '',
+    ])
     if (!periods.has(key)) periods.set(key, {
       academicYear: record.academicYear,
       academicYearId: Number(record.academicYearId),
@@ -2922,12 +3155,12 @@ async function loadPermanentRecords(schoolId, studentId, throughAcademicYear = n
       gradeLevel: record.gradeLevel,
       sectionName: record.sectionName,
       stream: record.stream,
-      sgpa: Number(record.sgpa),
-      cgpa: Number(record.cgpa),
-      sectionRank: record.sectionRank === null ? null : Number(record.sectionRank),
-      annualRank: record.annualRank === null ? null : Number(record.annualRank),
+      sgpa: nullableTranscriptNumber(record.sgpa),
+      cgpa: nullableTranscriptNumber(record.cgpa),
+      sectionRank: nullableTranscriptNumber(record.sectionRank),
+      annualRank: nullableTranscriptNumber(record.annualRank),
       promotionStatus: record.promotionStatus,
-      annualAverage: record.annualAverage === null ? null : Number(record.annualAverage),
+      annualAverage: nullableTranscriptNumber(record.annualAverage),
       schoolName: record.schoolName,
       schoolCode: record.schoolCode,
       schoolAddress: record.schoolAddress,
@@ -2939,6 +3172,8 @@ async function loadPermanentRecords(schoolId, studentId, throughAcademicYear = n
       stampPath: record.stampPath,
       signaturePath: record.signaturePath,
       registrarSignaturePath: record.registrarSignaturePath,
+      registrarName: record.registrarName || '',
+      homeroomSignaturePath: record.homeroomSignaturePath,
       principalName: record.principalName,
       homeroomTeacherName: record.homeroomTeacherName,
       approvedBy: record.approvedBy,
@@ -2955,13 +3190,919 @@ async function loadPermanentRecords(schoolId, studentId, throughAcademicYear = n
     })
     periods.get(key).subjects.push({
       name: record.subject,
-      assessment40: Number(record.assessment40),
-      final60: Number(record.final60),
-      total100: Number(record.total100),
-      gradePoint: Number(record.gradePoint),
+      assessment40: nullableTranscriptNumber(record.assessment40),
+      final60: nullableTranscriptNumber(record.final60),
+      total100: nullableTranscriptNumber(record.total100),
+      gradePoint: nullableTranscriptNumber(record.gradePoint),
     })
   }
   return [...periods.values()]
+}
+
+async function loadPriorSchoolTranscriptRecords(executor, schoolId, studentId, throughAcademicYear = null) {
+  const [rows] = await executor.execute(
+    `SELECT period.id, period.source_school_name AS sourceSchoolName,
+            period.source_school_identifier AS sourceSchoolIdentifier,
+            period.source_school_location AS sourceSchoolLocation,
+            period.grade_level AS gradeLevel, period.section_name AS sectionName,
+            period.academic_year AS academicYear, period.semester,
+            period.rank_value AS sectionRank, period.conduct,
+            period.attachment_file_name AS attachmentFileName,
+            subject.subject AS subjectName, subject.total_100 AS total100,
+            COALESCE(preparer.signature_url, school.registrar_signature_url) AS registrarSignaturePath,
+            preparer.full_name AS registrarName
+     FROM prior_school_transcript_periods period
+     LEFT JOIN prior_school_transcript_subjects subject ON subject.period_id = period.id
+     LEFT JOIN users preparer ON preparer.id = period.created_by
+       AND preparer.school_id = period.school_id
+     LEFT JOIN schools school ON school.id = period.school_id
+     WHERE period.school_id = ? AND period.student_id = ?
+     ORDER BY period.academic_year DESC, period.grade_level, period.semester, subject.subject`,
+    [schoolId, studentId]
+  )
+  const throughYearStart = getAcademicYearStart(throughAcademicYear)
+  const throughYearName = typeof throughAcademicYear === 'string' ? throughAcademicYear : null
+  const records = new Map()
+  for (const row of rows) {
+    const recordYearStart = getAcademicYearStart(row.academicYear)
+    if (throughYearName) {
+      if (throughYearStart === null
+        ? row.academicYear !== throughYearName
+        : recordYearStart === null || recordYearStart > throughYearStart) continue
+    }
+    const id = Number(row.id)
+    if (!records.has(id)) {
+      const extension = path.extname(row.attachmentFileName || '').toLowerCase()
+      records.set(id, {
+        id,
+        gradeLevel: row.gradeLevel,
+        sectionName: row.sectionName || '',
+        academicYear: row.academicYear,
+        semester: row.semester,
+        sourceSchoolName: row.sourceSchoolName,
+        sourceSchoolIdentifier: row.sourceSchoolIdentifier,
+        sourceSchoolLocation: row.sourceSchoolLocation,
+        registrarSignaturePath: row.registrarSignaturePath,
+        registrarName: row.registrarName || '',
+        isPriorSchoolRecord: true,
+        sectionRank: row.sectionRank === null ? null : Number(row.sectionRank),
+        annualRank: null,
+        conduct: row.conduct || '',
+        attachmentAvailable: Boolean(row.attachmentFileName),
+        attachmentUrl: row.attachmentFileName
+          ? `/api/registrar/prior-school-records/${id}/attachment`
+          : null,
+        attachmentExtension: extension,
+        subjects: [],
+      })
+    }
+    if (row.subjectName) {
+      records.get(id).subjects.push({
+        name: row.subjectName,
+        total100: row.total100 === null ? null : Number(row.total100),
+      })
+    }
+  }
+  return [...records.values()]
+}
+
+async function loadResultTransferSourcePeriods(executor, schoolId, studentId, selectors = null) {
+  const selectorSql = selectors?.length
+    ? `AND (${selectors.map(() => `(
+        record.academic_year_id = ? AND record.term_id = ? AND record.grade_level = ?
+      )`).join(' OR ')})`
+    : ''
+  const selectorValues = selectors?.flatMap((period) => [
+    period.academicYearId,
+    period.termId,
+    period.gradeLevel,
+  ]) || []
+  const [rows] = await executor.execute(
+    `SELECT record.academic_year_id AS academicYearId,
+            record.term_id AS termId, record.grade_level AS gradeLevel,
+            record.section_name AS sectionName, record.academic_year AS academicYear,
+            record.semester, record.subject, record.total_100 AS total100
+     FROM permanent_academic_records record
+     WHERE record.school_id = ? AND record.student_id = ? ${selectorSql}
+     ORDER BY record.archived_at DESC, record.id DESC`,
+    [schoolId, studentId, ...selectorValues]
+  )
+  const periods = new Map()
+  for (const row of rows) {
+    const key = `${row.academicYearId}:${row.termId}:${row.gradeLevel}`
+    if (!periods.has(key)) {
+      periods.set(key, {
+        academicYearId: Number(row.academicYearId),
+        termId: Number(row.termId),
+        gradeLevel: row.gradeLevel,
+        sectionName: row.sectionName || '',
+        academicYear: row.academicYear,
+        semester: row.semester,
+        subjects: [],
+        subjectNames: new Set(),
+      })
+    }
+    const period = periods.get(key)
+    const subjectName = String(row.subject || '').trim()
+    const normalizedSubject = subjectName.toLowerCase()
+    if (!subjectName || period.subjectNames.has(normalizedSubject)) continue
+    period.subjectNames.add(normalizedSubject)
+    period.subjects.push({
+      name: subjectName,
+      total100: row.total100 === null ? null : Number(row.total100),
+    })
+  }
+  return [...periods.values()].map(({ subjectNames, ...period }) => period)
+}
+
+export async function getRegistrarResultTransferOptions(req, res, next) {
+  try {
+    const schoolId = await getRegistrarSchoolId(req.user.id)
+    if (!schoolId) return res.status(403).json({ message: 'Your Registrar account is not assigned to a school.' })
+    const [[sourceSchool], [recipientSchools], [students]] = await Promise.all([
+      pool.execute(
+        'SELECT id, name, code FROM schools WHERE id = ? LIMIT 1',
+        [schoolId]
+      ),
+      pool.execute(
+        `SELECT id, name, code FROM schools
+         WHERE status = 'active' AND id <> ? ORDER BY name`,
+        [schoolId]
+      ),
+      pool.execute(
+        `SELECT student.id, student.full_name AS fullName,
+                COALESCE(student.grade, student.grade_level) AS gradeLevel,
+                student.section, account.student_number AS studentCode
+         FROM students student
+         JOIN users account ON account.id = student.user_id AND account.role = 'Student'
+         WHERE student.school_id = ?
+         ORDER BY student.full_name, account.student_number, student.id`,
+        [schoolId]
+      ),
+    ])
+    return res.json({ sourceSchool, recipientSchools, students })
+  } catch (error) {
+    console.error('Unable to load Registrar result transfer options:', error.message)
+    return next(error)
+  }
+}
+
+export async function getRegistrarResultTransferStudentPeriods(req, res, next) {
+  if (!validId(req.params.studentId)) return res.status(400).json({ message: 'Provide a valid student ID.' })
+  try {
+    const schoolId = await getRegistrarSchoolId(req.user.id)
+    if (!schoolId) return res.status(403).json({ message: 'Your Registrar account is not assigned to a school.' })
+    const [[student]] = await pool.execute(
+      `SELECT student.id, student.full_name AS fullName,
+              COALESCE(student.grade, student.grade_level) AS gradeLevel,
+              account.student_number AS studentCode
+       FROM students student
+       JOIN users account ON account.id = student.user_id AND account.role = 'Student'
+       WHERE student.id = ? AND student.school_id = ? LIMIT 1`,
+      [req.params.studentId, schoolId]
+    )
+    if (!student) return res.status(404).json({ message: 'Student record not found.' })
+    const periods = await loadResultTransferSourcePeriods(pool, schoolId, student.id)
+    return res.json({ student, periods })
+  } catch (error) {
+    console.error('Unable to load archived marks for transfer:', error.message)
+    return next(error)
+  }
+}
+
+export async function sendRegistrarStudentResults(req, res, next) {
+  const parsed = validateResultTransferPayload(req.body)
+  if (parsed.error) return res.status(400).json({ message: parsed.error })
+  const payload = parsed.value
+  let connection
+  let committed = false
+  let transferPhotoFilePath = null
+  try {
+    const schoolId = await getRegistrarSchoolId(req.user.id)
+    if (!schoolId) return res.status(403).json({ message: 'Your Registrar account is not assigned to a school.' })
+    connection = await pool.getConnection()
+    await connection.beginTransaction()
+    const [[recipientSchool]] = await connection.execute(
+      `SELECT id, name FROM schools WHERE id = ? AND status = 'active' LIMIT 1 FOR UPDATE`,
+      [payload.recipientSchoolId]
+    )
+    if (!recipientSchool) {
+      await connection.rollback()
+      return res.status(404).json({ message: 'The receiving school is not active or no longer exists.' })
+    }
+    if (Number(recipientSchool.id) === Number(schoolId)) {
+      await connection.rollback()
+      return res.status(400).json({ message: 'Choose a different receiving school.' })
+    }
+    const [[sourceSchool]] = await connection.execute(
+      'SELECT name, code FROM schools WHERE id = ? LIMIT 1',
+      [schoolId]
+    )
+    const [[student]] = await connection.execute(
+      `SELECT student.id, student.full_name AS fullName,
+              account.student_number AS studentNumber,
+              student.photo_path AS photoUrl, student.gender,
+              COALESCE(student.date_of_birth, student.dob) AS dateOfBirth,
+              student.address, student.guardian_name AS guardianName,
+              student.guardian_phone AS guardianPhone,
+              student.registration_date AS initialAdmissionDate
+       FROM students student
+       JOIN users account ON account.id = student.user_id AND account.role = 'Student'
+       WHERE student.id = ? AND student.school_id = ? LIMIT 1 FOR UPDATE`,
+      [payload.studentId, schoolId]
+    )
+    if (!student) {
+      await connection.rollback()
+      return res.status(404).json({ message: 'Sending student was not found in your school.' })
+    }
+    const periods = await loadResultTransferSourcePeriods(
+      connection,
+      schoolId,
+      student.id,
+      payload.periods
+    )
+    if (periods.length !== payload.periods.length || periods.some((period) => !period.subjects.length)) {
+      await connection.rollback()
+      return res.status(400).json({ message: 'One or more selected periods have no archived marks to send.' })
+    }
+    const photoSnapshot = await copyTransferStudentPhoto(student.photoUrl, 'transfer')
+    transferPhotoFilePath = photoSnapshot.filePath
+    const [transferInsert] = await connection.execute(
+      `INSERT INTO registrar_student_result_transfers
+        (sender_school_id, recipient_school_id, source_student_id,
+         source_student_name, source_student_number, source_student_photo_url,
+         source_student_gender, source_student_date_of_birth, source_student_age,
+         source_student_address, source_student_guardian_name, source_student_guardian_phone,
+         source_student_initial_admission_date, source_school_name, source_school_identifier, sent_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [schoolId, recipientSchool.id, student.id, student.fullName,
+        student.studentNumber || null, photoSnapshot.url, student.gender || null,
+        student.dateOfBirth || null, getStudentAge(student.dateOfBirth),
+        student.address || null, student.guardianName || null, student.guardianPhone || null,
+        student.initialAdmissionDate || null, sourceSchool.name,
+        sourceSchool.code || null, req.user.id]
+    )
+    const transferId = Number(transferInsert.insertId)
+    for (const period of periods) {
+      const [periodInsert] = await connection.execute(
+        `INSERT INTO registrar_student_result_transfer_periods
+          (transfer_id, grade_level, section_name, academic_year, semester)
+         VALUES (?, ?, ?, ?, ?)`,
+        [transferId, period.gradeLevel, period.sectionName || null,
+          period.academicYear, period.semester]
+      )
+      for (const subject of period.subjects) {
+        await connection.execute(
+          `INSERT INTO registrar_student_result_transfer_subjects
+            (period_id, subject, total_100) VALUES (?, ?, ?)`,
+          [periodInsert.insertId, subject.name, subject.total100]
+        )
+      }
+    }
+    await connection.commit()
+    committed = true
+    return res.status(201).json({
+      message: `Student marks sent to ${recipientSchool.name || 'the receiving school'}.`,
+      transferId,
+    })
+  } catch (error) {
+    if (connection && !committed) {
+      try {
+        await connection.rollback()
+      } catch (rollbackError) {
+        console.error('Unable to roll back Registrar result transfer:', rollbackError.message)
+      }
+    }
+    if (!committed) await removeTransferStudentPhoto(transferPhotoFilePath)
+    console.error('Unable to send Registrar student results:', error.message)
+    return next(error)
+  } finally {
+    connection?.release()
+  }
+}
+
+export async function listRegistrarIncomingResultTransfers(req, res, next) {
+  try {
+    const schoolId = await getRegistrarSchoolId(req.user.id)
+    if (!schoolId) return res.status(403).json({ message: 'Your Registrar account is not assigned to a school.' })
+    const [rows] = await pool.execute(
+      `SELECT transfer.id AS transferId, transfer.status,
+              transfer.source_student_name AS sourceStudentName,
+              transfer.source_student_number AS sourceStudentNumber,
+              transfer.source_student_photo_url AS sourceStudentPhotoUrl,
+              transfer.source_student_gender AS sourceStudentGender,
+              transfer.source_student_date_of_birth AS sourceStudentDateOfBirth,
+              transfer.source_student_age AS sourceStudentAge,
+              transfer.source_student_address AS sourceStudentAddress,
+              transfer.source_student_guardian_name AS sourceStudentGuardianName,
+              transfer.source_student_guardian_phone AS sourceStudentGuardianPhone,
+              transfer.source_student_initial_admission_date AS sourceStudentInitialAdmissionDate,
+              transfer.source_school_name AS sourceSchoolName,
+              transfer.source_school_identifier AS sourceSchoolIdentifier,
+              transfer.sent_at AS sentAt,
+              transfer.accepted_at AS acceptedAt,
+              recipientStudent.full_name AS recipientStudentName,
+              recipientAccount.student_number AS recipientStudentNumber,
+              period.id AS periodId, period.grade_level AS gradeLevel,
+              period.section_name AS sectionName, period.academic_year AS academicYear,
+              period.semester, subject.subject AS subjectName,
+              subject.total_100 AS total100
+       FROM registrar_student_result_transfers transfer
+       LEFT JOIN students recipientStudent ON recipientStudent.id = transfer.recipient_student_id
+         AND recipientStudent.school_id = transfer.recipient_school_id
+       LEFT JOIN users recipientAccount ON recipientAccount.id = recipientStudent.user_id
+       LEFT JOIN registrar_student_result_transfer_periods period
+         ON period.transfer_id = transfer.id
+       LEFT JOIN registrar_student_result_transfer_subjects subject
+         ON subject.period_id = period.id
+       WHERE transfer.recipient_school_id = ?
+       ORDER BY transfer.sent_at DESC, transfer.id DESC,
+                period.academic_year DESC, period.grade_level, period.semester,
+                subject.subject`,
+      [schoolId]
+    )
+    const transfers = new Map()
+    for (const row of rows) {
+      const transferId = Number(row.transferId)
+      if (!transfers.has(transferId)) {
+        transfers.set(transferId, {
+          id: transferId,
+          status: row.status,
+          sourceStudentName: row.sourceStudentName,
+          sourceStudentNumber: row.sourceStudentNumber || '',
+          sourceStudentPhotoUrl: row.sourceStudentPhotoUrl || '',
+          sourceStudentGender: row.sourceStudentGender || '',
+          sourceStudentDateOfBirth: row.sourceStudentDateOfBirth,
+          sourceStudentAge: row.sourceStudentAge === null ? null : Number(row.sourceStudentAge),
+          sourceStudentAddress: row.sourceStudentAddress || '',
+          sourceStudentGuardianName: row.sourceStudentGuardianName || '',
+          sourceStudentGuardianPhone: row.sourceStudentGuardianPhone || '',
+          sourceStudentInitialAdmissionDate: row.sourceStudentInitialAdmissionDate,
+          sourceSchoolName: row.sourceSchoolName,
+          sourceSchoolIdentifier: row.sourceSchoolIdentifier || '',
+          sentAt: row.sentAt,
+          acceptedAt: row.acceptedAt,
+          recipientStudentName: row.recipientStudentName || '',
+          recipientStudentNumber: row.recipientStudentNumber || '',
+          periods: new Map(),
+        })
+      }
+      const transfer = transfers.get(transferId)
+      if (row.periodId === null) continue
+      const periodId = Number(row.periodId)
+      if (!transfer.periods.has(periodId)) {
+        transfer.periods.set(periodId, {
+          id: periodId,
+          gradeLevel: row.gradeLevel,
+          sectionName: row.sectionName || '',
+          academicYear: row.academicYear,
+          semester: row.semester,
+          subjects: [],
+        })
+      }
+      if (row.subjectName) {
+        transfer.periods.get(periodId).subjects.push({
+          name: row.subjectName,
+          total100: row.total100 === null ? null : Number(row.total100),
+        })
+      }
+    }
+    return res.json({
+      transfers: [...transfers.values()].map((transfer) => ({
+        ...transfer,
+        periods: [...transfer.periods.values()],
+      })),
+    })
+  } catch (error) {
+    console.error('Unable to list incoming Registrar result transfers:', error.message)
+    return next(error)
+  }
+}
+
+async function createIncomingTransferStudent(connection, schoolId, profile, transfer, periods, createdBy) {
+  const academicPeriod = await getActiveAcademicPeriod(
+    connection,
+    schoolId,
+    {},
+    { requireTerm: false }
+  )
+  if (!academicPeriod) {
+    return { error: 'Set an active academic year in this school before registering a transfer student.' }
+  }
+  const grade = periods
+    .map((period) => period.gradeLevel)
+    .sort((left, right) => Number(right.match(/\d+/)?.[0] || 0) - Number(left.match(/\d+/)?.[0] || 0))[0]
+  if (!['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12'].includes(grade)) {
+    return { error: 'The incoming transfer does not include a valid Grade 9–12 period.' }
+  }
+
+  let studentCode = null
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const candidate = `TR-${schoolId}-${crypto.randomUUID().replaceAll('-', '').slice(0, 10).toUpperCase()}`
+    const [[existingCode]] = await connection.execute(
+      'SELECT id FROM users WHERE student_number = ? LIMIT 1',
+      [candidate]
+    )
+    if (!existingCode) {
+      studentCode = candidate
+      break
+    }
+  }
+  if (!studentCode) throw new Error('Unable to generate a unique receiving-school student code.')
+
+  const loginEmail = `student_${crypto.randomUUID().replaceAll('-', '')}@school.local`
+  const passwordHash = await bcrypt.hash(DEFAULT_TEMPORARY_PASSWORD, 10)
+  const [userInsert] = await connection.execute(
+    `INSERT INTO users
+      (full_name, email, password, role, grade_level, registration_source,
+       registered_by, school_id, must_change_password, student_number)
+     VALUES (?, ?, ?, 'Student', ?, 'registrar', ?, ?, TRUE, ?)`,
+    [profile.fullName, loginEmail, passwordHash, grade, createdBy, schoolId, studentCode]
+  )
+  const registrationDate = profile.initialAdmissionDate || new Date().toISOString().slice(0, 10)
+  const photoUrl = typeof transfer.sourceStudentPhotoUrl === 'string'
+    && transfer.sourceStudentPhotoUrl.length <= 500
+    ? transfer.sourceStudentPhotoUrl
+    : null
+  const academicStatus = grade === 'Grade 9' ? 'Active' : 'Enrolled'
+  const [studentInsert] = await connection.execute(
+    `INSERT INTO students (
+       user_id, school_id, full_name, email, dob, date_of_birth, gender, grade,
+       grade_level, section, section_id, previous_school, region, zone, woreda, kebele, house_no,
+       phone_number, phone, guardian_name, guardian_relation, relationship,
+       guardian_phone, guardian_email, emergency_contact_name, emergency_contact_phone,
+       emergency_contact, address, photo_path, parent_photo_url, academic_year, registration_date, status,
+       academic_status, section_status, enrollment_year_id
+     ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, NULL, NULL, NULL, NULL,
+       NULL, NULL, ?, 'Guardian', 'Guardian', ?, NULL, ?, ?, ?, ?, ?, NULL, ?, ?, 'Unassigned',
+       ?, 'Pending Check-In', ?)`,
+    [
+      userInsert.insertId,
+      schoolId,
+      profile.fullName,
+      profile.dateOfBirth,
+      profile.dateOfBirth,
+      profile.gender,
+      grade,
+      grade,
+      profile.sourceSchoolName,
+      profile.guardianName,
+      profile.guardianPhone,
+      profile.guardianName,
+      profile.guardianPhone,
+      profile.guardianPhone,
+      profile.address,
+      photoUrl,
+      academicPeriod.academicYear,
+      registrationDate,
+      academicStatus,
+      academicPeriod.academicYearId,
+    ]
+  )
+  await connection.execute(
+    `INSERT INTO student_records (
+       user_id, date_of_birth, gender, phone, guardian_name, relationship,
+       guardian_phone, guardian_email, address, section, academic_year, photo_path, status
+     ) VALUES (?, ?, ?, NULL, ?, 'Guardian', ?, NULL, ?, NULL, ?, ?, 'Unassigned')`,
+    [
+      userInsert.insertId,
+      profile.dateOfBirth,
+      profile.gender,
+      profile.guardianName,
+      profile.guardianPhone,
+      profile.address,
+      academicPeriod.academicYear,
+      photoUrl,
+    ]
+  )
+  return {
+    student: {
+      id: Number(studentInsert.insertId),
+      fullName: profile.fullName,
+      studentCode,
+      gradeLevel: grade,
+      section: '',
+    },
+  }
+}
+
+export async function acceptRegistrarIncomingResultTransfer(req, res, next) {
+  const mode = req.body?.mode || 'match'
+  if (!validId(req.params.transferId)
+    || !['match', 'register'].includes(mode)
+    || (mode === 'match' && !validId(req.body?.studentId))) {
+    return res.status(400).json({ message: 'Choose a valid incoming transfer and acceptance mode.' })
+  }
+  let connection
+  let committed = false
+  try {
+    const schoolId = await getRegistrarSchoolId(req.user.id)
+    if (!schoolId) return res.status(403).json({ message: 'Your Registrar account is not assigned to a school.' })
+    connection = await pool.getConnection()
+    await connection.beginTransaction()
+    const [[transfer]] = await connection.execute(
+      `SELECT id, sender_school_id AS senderSchoolId,
+              source_student_name AS sourceStudentName,
+              source_student_photo_url AS sourceStudentPhotoUrl,
+              source_student_gender AS sourceStudentGender,
+              source_student_date_of_birth AS sourceStudentDateOfBirth,
+              source_student_address AS sourceStudentAddress,
+              source_student_guardian_name AS sourceStudentGuardianName,
+              source_student_guardian_phone AS sourceStudentGuardianPhone,
+              source_student_initial_admission_date AS sourceStudentInitialAdmissionDate,
+              source_school_name AS sourceSchoolName,
+              source_school_identifier AS sourceSchoolIdentifier, status
+       FROM registrar_student_result_transfers
+       WHERE id = ? AND recipient_school_id = ? LIMIT 1 FOR UPDATE`,
+      [req.params.transferId, schoolId]
+    )
+    if (!transfer) {
+      await connection.rollback()
+      return res.status(404).json({ message: 'Incoming result transfer not found.' })
+    }
+    if (transfer.status !== 'Pending') {
+      await connection.rollback()
+      return res.status(409).json({ message: 'This result transfer has already been accepted.' })
+    }
+    const [rows] = await connection.execute(
+      `SELECT period.id AS periodId, period.grade_level AS gradeLevel,
+              period.section_name AS sectionName, period.academic_year AS academicYear,
+              period.semester, subject.subject AS subjectName, subject.total_100 AS total100
+       FROM registrar_student_result_transfer_periods period
+       LEFT JOIN registrar_student_result_transfer_subjects subject
+         ON subject.period_id = period.id
+       WHERE period.transfer_id = ?
+       ORDER BY period.academic_year, period.grade_level, period.semester, subject.subject`,
+      [transfer.id]
+    )
+    const periods = new Map()
+    for (const row of rows) {
+      const periodId = Number(row.periodId)
+      if (!periods.has(periodId)) {
+        periods.set(periodId, {
+          gradeLevel: row.gradeLevel,
+          sectionName: row.sectionName || null,
+          academicYear: row.academicYear,
+          semester: row.semester,
+          subjects: [],
+        })
+      }
+      if (row.subjectName) {
+        periods.get(periodId).subjects.push({
+          name: row.subjectName,
+          total100: row.total100 === null ? null : Number(row.total100),
+        })
+      }
+    }
+    if (!periods.size || [...periods.values()].some((period) => !period.subjects.length)) {
+      await connection.rollback()
+      return res.status(409).json({ message: 'The incoming transfer contains no complete result periods.' })
+    }
+    let student
+    if (mode === 'match') {
+      const [[matchedStudent]] = await connection.execute(
+        `SELECT student.id, student.full_name AS fullName,
+                account.student_number AS studentCode
+         FROM students student
+         JOIN users account ON account.id = student.user_id AND account.role = 'Student'
+         WHERE student.id = ? AND student.school_id = ? LIMIT 1 FOR UPDATE`,
+        [req.body.studentId, schoolId]
+      )
+      if (!matchedStudent) {
+        await connection.rollback()
+        return res.status(404).json({ message: 'Receiving student was not found in your school.' })
+      }
+      student = matchedStudent
+    } else {
+      const profile = validateTransferStudentProfile({
+        fullName: transfer.sourceStudentName,
+        gender: transfer.sourceStudentGender,
+        dateOfBirth: transfer.sourceStudentDateOfBirth,
+        address: transfer.sourceStudentAddress,
+        guardianName: transfer.sourceStudentGuardianName,
+        guardianPhone: transfer.sourceStudentGuardianPhone,
+        sourceSchoolName: transfer.sourceSchoolName,
+        initialAdmissionDate: transfer.sourceStudentInitialAdmissionDate,
+      })
+      if (profile.error) {
+        await connection.rollback()
+        return res.status(409).json({ message: profile.error })
+      }
+      const created = await createIncomingTransferStudent(
+        connection,
+        schoolId,
+        profile.value,
+        transfer,
+        [...periods.values()],
+        req.user.id
+      )
+      if (created.error) {
+        await connection.rollback()
+        return res.status(409).json({ message: created.error })
+      }
+      student = created.student
+    }
+    for (const period of periods.values()) {
+      const [[existingArchived]] = await connection.execute(
+        `SELECT id FROM permanent_academic_records
+         WHERE school_id = ? AND student_id = ? AND grade_level = ?
+           AND academic_year = ? AND semester = ?
+         LIMIT 1 FOR UPDATE`,
+        [schoolId, student.id, period.gradeLevel, period.academicYear, period.semester]
+      )
+      const [[existing]] = await connection.execute(
+        `SELECT id FROM prior_school_transcript_periods
+         WHERE school_id = ? AND student_id = ? AND grade_level = ?
+           AND academic_year = ? AND semester = ?
+         LIMIT 1 FOR UPDATE`,
+        [schoolId, student.id, period.gradeLevel, period.academicYear, period.semester]
+      )
+      if (existingArchived || existing) {
+        await connection.rollback()
+        return res.status(409).json({
+           message: `A result record already exists for ${period.gradeLevel}, ${period.academicYear}, ${period.semester}.`,
+        })
+      }
+      const [periodInsert] = await connection.execute(
+        `INSERT INTO prior_school_transcript_periods
+          (school_id, student_id, source_school_name, source_school_identifier,
+           grade_level, section_name, academic_year, semester, created_by, updated_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [schoolId, student.id, transfer.sourceSchoolName, transfer.sourceSchoolIdentifier,
+          period.gradeLevel, period.sectionName, period.academicYear, period.semester,
+          req.user.id, req.user.id]
+      )
+      for (const subject of period.subjects) {
+        await connection.execute(
+          `INSERT INTO prior_school_transcript_subjects (period_id, subject, total_100)
+           VALUES (?, ?, ?)`,
+          [periodInsert.insertId, subject.name, subject.total100]
+        )
+      }
+    }
+    await connection.execute(
+      `UPDATE registrar_student_result_transfers
+       SET status = 'Accepted', recipient_student_id = ?, accepted_by = ?, accepted_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND recipient_school_id = ? AND status = 'Pending'`,
+      [student.id, req.user.id, transfer.id, schoolId]
+    )
+    await connection.commit()
+    committed = true
+    return res.json({
+      message: mode === 'register'
+        ? 'The new student was registered and transferred marks were added to the transcript.'
+        : 'Transferred marks were added to the student transcript.',
+      student: {
+        id: Number(student.id),
+        fullName: student.fullName,
+        studentCode: student.studentCode || '',
+        gradeLevel: student.gradeLevel || '',
+        section: student.section || '',
+      },
+    })
+  } catch (error) {
+    if (connection && !committed) {
+      try {
+        await connection.rollback()
+      } catch (rollbackError) {
+        console.error('Unable to roll back incoming result transfer:', rollbackError.message)
+      }
+    }
+    console.error('Unable to accept incoming Registrar result transfer:', error.message)
+    return next(error)
+  } finally {
+    connection?.release()
+  }
+}
+
+async function removePriorSchoolAttachment(fileName) {
+  if (!fileName) return
+  try {
+    await fs.unlink(path.join(priorTranscriptDirectory, path.basename(fileName)))
+  } catch (error) {
+    if (error.code !== 'ENOENT') {
+      console.error('Unable to remove a prior-school transcript attachment:', error.message)
+    }
+  }
+}
+
+export async function saveRegistrarPriorSchoolTranscriptRecord(req, res, next) {
+  if (!validId(req.params.studentId)) return res.status(400).json({ message: 'Provide a valid student ID.' })
+  let payload
+  try {
+    const parsed = validatePriorSchoolTranscriptPayload(req.body?.record)
+    if (parsed.error) return res.status(400).json({ message: parsed.error })
+    payload = parsed.value
+  } catch {
+    return res.status(400).json({ message: 'Provide a valid prior-school transcript record.' })
+  }
+  const attachment = validatePriorTranscriptAttachment(req.file)
+  if (!attachment.valid) return res.status(400).json({ message: attachment.error })
+  if (!payload.subjects.some((subject) => subject.total100 !== null)) {
+    return res.status(400).json({ message: 'Enter at least one prior-school subject mark.' })
+  }
+
+  let connection
+  let newAttachmentName = null
+  let replacedAttachmentName = null
+  let committed = false
+  try {
+    const schoolId = await getRegistrarSchoolId(req.user.id)
+    if (!schoolId) return res.status(403).json({ message: 'Your Registrar account is not assigned to a school.' })
+    const [[student]] = await pool.execute(
+      `SELECT id FROM students
+       WHERE school_id = ? AND (id = ? OR user_id = ?)
+       ORDER BY (id = ?) DESC LIMIT 1`,
+      [schoolId, req.params.studentId, req.params.studentId, req.params.studentId]
+    )
+    if (!student) return res.status(404).json({ message: 'Student record not found.' })
+
+    if (req.file) {
+      await fs.mkdir(priorTranscriptDirectory, { recursive: true })
+      newAttachmentName = `${crypto.randomUUID()}${attachment.extension}`
+      await fs.writeFile(
+        path.join(priorTranscriptDirectory, newAttachmentName),
+        req.file.buffer,
+        { flag: 'wx' }
+      )
+    }
+
+    connection = await pool.getConnection()
+    await connection.beginTransaction()
+    const [[existing]] = await connection.execute(
+      `SELECT id, attachment_file_name AS attachmentFileName
+       FROM prior_school_transcript_periods
+       WHERE school_id = ? AND student_id = ? AND grade_level = ?
+         AND academic_year = ? AND semester = ?
+       LIMIT 1 FOR UPDATE`,
+      [schoolId, student.id, payload.gradeLevel, payload.academicYear, payload.semester]
+    )
+    let periodId
+    if (existing) {
+      periodId = Number(existing.id)
+      replacedAttachmentName = newAttachmentName ? existing.attachmentFileName : null
+      await connection.execute(
+        `UPDATE prior_school_transcript_periods
+         SET source_school_name = ?, source_school_location = ?, section_name = ?,
+             rank_value = ?, conduct = ?,
+             attachment_file_name = COALESCE(?, attachment_file_name),
+             attachment_mime_type = COALESCE(?, attachment_mime_type), updated_by = ?
+         WHERE id = ? AND school_id = ?`,
+        [payload.sourceSchoolName, payload.sourceSchoolLocation, payload.sectionName,
+          payload.rank, payload.conduct, newAttachmentName, newAttachmentName ? attachment.mimeType : null,
+          req.user.id, periodId, schoolId]
+      )
+      await connection.execute('DELETE FROM prior_school_transcript_subjects WHERE period_id = ?', [periodId])
+    } else {
+      const [inserted] = await connection.execute(
+        `INSERT INTO prior_school_transcript_periods
+          (school_id, student_id, source_school_name, source_school_location,
+           grade_level, section_name, academic_year, semester, rank_value, conduct,
+           attachment_file_name, attachment_mime_type, created_by, updated_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [schoolId, student.id, payload.sourceSchoolName, payload.sourceSchoolLocation,
+          payload.gradeLevel, payload.sectionName, payload.academicYear, payload.semester,
+          payload.rank, payload.conduct, newAttachmentName, newAttachmentName ? attachment.mimeType : null,
+          req.user.id, req.user.id]
+      )
+      periodId = Number(inserted.insertId)
+    }
+    for (const subject of payload.subjects) {
+      await connection.execute(
+        `INSERT INTO prior_school_transcript_subjects (period_id, subject, total_100)
+         VALUES (?, ?, ?)`,
+        [periodId, subject.name, subject.total100]
+      )
+    }
+    await connection.commit()
+    committed = true
+    if (replacedAttachmentName) await removePriorSchoolAttachment(replacedAttachmentName)
+    const priorRecord = {
+      id: periodId,
+      gradeLevel: payload.gradeLevel,
+      sectionName: payload.sectionName || '',
+      academicYear: payload.academicYear,
+      semester: payload.semester,
+      sourceSchoolName: payload.sourceSchoolName,
+      sourceSchoolLocation: payload.sourceSchoolLocation,
+      isPriorSchoolRecord: true,
+      sectionRank: payload.rank,
+      annualRank: null,
+      conduct: payload.conduct || '',
+      attachmentAvailable: Boolean(newAttachmentName || existing?.attachmentFileName),
+      attachmentUrl: newAttachmentName || existing?.attachmentFileName
+        ? `/api/registrar/prior-school-records/${periodId}/attachment`
+        : null,
+      subjects: payload.subjects,
+    }
+    return res.status(existing ? 200 : 201).json({
+      message: 'Prior-school transcript record saved.',
+      priorRecord,
+    })
+  } catch (error) {
+    if (connection && !committed) {
+      try {
+        await connection.rollback()
+      } catch (rollbackError) {
+        console.error('Unable to roll back prior-school transcript save:', rollbackError.message)
+      }
+    }
+    if (!committed && newAttachmentName) await removePriorSchoolAttachment(newAttachmentName)
+    console.error('Unable to save prior-school transcript record:', error.message)
+    return next(error)
+  } finally {
+    connection?.release()
+  }
+}
+
+export async function deleteRegistrarPriorSchoolTranscriptRecord(req, res, next) {
+  if (!validId(req.params.studentId) || !validId(req.params.recordId)) {
+    return res.status(400).json({ message: 'Provide valid student and transcript record IDs.' })
+  }
+  let connection
+  try {
+    const schoolId = await getRegistrarSchoolId(req.user.id)
+    if (!schoolId) return res.status(403).json({ message: 'Your Registrar account is not assigned to a school.' })
+    const [[student]] = await pool.execute(
+      `SELECT id FROM students
+       WHERE school_id = ? AND (id = ? OR user_id = ?)
+       ORDER BY (id = ?) DESC LIMIT 1`,
+      [schoolId, req.params.studentId, req.params.studentId, req.params.studentId]
+    )
+    if (!student) return res.status(404).json({ message: 'Student record not found.' })
+    connection = await pool.getConnection()
+    await connection.beginTransaction()
+    const [[record]] = await connection.execute(
+      `SELECT attachment_file_name AS attachmentFileName
+       FROM prior_school_transcript_periods
+       WHERE id = ? AND school_id = ? AND student_id = ? FOR UPDATE`,
+      [req.params.recordId, schoolId, student.id]
+    )
+    if (!record) {
+      await connection.rollback()
+      return res.status(404).json({ message: 'Prior-school transcript record not found.' })
+    }
+    await connection.execute(
+      `DELETE FROM prior_school_transcript_periods
+       WHERE id = ? AND school_id = ? AND student_id = ?`,
+      [req.params.recordId, schoolId, student.id]
+    )
+    await connection.commit()
+    await removePriorSchoolAttachment(record.attachmentFileName)
+    return res.json({ message: 'Prior-school transcript record deleted.' })
+  } catch (error) {
+    if (connection) {
+      try {
+        await connection.rollback()
+      } catch (rollbackError) {
+        console.error('Unable to roll back prior-school transcript deletion:', rollbackError.message)
+      }
+    }
+    console.error('Unable to delete prior-school transcript record:', error.message)
+    return next(error)
+  } finally {
+    connection?.release()
+  }
+}
+
+export async function downloadRegistrarPriorSchoolTranscriptAttachment(req, res, next) {
+  if (!validId(req.params.recordId)) return res.status(400).json({ message: 'Provide a valid transcript record ID.' })
+  try {
+    const schoolId = await getRegistrarSchoolId(req.user.id)
+    if (!schoolId) return res.status(403).json({ message: 'Your Registrar account is not assigned to a school.' })
+    const [[record]] = await pool.execute(
+      `SELECT attachment_file_name AS attachmentFileName,
+              attachment_mime_type AS attachmentMimeType
+       FROM prior_school_transcript_periods
+       WHERE id = ? AND school_id = ? LIMIT 1`,
+      [req.params.recordId, schoolId]
+    )
+    if (!record?.attachmentFileName) {
+      return res.status(404).json({ message: 'No prior-school transcript attachment was found.' })
+    }
+    const fileName = path.basename(record.attachmentFileName)
+    if (fileName !== record.attachmentFileName || !/^[\da-f-]{36}\.(?:pdf|jpe?g|png)$/i.test(fileName)) {
+      return res.status(404).json({ message: 'Prior-school transcript attachment was not found.' })
+    }
+    const filePath = path.join(priorTranscriptDirectory, fileName)
+    try {
+      await fs.access(filePath)
+    } catch (error) {
+      if (error.code === 'ENOENT') {
+        return res.status(404).json({ message: 'Prior-school transcript attachment was not found.' })
+      }
+      throw error
+    }
+    res.set('Content-Type', record.attachmentMimeType || 'application/octet-stream')
+    res.set('Cache-Control', 'private, no-store')
+    res.set('X-Content-Type-Options', 'nosniff')
+    return res.download(filePath, `prior-school-transcript${path.extname(fileName)}`, (error) => {
+      if (error && !res.headersSent) next(error)
+    })
+  } catch (error) {
+    console.error('Unable to download prior-school transcript attachment:', error.message)
+    return next(error)
+  }
 }
 
 async function hasTranscriptEligibility(executor, student) {
@@ -2987,11 +4128,13 @@ export async function getMyPermanentAcademicRecords(req, res, next) {
               student.gender AS sex,
               COALESCE(student.date_of_birth, student.dob) AS dateOfBirth,
               student.registration_date AS admissionDate,
+              studentProfile.graduated_at AS leavingDate,
               student.guardian_name AS guardianName,
               student.guardian_phone AS guardianPhone,
               student.address, student.photo_path AS photoUrl
        FROM students student
        JOIN users account ON account.id = student.user_id
+       LEFT JOIN student_records studentProfile ON studentProfile.user_id = student.user_id
        WHERE student.user_id = ? LIMIT 1`,
       [req.user.id]
     )
@@ -2999,7 +4142,20 @@ export async function getMyPermanentAcademicRecords(req, res, next) {
     if (!await hasTranscriptEligibility(pool, student)) {
       return res.status(403).json({ message: 'The official Grade 9–12 transcript is available after Grade 12 completion or an official transfer out.' })
     }
-    return res.json({ student, records: await loadPermanentRecords(student.schoolId, student.id) })
+    const [records, priorRecords] = await Promise.all([
+      loadPermanentRecords(student.schoolId, student.id),
+      loadPriorSchoolTranscriptRecords(pool, student.schoolId, student.id),
+    ])
+    const [[school]] = await pool.execute(
+      `SELECT name AS school_name, code AS school_code, address, region, zone, wereda,
+              contact, contact_details, logo_path,
+              COALESCE(school_stamp_url, stamp_path, stamp_url) AS school_stamp_url,
+              COALESCE(principal_signature_url, signature_path) AS principal_signature_url,
+              vice_principal_signature_url, registrar_signature_url, teacher_signature_url
+       FROM schools WHERE id = ? LIMIT 1`,
+      [student.schoolId]
+    )
+    return res.json({ student, school: school || null, records, priorRecords })
   } catch (error) {
     console.error('Unable to load student academic archive:', error.message)
     return next(error)
@@ -3007,33 +4163,43 @@ export async function getMyPermanentAcademicRecords(req, res, next) {
 }
 
 async function loadRegistrarAcademicYearOptions(schoolId) {
-  const [[configuredYearRows], [archivedYearRows]] = await Promise.all([
-    pool.execute(
-      `SELECT year.name, year.start_date AS startDate
-     FROM academic_years year
-     WHERE year.school_id = ?`,
-      [schoolId]
-    ),
-    pool.execute(
-      `SELECT DISTINCT archived.academic_year AS name, NULL AS startDate
-     FROM permanent_academic_records archived
-     WHERE archived.school_id = ?`,
-      [schoolId]
-    ),
-  ])
-  return mergeAcademicYearOptions(configuredYearRows, archivedYearRows)
+  const [completionYearRows] = await pool.execute(
+    `SELECT DISTINCT completion.academic_year AS name,
+            academicYear.start_date AS startDate
+     FROM permanent_academic_records completion
+     LEFT JOIN academic_years academicYear
+       ON academicYear.id = completion.academic_year_id
+       AND academicYear.school_id = completion.school_id
+     WHERE completion.school_id = ? AND completion.grade_level = 'Grade 12'
+       AND LOWER(REPLACE(TRIM(completion.semester), ' ', ''))
+         IN ('semester2', 'term2', 'semister2')
+       AND EXISTS (
+         SELECT 1 FROM approved_student_term_summaries completionSummary
+         WHERE completionSummary.school_id = completion.school_id
+           AND completionSummary.student_id = completion.student_id
+           AND completionSummary.academic_year_id = completion.academic_year_id
+           AND completionSummary.term_id = completion.term_id
+           AND completionSummary.grade_level = completion.grade_level
+           AND completionSummary.promotion_status = 'Promoted'
+       )`,
+    [schoolId]
+  )
+  return mergeAcademicYearOptions(completionYearRows)
 }
 
 export async function searchRegistrarTranscriptStudents(req, res, next) {
   const academicYear = typeof req.query.academicYear === 'string'
     ? req.query.academicYear.trim() : ''
   const legacyAcademicYearId = req.query.academicYearId
-  const name = typeof req.query.name === 'string' ? req.query.name.trim() : ''
+  const searchValue = req.query.search ?? req.query.q ?? req.query.name
+  const search = typeof searchValue === 'string' ? searchValue.trim() : ''
+  const section = typeof req.query.section === 'string' ? req.query.section.trim() : ''
   if (academicYear.length > 30
+    || section.length > 30
     || (legacyAcademicYearId !== undefined && !validId(legacyAcademicYearId))) {
     return res.status(400).json({ message: 'Choose a valid academic year.' })
   }
-  if (name.length > 100) return res.status(400).json({ message: 'Student name search must be 100 characters or fewer.' })
+  if (search.length > 100) return res.status(400).json({ message: 'Student search must be 100 characters or fewer.' })
   try {
     const schoolId = await getRegistrarSchoolId(req.user.id)
     if (!schoolId) return res.status(403).json({ message: 'Your Registrar account is not assigned to a school.' })
@@ -3050,32 +4216,89 @@ export async function searchRegistrarTranscriptStudents(req, res, next) {
     if (selectedAcademicYear && !academicYears.some((year) => year.name === selectedAcademicYear)) {
       return res.status(404).json({ message: 'Academic year not found.' })
     }
+    let sections = []
     let students = []
-    if (name) {
-      const selectedStartYear = getAcademicYearStart(selectedAcademicYear)
-      const yearFilter = selectedStartYear === null ? '' : `
-         AND EXISTS (
-           SELECT 1 FROM permanent_academic_records record
-           WHERE record.school_id = student.school_id
-             AND record.student_id = student.id
-             AND CAST(SUBSTRING_INDEX(REPLACE(record.academic_year, '-', '/'), '/', 1) AS UNSIGNED) <= ?
-         )`
+    if (selectedAcademicYear) {
+      const completionRecordFilter = `completion.school_id = ? AND completion.grade_level = 'Grade 12'
+        AND completion.academic_year = ?
+        AND LOWER(REPLACE(TRIM(completion.semester), ' ', ''))
+          IN ('semester2', 'term2', 'semister2')
+        AND EXISTS (
+          SELECT 1 FROM approved_student_term_summaries completionSummary
+          WHERE completionSummary.school_id = completion.school_id
+            AND completionSummary.student_id = completion.student_id
+            AND completionSummary.academic_year_id = completion.academic_year_id
+            AND completionSummary.term_id = completion.term_id
+            AND completionSummary.grade_level = completion.grade_level
+            AND completionSummary.promotion_status = 'Promoted'
+        )`
+      const [sectionRows] = await pool.execute(
+        `SELECT DISTINCT completion.section_name AS section
+         FROM permanent_academic_records completion
+         WHERE ${completionRecordFilter}
+         ORDER BY completion.section_name`,
+        [schoolId, selectedAcademicYear]
+      )
+      sections = sectionRows.map((row) => row.section).filter(Boolean)
+
+      const sectionFilter = section ? 'AND completion.section_name = ?' : ''
+      const searchFilter = search ? `AND (
+        student.full_name LIKE ?
+        OR CAST(student.id AS CHAR) LIKE ?
+        OR account.student_number LIKE ?
+        OR student.email LIKE ?
+        OR student.guardian_name LIKE ?
+        OR student.guardian_phone LIKE ?
+        OR student.guardian_email LIKE ?
+        OR student.phone_number LIKE ?
+        OR student.phone LIKE ?
+        OR student.emergency_contact_name LIKE ?
+        OR student.emergency_contact_phone LIKE ?
+        OR student.emergency_contact LIKE ?
+        OR account.email LIKE ?
+      )` : ''
+      const searchPattern = `%${search}%`
       const [matches] = await pool.execute(
-        `SELECT student.id, student.full_name AS name,
+        `SELECT DISTINCT student.id,
+                student.full_name AS fullName,
+                student.full_name AS name,
+                completion.section_name AS section,
+                completion.section_name AS sectionName,
+                (SELECT historySection.stream
+                 FROM school_sections historySection
+                 WHERE historySection.school_id = completion.school_id
+                   AND historySection.grade_level = completion.grade_level
+                   AND historySection.section_name = completion.section_name
+                   AND (historySection.academic_year_label = completion.academic_year
+                     OR historySection.academic_year_id = completion.academic_year_id)
+                 ORDER BY (historySection.academic_year_label = completion.academic_year) DESC,
+                          (historySection.academic_year_id = completion.academic_year_id) DESC,
+                          historySection.id DESC
+                 LIMIT 1) AS stream,
+                account.student_number AS studentCode,
                 account.student_number AS studentNumber,
-                COALESCE(student.grade, student.grade_level) AS gradeLevel,
+                completion.academic_year AS endAcademicYear,
+                'Grade 12' AS gradeLevel,
                 student.gender AS sex
          FROM students student
          JOIN users account ON account.id = student.user_id AND account.role = 'Student'
-         WHERE student.school_id = ? AND student.full_name LIKE ? ${yearFilter}
-         ORDER BY student.full_name, student.id`,
-        selectedStartYear === null
-          ? [schoolId, `%${name}%`]
-          : [schoolId, `%${name}%`, selectedStartYear]
+         JOIN permanent_academic_records completion
+           ON completion.school_id = student.school_id
+           AND completion.student_id = student.id
+         WHERE student.school_id = ? AND ${completionRecordFilter}
+           ${sectionFilter} ${searchFilter}
+         ORDER BY student.full_name, completion.section_name, student.id`,
+        [
+          schoolId,
+          schoolId,
+          selectedAcademicYear,
+          ...(section ? [section] : []),
+          ...(search ? Array(13).fill(searchPattern) : []),
+        ]
       )
       students = matches
     }
-    return res.json({ academicYears, students })
+    return res.json({ academicYears, sections, students })
   } catch (error) {
     console.error('Unable to search Registrar transcript students:', error.message)
     return next(error)
@@ -3118,10 +4341,12 @@ export async function getRegistrarStudentAcademicRecords(req, res, next) {
               student.guardian_phone AS guardianPhone,
               student.address,
               student.photo_path AS photoUrl,
+              studentProfile.graduated_at AS leavingDate,
               student.academic_status AS academicStatus, student.status,
               student.section
        FROM students student
        JOIN users account ON account.id = student.user_id AND account.role = 'Student'
+       LEFT JOIN student_records studentProfile ON studentProfile.user_id = student.user_id
        WHERE student.school_id = ? AND (student.id = ? OR student.user_id = ?)
        ORDER BY (student.user_id = ?) DESC LIMIT 1`,
       [schoolId, req.params.studentId, req.params.studentId, req.params.studentId]
@@ -3132,7 +4357,7 @@ export async function getRegistrarStudentAcademicRecords(req, res, next) {
               contact, contact_details, logo_path,
               COALESCE(school_stamp_url, stamp_path, stamp_url) AS school_stamp_url,
               COALESCE(principal_signature_url, signature_path) AS principal_signature_url,
-              vice_principal_signature_url, registrar_signature_url
+              vice_principal_signature_url, registrar_signature_url, teacher_signature_url
        FROM schools
        WHERE id = ? LIMIT 1`,
       [schoolId]
@@ -3140,7 +4365,19 @@ export async function getRegistrarStudentAcademicRecords(req, res, next) {
     const records = selectedAcademicYear
       ? await loadPermanentRecords(schoolId, student.id, selectedAcademicYear)
       : await loadPermanentRecords(schoolId, student.id)
-    return res.json({ student, school: school || null, academicYear: selectedAcademicYear || null, records })
+    const priorRecords = await loadPriorSchoolTranscriptRecords(
+      pool,
+      schoolId,
+      student.id,
+      selectedAcademicYear || null
+    )
+    return res.json({
+      student,
+      school: school || null,
+      academicYear: selectedAcademicYear || null,
+      records,
+      priorRecords,
+    })
   } catch (error) {
     console.error('Unable to load Registrar academic archive:', error.message)
     return next(error)

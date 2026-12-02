@@ -19,6 +19,7 @@ export default function TeacherDashboard({
 }) {
   const { t } = useTranslation()
   const [classes, setClasses] = useState([])
+  const [advisorSections, setAdvisorSections] = useState([])
   const [period, setPeriod] = useState(null)
   const [loading, setLoading] = useState(true)
   useEffect(() => {
@@ -28,6 +29,7 @@ export default function TeacherDashboard({
     }).then(({ data }) => {
       if (!active) return
       setClasses(Array.isArray(data?.classes) ? data.classes : [])
+      setAdvisorSections(Array.isArray(data?.advisorSections) ? data.advisorSections : [])
       setPeriod(data?.period ?? null)
     }).catch((requestError) => {
       if (active) {
@@ -67,8 +69,40 @@ export default function TeacherDashboard({
                 <div className="mt-auto grid grid-cols-2 gap-2 pt-5"><Button onClick={() => onEnterGrades?.(classItem)} className="px-2 text-xs">{t('Enter Grades')}</Button><Button variant="secondary" onClick={() => onViewRoster?.(classItem)} className="px-2 text-xs">{t('View Roster')}</Button></div>
               </article>
             ))}
-          </div> : <p className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">{t('No classes have been assigned to your account.')}</p>}
+          </div> : <p className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">
+            {t(advisorSections.length
+              ? 'No subject classes have been assigned to your account.'
+              : 'No classes have been assigned to your account.')}
+          </p>}
       </section>
+
+      {advisorSections.length > 0 && (
+        <section className="mt-6" aria-labelledby="homeroom-sections-heading">
+          <div className="mb-4 flex items-end justify-between">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-primary-700">{t('Homeroom Teacher')}</p>
+              <h2 id="homeroom-sections-heading" className="mt-1 text-xl font-bold text-slate-900">{t('Homeroom sections')}</h2>
+            </div>
+            <span className="text-sm text-slate-500">{advisorSections.length} {t('sections')}</span>
+          </div>
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {advisorSections.map((section) => (
+              <article key={section.id} className="workspace-hover-card rounded-lg border border-slate-200 bg-white p-5 shadow-panel">
+                <h3 className="text-lg font-bold leading-6 text-slate-900">
+                  {t(section.gradeLevel)} · {t(section.sectionName)}
+                  {section.stream && section.stream !== 'General' ? ` · ${t(section.stream)}` : ''}
+                </h3>
+                <p className="mt-3 flex items-center gap-2 text-sm font-semibold text-slate-700">
+                  <Users className="h-4 w-4 text-slate-400" />{section.studentCount} {t('students')}
+                </p>
+                <p className="mt-2 text-xs text-slate-500">
+                  {period ? `${t(period.semester)} · ${period.academicYear}` : t('Academic period not set')}
+                </p>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
 
       <section className="workspace-hover-card mt-6 rounded-lg border border-slate-200 bg-white shadow-panel" aria-labelledby="notice-board-heading">
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4"><div><h2 id="notice-board-heading" className="font-bold text-slate-900">{t('Notice board')}</h2><p className="mt-0.5 text-xs text-slate-500">{t('Administration alerts and deadlines')}</p></div><button className="hidden items-center gap-1 text-sm font-semibold text-primary-700 hover:text-primary-900 sm:flex">{t('View all notices')}<ArrowRight className="h-4 w-4" /></button></div>

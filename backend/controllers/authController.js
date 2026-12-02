@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken'
 import { pool } from '../config/db.js'
 import { recordActivity } from '../utils/activityLog.js'
 import { getEffectiveRoles, normalizeRole } from '../utils/effectiveRoles.js'
+import { hasActingPrincipalAuthority as checkActingPrincipalAuthority } from './resultApprovalController.js'
 
 const rolePriority = ['Super Admin', 'School Admin', 'Principal', 'Vice Principal', 'Supervisor', 'Registrar', 'Unit Leader', 'Teacher', 'Student']
 
@@ -38,7 +39,8 @@ export async function login(req, res, next) {
 
   try {
     const [users] = await pool.execute(
-      `SELECT id, full_name, password, role, avatar_path, is_active, failed_login_attempts,
+      `SELECT id, full_name, password, role, school_id AS schoolId,
+              avatar_path, is_active, failed_login_attempts,
               locked_until, locked_until IS NOT NULL AND locked_until > NOW() AS is_locked,
               email = ? AS matched_by_email,
               token_version, registration_source, must_change_password
@@ -119,6 +121,9 @@ export async function login(req, res, next) {
       return res.status(403).json({ message: 'This account role cannot access the SIMS dashboard.' })
     }
     const role = getDefaultRole(effectiveRoles)
+    const hasActingPrincipalAuthority = role === 'Vice Principal'
+      ? await checkActingPrincipalAuthority(pool, user.schoolId, user.id)
+      : false
 
     const [policies] = await pool.execute(
       'SELECT session_timeout_minutes FROM system_security_policy WHERE id = 1'
@@ -137,6 +142,7 @@ export async function login(req, res, next) {
       systemRole: role,
       effectiveRoles,
       assignedRoles: effectiveRoles,
+      hasActingPrincipalAuthority,
       name: user.full_name,
       identifier: String(user.id),
       avatarPath: user.avatar_path,
@@ -154,7 +160,7 @@ export async function activateRole(req, res, next) {
   }
   try {
     const [[user]] = await pool.execute(
-      'SELECT id, full_name, token_version FROM users WHERE id = ? AND is_active = TRUE LIMIT 1',
+      'SELECT id, full_name, school_id AS schoolId, token_version FROM users WHERE id = ? AND is_active = TRUE LIMIT 1',
       [req.user.id]
     )
     if (!user) return res.status(401).json({ message: 'This account is unavailable. Sign in again or contact your administrator.' })
@@ -162,12 +168,16 @@ export async function activateRole(req, res, next) {
       'SELECT session_timeout_minutes FROM system_security_policy WHERE id = 1'
     )
     const sessionTimeoutMinutes = Number(policies[0]?.session_timeout_minutes) || 480
+    const hasActingPrincipalAuthority = role === 'Vice Principal'
+      ? await checkActingPrincipalAuthority(pool, user.schoolId, user.id)
+      : false
     return res.json({
       token: createSessionToken(user, sessionTimeoutMinutes, role),
       role,
       systemRole: role,
       effectiveRoles: req.user.effectiveRoles,
       assignedRoles: req.user.effectiveRoles,
+      hasActingPrincipalAuthority,
     })
   } catch (error) {
     return next(error)

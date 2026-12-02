@@ -48,11 +48,13 @@ export async function getActiveAcademicYear(executor, schoolId) {
   return getActiveAcademicPeriod(executor, schoolId, {}, { requireTerm: false })
 }
 
-export async function getActiveSections(executor, schoolId, academicYearId, termId) {
+export async function getActiveSections(executor, schoolId, period) {
+  if (!period?.academicYear) return []
   const [sections] = await executor.execute(
     `SELECT section.id, section.grade_level AS gradeLevel,
             section.section_name AS sectionName,
             section.academic_year_id AS academicYearId,
+            section.academic_year_label AS academicYearLabel,
             section.academic_term_id AS academicTermId,
             section.stream,
             section.homeroom_teacher_id AS homeroomTeacherId,
@@ -63,11 +65,11 @@ export async function getActiveSections(executor, schoolId, academicYearId, term
      LEFT JOIN academic_terms term ON term.id = section.academic_term_id
        AND term.school_id = section.school_id
      WHERE section.school_id = ? AND section.is_active = TRUE
-       AND section.academic_year_id = ?
+       AND section.academic_year_label = ?
      ORDER BY (section.academic_term_id = ?) DESC,
               (section.academic_term_id IS NULL) DESC,
               term.start_date DESC, section.id DESC`,
-    [schoolId, academicYearId, termId]
+    [schoolId, period.academicYear, period.termId ?? null]
   )
   const normalize = (value) => String(value ?? '').trim().toLowerCase()
   const normalizeGrade = (value) => normalize(value).replace(/^grade\s*/, '')
@@ -149,7 +151,9 @@ export async function getAcademicVicePrincipalWorkspace(req, res, next) {
       return res.status(400).json({ message: 'Choose a valid academic year for the teacher assignments.' })
     }
     const requestedTermId = req.query.termId === undefined
-      ? (activePeriod.termId ? Number(activePeriod.termId) : null)
+      ? (selectedAcademicYear.id === Number(activePeriod.academicYearId) && activePeriod.termId
+        ? Number(activePeriod.termId)
+        : null)
       : req.query.termId === 'all' ? null
         : validId(req.query.termId) ? Number(req.query.termId) : null
     const selectedTerm = requestedTermId === null
@@ -164,7 +168,7 @@ export async function getAcademicVicePrincipalWorkspace(req, res, next) {
       termId: selectedTerm?.id || null,
       semester: selectedTerm?.name || null,
     }
-    const sections = await getActiveSections(pool, schoolId, period.academicYearId, period.termId)
+    const sections = await getActiveSections(pool, schoolId, period)
     const allocatedSectionTermFilter = period.termId
       ? 'AND (section.academic_term_id = ? OR section.academic_term_id IS NULL)'
       : ''
@@ -172,11 +176,12 @@ export async function getAcademicVicePrincipalWorkspace(req, res, next) {
       `SELECT section.grade_level AS gradeLevel,
               section.section_name AS sectionName
        FROM school_sections section
-       WHERE section.school_id = ? AND section.academic_year_id = ?
+       WHERE section.school_id = ? AND section.academic_year_label = ?
          AND section.is_active = TRUE
          ${allocatedSectionTermFilter}
        ORDER BY section.grade_level, section.section_name`,
-      [schoolId, period.academicYearId, ...(period.termId ? [period.termId] : [])]
+      [schoolId, period.academicYear,
+        ...(period.termId ? [period.termId] : [])]
     )
     const [[settings]] = await pool.execute(
       'SELECT max_weekly_periods AS maxWeeklyPeriods FROM school_academic_settings WHERE school_id = ?',
@@ -209,8 +214,9 @@ export async function getAcademicVicePrincipalWorkspace(req, res, next) {
                WHEN section.grade_level IN ('Grade 11', 'Grade 12') THEN section.stream
                ELSE 'General'
              END) COLLATE utf8mb4_unicode_ci
-           WHERE assignment.school_id = ? AND assignment.academic_year_id = ?
-             AND section.academic_year_id = ? AND section.is_active = TRUE
+           WHERE assignment.school_id = ?
+             AND assignment.academic_year_id = section.academic_year_id
+             AND section.academic_year_label = ? AND section.is_active = TRUE
              AND assignment.teacher_id IS NOT NULL
              ${semesterLoadFilter}
            GROUP BY assignment.teacher_id, section.grade_level, section.section_name,
@@ -225,7 +231,7 @@ export async function getAcademicVicePrincipalWorkspace(req, res, next) {
                         AND assignedRole.role = 'Teacher' AND assignedRole.is_active = TRUE)
            OR (account.role = 'Unit Leader' AND account.previous_role = 'Teacher'))
        ORDER BY account.full_name`,
-      [schoolId, period.academicYearId, period.academicYearId,
+      [schoolId, period.academicYear,
         ...(period.termId ? [period.termId] : []), schoolId]
     )
     const [loads] = await pool.execute(
@@ -247,8 +253,9 @@ export async function getAcademicVicePrincipalWorkspace(req, res, next) {
          END) COLLATE utf8mb4_unicode_ci
        JOIN school_subjects subject ON subject.id = assignment.subject_id
          AND subject.school_id = assignment.school_id
-       WHERE assignment.school_id = ? AND assignment.academic_year_id = ?
-         AND section.academic_year_id = ? AND section.is_active = TRUE
+       WHERE assignment.school_id = ?
+         AND assignment.academic_year_id = section.academic_year_id
+         AND section.academic_year_label = ? AND section.is_active = TRUE
          AND assignment.teacher_id IS NOT NULL
          ${semesterLoadFilter}
        GROUP BY assignment.teacher_id, section.grade_level, section.section_name,
@@ -257,8 +264,7 @@ export async function getAcademicVicePrincipalWorkspace(req, res, next) {
        ORDER BY section.grade_level, section.section_name, subject.name`,
       [
         schoolId,
-        period.academicYearId,
-        period.academicYearId,
+        period.academicYear,
         ...(period.termId ? [period.termId] : []),
       ]
     )
@@ -276,11 +282,11 @@ export async function getAcademicVicePrincipalWorkspace(req, res, next) {
            END) COLLATE utf8mb4_unicode_ci
          LEFT JOIN section_subject_teachers assignment
            ON assignment.school_id = section.school_id
-           AND assignment.academic_year_id = ?
+           AND assignment.academic_year_id = section.academic_year_id
            AND assignment.section_id = section.id
            AND assignment.subject_id = curriculum.subject_id
          WHERE section.school_id = ? AND section.id IN (${sectionIds.map(() => '?').join(', ')})`,
-        [period.academicYearId, schoolId, ...sectionIds]
+        [schoolId, ...sectionIds]
       )
       : [[{ totalSlots: 0, assignedSlots: 0 }]]
     const [registeredSubjects] = await pool.execute(
@@ -372,7 +378,7 @@ export async function getAcademicVicePrincipalWorkspace(req, res, next) {
          WHERE curriculum.school_id = ? AND curriculum.grade_level = ?
            AND curriculum.stream = ?
          ORDER BY subject.name`,
-        [period.academicYearId, section?.id || 0, schoolId, selectedGrade, selectedStream]
+        [section?.academicYearId || 0, section?.id || 0, schoolId, selectedGrade, selectedStream]
       )
       subjectSlots = slots
     }
@@ -507,9 +513,7 @@ export async function createAcademicSection(req, res, next) {
       await connection.rollback()
       return res.status(409).json({ message: 'Configure an active academic year before adding sections.' })
     }
-    const sections = await getActiveSections(
-      connection, schoolId, period.academicYearId, period.termId
-    )
+    const sections = await getActiveSections(connection, schoolId, period)
     const sameNameSections = sections.filter((section) => (
       section.gradeLevel === gradeLevel && section.sectionName === sectionName
     ))
@@ -532,11 +536,12 @@ export async function createAcademicSection(req, res, next) {
     }
     await connection.execute(
       `INSERT INTO school_sections
-         (grade_level, section_name, is_active, school_id, academic_year_id, academic_term_id, stream)
-       VALUES (?, ?, TRUE, ?, ?, ?, ?)
+         (grade_level, section_name, is_active, school_id, academic_year_id,
+          academic_year_label, academic_term_id, stream)
+       VALUES (?, ?, TRUE, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE is_active = TRUE`,
-      [gradeLevel, sectionName, schoolId, period.academicYearId, period.termId,
-        sectionStream]
+      [gradeLevel, sectionName, schoolId, period.academicYearId,
+        period.academicYear, period.termId, sectionStream]
     )
     const [[section]] = await connection.execute(
       `SELECT section.id, section.grade_level AS gradeLevel,
@@ -548,9 +553,11 @@ export async function createAcademicSection(req, res, next) {
        LEFT JOIN users homeroom ON homeroom.id = section.homeroom_teacher_id
        WHERE section.school_id = ? AND section.grade_level = ?
          AND section.section_name = ? AND section.academic_year_id = ?
+         AND section.academic_year_label = ?
          AND section.academic_term_id <=> ? AND section.stream = ?
        ORDER BY section.id DESC LIMIT 1 FOR UPDATE`,
-      [schoolId, gradeLevel, sectionName, period.academicYearId, period.termId, sectionStream]
+      [schoolId, gradeLevel, sectionName, period.academicYearId,
+        period.academicYear, period.termId, sectionStream]
     )
     if (!section) throw new Error('Unable to create the requested school section.')
     await connection.commit()
@@ -592,9 +599,9 @@ export async function saveAcademicSectionStream(req, res, next) {
               stream AS currentStream
        FROM school_sections
        WHERE id = ? AND school_id = ? AND is_active = TRUE
-         AND academic_year_id = ?
+         AND academic_year_id = ? AND academic_year_label = ?
        FOR UPDATE`,
-      [sectionId, schoolId, period.academicYearId]
+      [sectionId, schoolId, period.academicYearId, period.academicYear]
     )
     if (!section || !requiresStream(section.gradeLevel)) {
       await connection.rollback()
@@ -605,9 +612,10 @@ export async function saveAcademicSectionStream(req, res, next) {
        WHERE school_id = ? AND is_active = TRUE
          AND ${collatedTextSql('grade_level')} = ${collatedTextSql('?')}
          AND ${collatedTextSql('section_name')} = ${collatedTextSql('?')}
-         AND academic_year_id = ?
+         AND academic_year_id = ? AND academic_year_label = ?
        ORDER BY id FOR UPDATE`,
-      [schoolId, section.gradeLevel, section.sectionName, period.academicYearId]
+      [schoolId, section.gradeLevel, section.sectionName,
+        period.academicYearId, period.academicYear]
     )
     if (!equivalentSections.some((item) => Number(item.id) === Number(sectionId))) {
       await connection.rollback()
@@ -629,22 +637,24 @@ export async function saveAcademicSectionStream(req, res, next) {
     }
     await connection.execute(
       `INSERT INTO school_sections
-         (grade_level, section_name, is_active, school_id, academic_year_id, academic_term_id, stream)
-       VALUES (?, ?, TRUE, ?, ?, ?, ?)
+         (grade_level, section_name, is_active, school_id, academic_year_id,
+          academic_year_label, academic_term_id, stream)
+       VALUES (?, ?, TRUE, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE is_active = TRUE`,
       [section.gradeLevel, section.sectionName, schoolId,
-        period.academicYearId, period.termId, stream]
+        period.academicYearId, period.academicYear, period.termId, stream]
     )
     const [[createdSection]] = await connection.execute(
       `SELECT id FROM school_sections
        WHERE school_id = ? AND is_active = TRUE
          AND ${collatedTextSql('grade_level')} = ${collatedTextSql('?')}
          AND ${collatedTextSql('section_name')} = ${collatedTextSql('?')}
-         AND academic_year_id = ? AND academic_term_id <=> ?
+         AND academic_year_id = ? AND academic_year_label = ?
+         AND academic_term_id <=> ?
          AND ${collatedTextSql('stream')} = ${collatedTextSql('?')}
        ORDER BY id DESC LIMIT 1 FOR UPDATE`,
       [schoolId, section.gradeLevel, section.sectionName,
-        period.academicYearId, period.termId, stream]
+        period.academicYearId, period.academicYear, period.termId, stream]
     )
     if (!createdSection) throw new Error('Unable to create the requested stream-specific section.')
     await connection.commit()
@@ -702,12 +712,14 @@ export async function saveAcademicCurriculumSubject(req, res, next) {
            AND section.school_id = assignment.school_id
          SET assignment.weekly_periods = ?
          WHERE assignment.school_id = ? AND assignment.academic_year_id = ?
+           AND section.academic_year_label = ?
            AND assignment.subject_id = ? AND section.grade_level = ?
            AND (
              (section.grade_level IN ('Grade 9', 'Grade 10') AND ? = 'General')
              OR (section.grade_level IN ('Grade 11', 'Grade 12') AND section.stream = ?)
            )`,
-        [weeklyPeriods, schoolId, period.academicYearId, subjectId, gradeLevel,
+        [weeklyPeriods, schoolId, period.academicYearId, period.academicYear,
+          subjectId, gradeLevel,
           curriculumStream, curriculumStream]
       )
     }
@@ -786,12 +798,14 @@ export async function updateAcademicCurriculumSubject(req, res, next) {
            AND section.school_id = assignment.school_id
          SET assignment.weekly_periods = ?
          WHERE assignment.school_id = ? AND assignment.academic_year_id = ?
+           AND section.academic_year_label = ?
            AND assignment.subject_id = ? AND section.grade_level = ?
            AND (
              (section.grade_level IN ('Grade 9', 'Grade 10') AND ? = 'General')
              OR (section.grade_level IN ('Grade 11', 'Grade 12') AND section.stream = ?)
            )`,
-        [weeklyPeriods, schoolId, period.academicYearId, subjectId, gradeLevel,
+        [weeklyPeriods, schoolId, period.academicYearId, period.academicYear,
+          subjectId, gradeLevel,
           curriculumStream, curriculumStream]
       )
     }
@@ -848,10 +862,12 @@ export async function deleteAcademicCurriculumSubject(req, res, next) {
       const [sections] = await connection.execute(
         `SELECT id FROM school_sections
          WHERE school_id = ? AND is_active = TRUE AND grade_level = ?
+           AND academic_year_label = ?
            AND (academic_year_id = ? OR academic_year_id IS NULL)
            AND (? = 'General' OR stream = ?)
          ORDER BY id FOR UPDATE`,
-        [schoolId, gradeLevel, period.academicYearId, curriculumStream, curriculumStream]
+        [schoolId, gradeLevel, period.academicYear, period.academicYearId,
+          curriculumStream, curriculumStream]
       )
       sectionIds = sections.map((section) => Number(section.id))
       if (sectionIds.length) {
@@ -1005,8 +1021,8 @@ export async function saveAcademicSubjectTeacher(req, res, next) {
               academic_year_id AS academicYearId, academic_term_id AS academicTermId, stream
        FROM school_sections
        WHERE id = ? AND school_id = ? AND is_active = TRUE
-         AND academic_year_id = ?`,
-      [sectionId, schoolId, period.academicYearId]
+         AND academic_year_id = ? AND academic_year_label = ?`,
+      [sectionId, schoolId, period.academicYearId, period.academicYear]
     )
     let section = sectionRows[0]
     if (!section) {
@@ -1027,10 +1043,10 @@ export async function saveAcademicSubjectTeacher(req, res, next) {
            AND ${collatedTextSql('grade_level')} = ${collatedTextSql('?')}
            AND ${collatedTextSql('section_name')} = ${collatedTextSql('?')}
            AND ${collatedTextSql('stream')} = ${collatedTextSql('?')}
-           AND academic_year_id = ?
+           AND academic_year_id = ? AND academic_year_label = ?
          ORDER BY id LIMIT 1 FOR UPDATE`,
         [schoolId, section.gradeLevel, section.sectionName, requestedStream,
-          period.academicYearId]
+          period.academicYearId, period.academicYear]
       )
       if (matchingSection) {
         section = matchingSection
@@ -1063,12 +1079,13 @@ export async function saveAcademicSubjectTeacher(req, res, next) {
        WHERE section.school_id = ? AND section.is_active = TRUE
          AND ${collatedTextSql('section.grade_level')} = ${collatedTextSql('?')}
          AND ${collatedTextSql('section.section_name')} = ${collatedTextSql('?')}
-         AND section.academic_year_id = ?
+         AND section.academic_year_id = ? AND section.academic_year_label = ?
          AND ${requiresStream(section.gradeLevel)
            ? `${collatedTextSql('section.stream')} = ${collatedTextSql('?')}`
            : `(section.stream IS NULL OR ${collatedTextSql('section.stream')} = ${collatedTextSql("'General'")})`}
        ORDER BY section.id FOR UPDATE`,
-      [schoolId, section.gradeLevel, section.sectionName, period.academicYearId,
+      [schoolId, section.gradeLevel, section.sectionName,
+        period.academicYearId, period.academicYear,
         ...(requiresStream(section.gradeLevel) ? [assignmentStream] : [])]
     )
     const sectionIds = equivalentSections.map((item) => Number(item.id))
@@ -1290,9 +1307,9 @@ export async function saveAcademicSubjectWeeklyPeriods(req, res, next) {
               stream
        FROM school_sections
        WHERE id = ? AND school_id = ? AND is_active = TRUE
-         AND academic_year_id = ?
+         AND academic_year_id = ? AND academic_year_label = ?
        FOR UPDATE`,
-      [sectionId, schoolId, period.academicYearId]
+      [sectionId, schoolId, period.academicYearId, period.academicYear]
     )
     if (!section) {
       await connection.rollback()
@@ -1338,10 +1355,12 @@ export async function saveAcademicSubjectWeeklyPeriods(req, res, next) {
        SET assignment.weekly_periods = ?
        WHERE assignment.school_id = ? AND assignment.academic_year_id = ?
          AND section.academic_year_id = ? AND section.is_active = TRUE
+         AND section.academic_year_label = ?
          AND assignment.subject_id = ?
          AND ${collatedTextSql('section.grade_level')} = ${collatedTextSql('?')}
          AND ${assignmentStreamCondition}`,
       [weeklyPeriods, schoolId, period.academicYearId, period.academicYearId,
+        period.academicYear,
         subjectId, section.gradeLevel,
         ...(requiresStream(section.gradeLevel) ? [curriculumStream] : [])]
     )
@@ -1379,12 +1398,13 @@ export async function saveAcademicHomeroomTeacher(req, res, next) {
     const [[section]] = await connection.execute(
       `SELECT section.id, section.grade_level AS gradeLevel,
               section.section_name AS sectionName,
-              section.academic_year_id AS academicYearId
+              section.academic_year_id AS academicYearId,
+              section.academic_year_label AS academicYearLabel
        FROM school_sections section
        WHERE section.id = ? AND section.school_id = ? AND section.is_active = TRUE
-         AND section.academic_year_id = ?
+         AND section.academic_year_id = ? AND section.academic_year_label = ?
        FOR UPDATE`,
-      [sectionId, schoolId, period.academicYearId]
+      [sectionId, schoolId, period.academicYearId, period.academicYear]
     )
     if (!section) {
       await connection.rollback()
@@ -1396,10 +1416,10 @@ export async function saveAcademicHomeroomTeacher(req, res, next) {
        WHERE school_id = ?
          AND ${collatedTextSql('grade_level')} = ${collatedTextSql('?')}
          AND ${collatedTextSql('section_name')} = ${collatedTextSql('?')}
-         AND academic_year_id = ?
+         AND academic_year_id = ? AND academic_year_label = ?
        FOR UPDATE`,
       [schoolId, section.gradeLevel, section.sectionName,
-        period.academicYearId]
+        period.academicYearId, period.academicYear]
     )
     const previousTeacherIds = [...new Set(
       affectedSections.map((item) => Number(item.teacherId)).filter(validId)
@@ -1435,8 +1455,9 @@ export async function saveAcademicHomeroomTeacher(req, res, next) {
        WHERE school_id = ?
          AND ${collatedTextSql('grade_level')} = ${collatedTextSql('?')}
          AND ${collatedTextSql('section_name')} = ${collatedTextSql('?')}
-         AND academic_year_id = ?`,
-      [teacherId, schoolId, section.gradeLevel, section.sectionName, period.academicYearId]
+         AND academic_year_id = ? AND academic_year_label = ?`,
+      [teacherId, schoolId, section.gradeLevel, section.sectionName,
+        period.academicYearId, period.academicYear]
     )
     const homeroomChanged = teacherId === null
       ? previousTeacherIds.length > 0
