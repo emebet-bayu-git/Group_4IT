@@ -6,6 +6,7 @@ import Button from './ui/Button.jsx'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useSchoolProfile } from './SchoolIdentity.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import { formatAcademicYearEc } from '../utils/academicYearFormat.js'
 import {
   buildTranscriptData,
   normalizeTranscriptRecords,
@@ -249,7 +250,7 @@ function AnrsTranscriptDocument({
           {transcriptGrades.map((grade) => <th key={grade.gradeLevel} colSpan={3} className="border border-slate-700 px-1 py-1">
             {grade.gradeLevel}<br />
             SEC. {grade.sectionName || '\u00a0'}{grade.stream ? ` · ${grade.stream}` : ''}<br />
-            YEAR {grade.academicYear || '\u00a0'}
+            YEAR {formatAcademicYearEc(grade.academicYear) || '\u00a0'}
             {grade.sourceSchoolNames.length ? ` · PRIOR: ${grade.sourceSchoolNames.join(', ')}` : ''}
           </th>)}
           <th rowSpan={2} className="border border-slate-700 px-1 py-1">REMARK</th>
@@ -550,7 +551,7 @@ function PriorSchoolRecordManager({ studentId, records, onChanged, t }) {
       <h3 className="text-sm font-semibold text-slate-800">{t('Saved prior-school periods')}</h3>
       <ul className="mt-2 divide-y divide-slate-100">
         {savedRecords.map((record) => <li key={record.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-          <span>{record.gradeLevel} · {record.academicYear} · {record.semester} · {record.sourceSchoolName}{record.sourceSchoolIdentifier ? ` (${record.sourceSchoolIdentifier})` : ''}</span>
+          <span>{record.gradeLevel} · {formatAcademicYearEc(record.academicYear)} · {record.semester} · {record.sourceSchoolName}{record.sourceSchoolIdentifier ? ` (${record.sourceSchoolIdentifier})` : ''}</span>
           <span className="flex items-center gap-3">
             {record.attachmentAvailable === true && isPriorTranscriptAttachmentUrl(record.attachmentUrl) && <button type="button" onClick={() => downloadAttachment(record)} className="font-medium text-primary-700">{t('Download attachment')}</button>}
             <button type="button" onClick={() => editRecord(record)} className="font-medium text-primary-700">{t('Edit')}</button>
@@ -743,7 +744,7 @@ export default function TranscriptView({ onBack, registrarMode = false }) {
             setAccessError('')
           }} className="mt-1 h-10 rounded-md border border-slate-300 px-3">
             <option value="">{t('Select completion year')}</option>
-            {academicYears.map((year) => <option key={year.id} value={year.id}>{year.name}</option>)}
+            {academicYears.map((year) => <option key={year.id} value={year.id}>{formatAcademicYearEc(year.name)}</option>)}
           </select>
         </label>
         <label className="block text-sm font-medium text-slate-700">{t('Section')}

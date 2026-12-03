@@ -6,6 +6,7 @@ import Button from './ui/Button.jsx'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 import { useAcademicContext } from '../contexts/AcademicContext.jsx'
+import { formatAcademicYearEc } from '../utils/academicYearFormat.js'
 
 const authConfig = () => ({ headers: { Authorization: 'Bearer ' + readSessionToken() } })
 
@@ -25,6 +26,7 @@ export default function ReEnrollmentView() {
   const [loading, setLoading] = useState(true)
   const [checkingIn, setCheckingIn] = useState('')
   const currentAcademicYear = academicYear || activePeriod?.academicYear || ''
+  const currentAcademicYearLabel = formatAcademicYearEc(currentAcademicYear)
   const currentSemester = semester || activePeriod?.semester || ''
 
   const load = async () => {
@@ -81,12 +83,12 @@ export default function ReEnrollmentView() {
     }
     if (!window.confirm(t('Confirm that {name} has completed re-enrollment for {year}?', {
       name: student.name,
-      year: currentAcademicYear,
+      year: currentAcademicYearLabel,
     }))) return
     setCheckingIn(String(student.id))
     try {
       await axios.post(`/api/registrar/re-enrollment/${student.id}/check-in`, {}, authConfig())
-      toast.success(t('{name} checked in for {year}.', { name: student.name, year: currentAcademicYear }))
+      toast.success(t('{name} checked in for {year}.', { name: student.name, year: currentAcademicYearLabel }))
       await load()
     } catch (error) {
       toast.error(t(error.response?.data?.message || 'Unable to check in this student.'))
@@ -101,7 +103,7 @@ export default function ReEnrollmentView() {
         <p className="text-sm font-semibold text-primary-700">{t('Registrar workspace')}</p>
         <h1 id="reenrollment-heading" className="mt-1 text-2xl font-bold text-slate-900">{t('Student Re-Enrollment / Check-In')}</h1>
         <p className="mt-1 text-sm text-slate-500">{t('Confirm returning and promoted students for the active academic year before section assignment.')}</p>
-        <p className="mt-2 text-sm font-semibold text-primary-800">{t('Active academic period')}: {currentAcademicYear || t('No active academic period')}{currentSemester ? ` · ${t(currentSemester)}` : ''}</p>
+        <p className="mt-2 text-sm font-semibold text-primary-800">{t('Active academic period')}: {currentAcademicYearLabel || t('No active academic period')}{currentSemester ? ` · ${t(currentSemester)}` : ''}</p>
         {academicSetupRequired && <p role="status" className="mt-2 rounded-md border border-warning-200 bg-warning-50 p-3 text-sm text-warning-800">{t('School Admin must first set and activate the new Academic Year and Semester 1 in Academic Infrastructure before student re-enrollment or section allocation can proceed.')}</p>}
         {!loading && !academicSetupRequired && !transitionReady && <p role="status" className="mt-2 rounded-md border border-primary-200 bg-primary-50 p-3 text-sm text-primary-800">{t('New student check-in and section allocation are available in Semester 1. Existing section assignments remain active across semesters in the same academic year.')}</p>}
       </header>

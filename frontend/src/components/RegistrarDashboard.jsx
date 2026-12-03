@@ -2,6 +2,7 @@ import React from 'react'
 import { ArrowLeftRight, CalendarDays, ClipboardCheck, FileText, Printer, Users } from 'lucide-react'
 import { useAcademicContext } from '../contexts/AcademicContext.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import { formatAcademicPeriodEc } from '../utils/academicYearFormat.js'
 
 const registrarActions = [
   { task: 'student-records', label: 'Student Records', description: 'Browse and update student records.', icon: Users },
@@ -17,7 +18,7 @@ const registrarActions = [
 export default function RegistrarDashboard({ onNavigate }) {
   const { t } = useTranslation()
   const { period, loading } = useAcademicContext()
-  const academicPeriod = [period?.academicYear, period?.semester].filter(Boolean).map(t).join(' · ')
+  const academicPeriod = formatAcademicPeriodEc(period?.academicYear, period?.semester ? t(period.semester) : '')
 
   return (
     <section className="space-y-6" aria-labelledby="registrar-overview-heading">

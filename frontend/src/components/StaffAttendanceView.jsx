@@ -4,6 +4,7 @@ import { Printer, RefreshCw } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import { formatAcademicYearEc } from '../utils/academicYearFormat.js'
 
 const writerRoles = new Set(['Admin', 'School Admin', 'Vice Principal'])
 const reportReaderRoles = new Set([...writerRoles, 'Principal'])
@@ -70,7 +71,7 @@ function PrintableMonthlySignInSheet({ report, staff, t }) {
     {dateGroups.map((group, groupIndex) => <section key={groupIndex} className="staff-monthly-sheet">
       <header className="mb-3 text-center">
         <h1 className="text-xl font-bold">{t('Monthly Staff Sign-in Sheet')}</h1>
-        <p className="mt-1 text-sm">{report.academicYear} · {t(report.semester)} · {report.from} – {report.to}</p>
+        <p className="mt-1 text-sm">{formatAcademicYearEc(report.academicYear)} · {t(report.semester)} · {report.from} – {report.to}</p>
         <p className="mt-1 text-xs">{t('Dates are divided into manageable weekday sections for paper attendance recording.')}</p>
       </header>
       <table className="w-full border-collapse text-xs">
@@ -227,9 +228,9 @@ export default function StaffAttendanceView({ role }) {
   const fieldClass = 'mt-1 h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900'
   const currentTerm = options.terms.find((item) => String(item.id) === termId)
   const yearLabel = options.academicYears.find((item) => String(item.id) === academicYearId)?.name
-  const dateLabel = `${yearLabel || ''} · ${currentTerm?.name || ''} · ${date}`
+  const dateLabel = `${formatAcademicYearEc(yearLabel)} · ${currentTerm?.name || ''} · ${date}`
   const reportSubtitle = report
-    ? `${report.academicYear} · ${t(report.semester)} · ${report.from}${report.from !== report.to ? ` – ${report.to}` : ''}`
+    ? `${formatAcademicYearEc(report.academicYear)} · ${t(report.semester)} · ${report.from}${report.from !== report.to ? ` – ${report.to}` : ''}`
     : dateLabel
 
   return (
@@ -252,7 +253,7 @@ export default function StaffAttendanceView({ role }) {
           <label className="text-sm font-medium text-slate-700">{t('Academic year')}
             <select className={fieldClass} value={academicYearId} disabled={loading} onChange={(event) => changeAcademicYear(event.target.value)}>
               <option value="">{t('Select academic year')}</option>
-              {options.academicYears.map((year) => <option key={year.id} value={year.id}>{year.name}{year.isActive ? ` · ${t('Active')}` : ''}</option>)}
+              {options.academicYears.map((year) => <option key={year.id} value={year.id}>{formatAcademicYearEc(year.name)}{year.isActive ? ` · ${t('Active')}` : ''}</option>)}
             </select>
           </label>
           <label className="text-sm font-medium text-slate-700">{t('Semester')}
@@ -299,7 +300,7 @@ export default function StaffAttendanceView({ role }) {
           <label className="text-sm font-medium text-slate-700">{t('Academic year')}
             <select className={fieldClass} value={academicYearId} disabled={loading} onChange={(event) => changeAcademicYear(event.target.value)}>
               <option value="">{t('Select academic year')}</option>
-              {options.academicYears.map((year) => <option key={year.id} value={year.id}>{year.name}</option>)}
+              {options.academicYears.map((year) => <option key={year.id} value={year.id}>{formatAcademicYearEc(year.name)}</option>)}
             </select>
           </label>
           <label className="text-sm font-medium text-slate-700">{t('Semester')}

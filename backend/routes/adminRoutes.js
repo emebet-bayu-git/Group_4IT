@@ -2,7 +2,7 @@ import { Router } from 'express'
 import {
   archiveStudent, assignStaffLeadershipRole, createDelegation, createWoredaTeacher, getDashboardStats, getHealth, getSecurityPolicy, getSetup, getSystemAccess, getSystemOverview,
   createUser, deleteSchoolStaffMember, getSchoolStaffMember, getSystemStatus, listArchivedStudents, listDelegations, listGraduatedStudents, listGraduationCandidates, listSchoolAdmins, listSchoolStaff, listUsers, markStudentGraduated, purgeArchivedStudent,
-  resetUserPassword, revokeDelegation, saveSecurityPolicy, saveSetup, toggleSystemStatus, unlockUser, uploadSchoolAsset,
+  resetSchoolAdminUserPassword, resetUserPassword, revokeDelegation, saveSecurityPolicy, saveSetup, toggleSystemStatus, unlockUser, uploadSchoolAsset,
   updateSchoolStaffMember, updateUser, verifyTranscript,
 } from '../controllers/adminController.js'
 import { requireSuperAdmin, requireSystemAdmin } from '../middleware/systemAdminMiddleware.js'
@@ -220,6 +220,7 @@ router.delete('/staff/:id', authorizeRoles('School Admin'), deleteSchoolStaffMem
 router.post('/users/:id/assign-role', authorizeRoles('School Admin'), assignStaffLeadershipRole)
 router.patch('/users/:id', authorizeRoles('Super Admin', 'School Admin'), updateUser)
 router.post('/users/:id/reset-password', requireSystemAdmin('users'), resetUserPassword)
+router.patch('/users/:id/password', authorizeRoles('School Admin'), resetSchoolAdminUserPassword)
 router.post('/users/:id/unlock', authorizeRoles('Super Admin', 'School Admin'), unlockUser)
 router.get('/setup', authorizeRoles('Super Admin', 'School Admin'), getSetup)
 router.put('/setup', authorizeRoles('Super Admin', 'School Admin'), saveSetup)

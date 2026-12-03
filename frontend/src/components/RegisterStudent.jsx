@@ -5,6 +5,9 @@ import { toast } from 'react-hot-toast'
 import Button from './ui/Button.jsx'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import { formatAcademicYearEc } from '../utils/academicYearFormat.js'
+import { calculateStudentAge, normalizeStudentBirthDetails } from '../../../shared/studentAge.js'
+import { formatEthiopianDate, parseFlexibleDate } from '../../../shared/ethiopianCalendar.js'
 
 const steps = [
   { title: 'Personal details', short: 'Personal Details & Photo', icon: UserRound },
@@ -19,10 +22,11 @@ const getTodayDate = () => {
 }
 const initialData = {
   fullName: '', dob: '', gender: '', photoFile: null, parentPhoto: null, email: '',
+  birthYear: '',
   phoneNumber: '', previousSchool: '', guardianName: '', guardianRelation: '', guardianPhone: '',
   guardianEmail: '', emergencyContactName: '', emergencyContactPhone: '',
   region: '', zone: '', woreda: '', kebele: '', houseNo: '',
-  grade: '', section: '', academicYear: '', registrationDate: getTodayDate(),
+  grade: '', section: '', academicYear: '', registrationDate: formatEthiopianDate(getTodayDate()),
 }
 const fallbackAcademicOptions = {
   years: [],
@@ -31,15 +35,16 @@ const fallbackAcademicOptions = {
   )),
 }
 
-function Field({ name, label, type = 'text', requiredField = true, placeholder, options, emptyOption, onChange, data, setField, touch, inputClass, hasError, touched, isValid }) {
+function Field({ name, label, type = 'text', requiredField = true, placeholder, options, emptyOption, formatOption, onChange, data, setField, touch, inputClass, hasError, touched, isValid, readOnly = false, valueOverride, hint }) {
   const { t } = useTranslation()
   return (
     <label className="block text-sm font-semibold text-slate-700">
       {t(label)}{requiredField && <span className="ml-1 text-danger-600">*</span>}
       <div className="relative">
-        {options ? <select value={data[name]} onChange={(event) => onChange ? onChange(event.target.value) : setField(name, event.target.value)} onBlur={() => touch(name)} className={inputClass(name)}><option value="">{t(emptyOption || 'Select {field}', emptyOption ? undefined : { field: label.toLowerCase() })}</option>{options.map((option) => <option key={option} value={option}>{t(option)}</option>)}</select> : <input type={type} value={data[name]} onChange={(event) => setField(name, event.target.value)} onBlur={() => touch(name)} placeholder={placeholder ? t(placeholder) : undefined} className={inputClass(name)} />}
+        {options ? <select value={data[name]} onChange={(event) => onChange ? onChange(event.target.value) : setField(name, event.target.value)} onBlur={() => touch(name)} className={inputClass(name)}><option value="">{t(emptyOption || 'Select {field}', emptyOption ? undefined : { field: label.toLowerCase() })}</option>{options.map((option) => <option key={option} value={option}>{formatOption ? formatOption(option) : t(option)}</option>)}</select> : <input type={type} value={valueOverride ?? data[name] ?? ''} readOnly={readOnly} onChange={(event) => setField(name, event.target.value)} onBlur={() => touch(name)} placeholder={placeholder ? t(placeholder) : undefined} className={`${inputClass(name)} ${readOnly ? 'bg-slate-50 text-slate-600' : ''}`} />}
         {touched[name] && isValid(name) && data[name] && <Check className="absolute right-3 top-[19px] h-4 w-4 text-success-600" />}
       </div>
+      {hint && <span className="mt-1 block text-xs font-normal text-slate-500">{t(hint)}</span>}
       {hasError(name) && <span className="mt-1 block text-xs font-medium text-danger-600">{t('Enter a valid value.')}</span>}
     </label>
   )
@@ -51,8 +56,9 @@ export default function RegisterStudent({ onCancel, onComplete, student = null, 
   const [data, setData] = useState(() => student ? {
     ...initialData,
     ...student,
-    dob: String(student.dob || '').slice(0, 10),
-    registrationDate: String(student.registrationDate || '').slice(0, 10),
+    dob: formatEthiopianDate(student.dob || student.dateOfBirth || ''),
+    birthYear: String(student.birthYear || ''),
+    registrationDate: formatEthiopianDate(student.registrationDate || ''),
     photoFile: null,
     parentPhoto: null,
   } : initialData)
@@ -63,8 +69,18 @@ export default function RegisterStudent({ onCancel, onComplete, student = null, 
   const [studentId, setStudentId] = useState('')
   const [academicOptions, setAcademicOptions] = useState(fallbackAcademicOptions)
   const [activeAcademicPeriod, setActiveAcademicPeriod] = useState(null)
-  const setField = (field, value) => setData((current) => ({ ...current, [field]: value }))
+  const setField = (field, value) => {
+    const parsedDate = field === 'dob' ? parseFlexibleDate(value) : null
+    setData((current) => ({
+      ...current,
+      [field]: value,
+      ...(parsedDate?.valid && parsedDate.ethiopianYear
+        ? { birthYear: String(parsedDate.ethiopianYear) }
+        : {}),
+    }))
+  }
   const touch = (field) => setTouched((current) => ({ ...current, [field]: true }))
+  const age = calculateStudentAge(data.dob, data.birthYear)
   useEffect(() => {
     let active = true
     axios.get('/api/academic-options', {
@@ -153,6 +169,10 @@ export default function RegisterStudent({ onCancel, onComplete, student = null, 
   }, [data.parentPhoto])
   const isValid = (field) => {
     const value = data[field]?.trim?.() ?? data[field]
+    if (field === 'dob') return !value || normalizeStudentBirthDetails(value, data.birthYear).valid
+    if (field === 'birthYear') return !value
+      ? !data.dob || normalizeStudentBirthDetails(data.dob, '').valid
+      : normalizeStudentBirthDetails(data.dob, value).valid
     if (field === 'section') return !value || academicOptions.sections.some((section) => section.gradeLevel === data.grade && section.sectionName === value)
     if (field === 'houseNo') return !value || value.length <= 40
     if (field === 'email') return !value || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
@@ -161,14 +181,21 @@ export default function RegisterStudent({ onCancel, onComplete, student = null, 
     return value !== undefined && value !== '' && value !== null
   }
   const required = {
-    0: ['fullName', 'dob', 'gender', 'phoneNumber', 'previousSchool'],
+    0: ['fullName', 'gender', 'phoneNumber', 'previousSchool'],
     1: ['region', 'zone', 'woreda', 'kebele', 'guardianName', 'guardianRelation', 'guardianPhone', 'emergencyContactName', 'emergencyContactPhone'],
     2: ['grade', 'academicYear', 'registrationDate'],
   }
   const hasError = (field) => touched[field] && !isValid(field)
   const stepValid = () => required[step].every((field) => isValid(field))
+    && (step !== 0 || (data.dob
+      ? isValid('dob') && isValid('birthYear')
+      : isValid('birthYear') && Boolean(data.birthYear)))
   const next = () => {
     required[step].forEach(touch)
+    if (step === 0) {
+      touch('dob')
+      touch('birthYear')
+    }
     if (stepValid()) setStep((current) => Math.min(2, current + 1))
   }
   const inputClass = (field) => `mt-1.5 h-10 w-full rounded-md border bg-white px-3 text-sm outline-none transition ${hasError(field) ? 'border-danger-500 ring-2 ring-danger-100' : touched[field] && isValid(field) ? 'border-success-500 ring-2 ring-success-100' : 'border-slate-300 focus:border-primary-500 focus:ring-2 focus:ring-primary-100'}`
@@ -207,7 +234,9 @@ export default function RegisterStudent({ onCancel, onComplete, student = null, 
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field {...fieldProps} name="fullName" label="Full name" placeholder="Student full name" />
-            <Field {...fieldProps} name="dob" label="Date of birth" type="date" />
+            <Field {...fieldProps} name="dob" label="Date of birth" requiredField={false} placeholder="DD/MM/YYYY or 1 Meskerem YYYY" />
+            <Field {...fieldProps} name="birthYear" label="Birth year" type="number" requiredField={false} placeholder="Birth year" />
+            <Field {...fieldProps} name="age" label="Age" requiredField={false} readOnly valueOverride={age ?? ''} hint="Automatically calculated from date of birth or birth year." />
             <Field {...fieldProps} name="gender" label="Gender" options={["Female", "Male"]} />
             <Field {...fieldProps} name="phoneNumber" label="Phone number" type="tel" placeholder="Student phone number" />
             <Field {...fieldProps} name="previousSchool" label="Previous school" placeholder="Previous school" />
@@ -244,12 +273,12 @@ export default function RegisterStudent({ onCancel, onComplete, student = null, 
               {t('Section assignment is locked until the Registrar completes student check-in.')}
             </div>
             : <Field {...fieldProps} name="section" label="Section" requiredField={false} emptyOption="Unassigned — assign a section later" options={academicOptions.sections.filter((item) => item.gradeLevel === data.grade).map((item) => item.sectionName)} />}
-          <Field {...fieldProps} name="academicYear" label="Academic year" options={academicOptions.years} emptyOption={academicOptions.years.length ? undefined : 'No academic years configured'} />
+          <Field {...fieldProps} name="academicYear" label="Academic year" options={academicOptions.years} formatOption={formatAcademicYearEc} emptyOption={academicOptions.years.length ? undefined : 'No academic years configured'} />
           {activeAcademicPeriod?.semester && <p className="text-sm text-slate-600 sm:col-span-2">
-            {t('Current academic period')}: {activeAcademicPeriod.academicYear} · {activeAcademicPeriod.semester}
+            {t('Current academic period')}: {formatAcademicYearEc(activeAcademicPeriod.academicYear)} · {activeAcademicPeriod.semester}
           </p>}
-          <Field {...fieldProps} name="registrationDate" label="Registration date" type="date" />
-          <div className="rounded-md border border-primary-100 bg-primary-50 p-4 sm:col-span-2"><p className="text-sm font-semibold text-primary-900">{t('Registration summary')}</p><p className="mt-1 text-sm text-primary-700">{data.fullName || t('Student')} will be assigned to {data.grade || t('a grade')} · {data.section || t('Unassigned — assign a section later')} for {data.academicYear}.</p></div>
+          <Field {...fieldProps} name="registrationDate" label="Registration date" placeholder="DD/MM/YYYY or 1 Meskerem YYYY" />
+          <div className="rounded-md border border-primary-100 bg-primary-50 p-4 sm:col-span-2"><p className="text-sm font-semibold text-primary-900">{t('Registration summary')}</p><p className="mt-1 text-sm text-primary-700">{data.fullName || t('Student')} will be assigned to {data.grade || t('a grade')} · {data.section || t('Unassigned — assign a section later')} for {formatAcademicYearEc(data.academicYear)}.</p></div>
         </div>}
       </div><div className="flex items-center justify-between border-t border-slate-200 px-5 py-4"><Button variant="secondary" disabled={saving} onClick={step === 0 ? onCancel : () => setStep((current) => current - 1)}><ChevronLeft className="h-4 w-4" />{step === 0 ? 'Cancel' : t('Previous')}</Button>{step < 2 ? <Button onClick={next}>{t('Continue')}<ChevronRight className="h-4 w-4" /></Button> : <Button variant="success" loading={saving} onClick={completeRegistration}><Check className="h-4 w-4" />{t('Complete registration')}</Button>}</div></section>
       </>}

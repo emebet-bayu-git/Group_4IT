@@ -7,6 +7,7 @@ import { readSessionToken } from '../pages/LoginPage.jsx'
 import { toastApiError } from '../utils/toast.jsx'
 import { transcriptNumber } from '../utils/transcriptData.js'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import { formatAcademicYearEc } from '../utils/academicYearFormat.js'
 
 const transferPeriodKey = (period) => [
   period.academicYearId,
@@ -33,7 +34,7 @@ function periodLabel(period, t) {
   return [
     t(period.gradeLevel),
     period.sectionName && `${t('Section')} ${period.sectionName}`,
-    period.academicYear,
+    formatAcademicYearEc(period.academicYear),
     t(period.semester),
   ].filter(Boolean).join(' · ')
 }

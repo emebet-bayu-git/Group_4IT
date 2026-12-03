@@ -23,6 +23,8 @@ import {
   nextGradeByGrade,
 } from '../utils/reEnrollmentProgression.js'
 import { evaluateAnnualPromotion } from '../../shared/promotionRules.js'
+import { normalizeStudentBirthDetails } from '../../shared/studentAge.js'
+import { parseFlexibleDate } from '../../shared/ethiopianCalendar.js'
 
 const studentPhotoDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../uploads/students')
 const studentGrades = ['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12']
@@ -475,11 +477,21 @@ export async function listStudents(req, res, next) {
                   section.grade_level AS sectionGradeLevel,
                   student.gender AS gender,
                   COALESCE(student.phone_number, student.phone) AS phone,
+                  COALESCE(student.phone_number, student.phone) AS phoneNumber,
                   COALESCE(student.dob, student.date_of_birth) AS dateOfBirth,
+                  student.age, student.birth_year AS birthYear,
+                  student.previous_school AS previousSchool,
+                  student.previous_grade AS previousGrade,
+                  student.previous_transcript_ref AS previousTranscriptRef,
+                  student.region, student.zone, student.woreda, student.kebele,
+                  student.house_no AS houseNo,
+                  student.guardian_occupation AS guardianOccupation,
+                  student.guardian_home_phone AS guardianHomePhone,
+                  student.guardian_kebele AS guardianKebele,
                   student.guardian_name AS guardianName,
                   COALESCE(student.guardian_relation, student.relationship) AS guardianRelationship,
                   student.guardian_phone AS guardianPhone,
-            student.guardian_email AS guardianEmail, student.address, student.photo_path AS photoUrl,
+                  student.guardian_email AS guardianEmail, student.address, student.photo_path AS photoUrl,
                   student.parent_photo_url AS parentPhotoUrl,
                   student.academic_year AS academicYear,
                   student.academic_status AS academicStatus,
@@ -487,9 +499,14 @@ export async function listStudents(req, res, next) {
                   section.id AS sectionId,
                   homeroom.full_name AS homeroomTeacherName,
                   COALESCE(student.emergency_contact_phone, student.emergency_contact) AS emergencyContact,
+                  COALESCE(student.emergency_contact_phone, student.emergency_contact) AS emergencyContactPhone,
                   student.emergency_contact_name AS emergencyContactName,
+                  student.emergency_contact_woreda AS emergencyContactWoreda,
+                  student.emergency_contact_kebele AS emergencyContactKebele,
+                  student.emergency_contact_home_phone AS emergencyContactHomePhone,
+                  student.emergency_contact_work_phone AS emergencyContactWorkPhone,
                   student.registration_date AS registrationDate,
-            student.status, student.created_at AS createdAt
+                  student.status, student.created_at AS createdAt
            FROM students student
           LEFT JOIN users account ON account.id = student.user_id AND account.school_id = student.school_id
           LEFT JOIN school_sections section ON section.id = student.section_id
@@ -1655,7 +1672,8 @@ export async function getStudent(req, res, next) {
       : 'AND 1 = 0'
     const [rows] = await pool.execute(
       `SELECT student.user_id AS id, student.full_name AS fullName, student.email,
-              COALESCE(student.dob, student.date_of_birth) AS dob, student.gender,
+              COALESCE(student.dob, student.date_of_birth) AS dob,
+              student.age, student.birth_year AS birthYear, student.gender,
               ${studentGradeExpression('student', 'section.grade_level')} AS grade,
               CASE WHEN section.id IS NOT NULL THEN section.section_name ELSE NULL END AS section,
               section.id AS sectionId,
@@ -1728,7 +1746,18 @@ export async function updateStudent(req, res, next) {
       typeof body[name] === 'string' ? body[name].trim() : String(existing[oldValue] ?? fallback)
     )
     const fullName = field('fullName', 'full_name', existing.accountName)
-    const dob = field('dob', 'dob', existing.date_of_birth)
+    const dobInput = typeof body.dob === 'string' || typeof body.dob === 'number'
+      ? String(body.dob).trim()
+      : typeof body.date_of_birth === 'string' || typeof body.date_of_birth === 'number'
+        ? String(body.date_of_birth).trim()
+        : existing.dob || existing.date_of_birth || ''
+    const birthYearInput = typeof body.birthYear === 'string' || typeof body.birthYear === 'number'
+      ? String(body.birthYear).trim()
+      : typeof body.birth_year === 'string' || typeof body.birth_year === 'number'
+        ? String(body.birth_year).trim()
+        : String(existing.birth_year ?? '')
+    const birthDetails = normalizeStudentBirthDetails(dobInput, birthYearInput)
+    const dob = birthDetails.dateOfBirth
     const gender = field('gender', 'gender')
     const grade = field('grade', 'grade', existing.grade_level)
     const section = field('section', 'section')
@@ -1746,13 +1775,19 @@ export async function updateStudent(req, res, next) {
     const emergencyContactName = field('emergencyContactName', 'emergency_contact_name')
     const emergencyContactPhone = field('emergencyContactPhone', 'emergency_contact_phone', existing.emergency_contact)
     const academicYear = field('academicYear', 'academic_year')
-    const registrationDate = field('registrationDate', 'registration_date', new Date(existing.created_at).toISOString().slice(0, 10))
+    const registrationDateInput = typeof body.registrationDate === 'string'
+      ? body.registrationDate.trim()
+      : typeof body.registration_date === 'string'
+        ? body.registration_date.trim()
+        : existing.registration_date || new Date(existing.created_at).toISOString().slice(0, 10)
+    const registrationDateDetails = parseFlexibleDate(registrationDateInput)
+    const registrationDate = registrationDateDetails.date
     const email = field('email', 'email')
     const address = [region, zone, woreda, kebele, houseNo].filter(Boolean).join(', ') || existing.address || ''
     const password = typeof body.password === 'string' ? body.password : ''
-    const requiredFields = [fullName, dob, gender, grade, previousSchool, region, zone, woreda, kebele,
+    const requiredFields = [fullName, gender, grade, previousSchool, region, zone, woreda, kebele,
       phoneNumber, guardianName, guardianRelation, guardianPhone, emergencyContactName, emergencyContactPhone,
-      academicYear, registrationDate]
+      academicYear, registrationDateInput]
     if (requiredFields.some((value) => !value)) {
       await cleanupUploadedPhotos()
       return res.status(400).json({ message: 'Complete all required student and guardian fields.' })
@@ -1778,13 +1813,15 @@ export async function updateStudent(req, res, next) {
       await cleanupUploadedPhotos()
       return res.status(400).json({ message: 'Select a valid grade and academic year, and a valid section if assigning one.' })
     }
-    const parsedDob = new Date(`${dob}T00:00:00Z`)
-    const parsedRegistrationDate = new Date(`${registrationDate}T00:00:00Z`)
-    if (!validDate(dob) || Number.isNaN(parsedDob.getTime()) || parsedDob.toISOString().slice(0, 10) !== dob
-      || !validDate(registrationDate) || Number.isNaN(parsedRegistrationDate.getTime())
+    const parsedDob = dob ? new Date(`${dob}T00:00:00Z`) : null
+    const parsedRegistrationDate = registrationDate ? new Date(`${registrationDate}T00:00:00Z`) : null
+    if (!birthDetails.valid
+      || (dob && (!validDate(dob) || Number.isNaN(parsedDob.getTime()) || parsedDob.toISOString().slice(0, 10) !== dob))
+      || !registrationDateDetails.valid || !registrationDate || !validDate(registrationDate)
+      || Number.isNaN(parsedRegistrationDate.getTime())
       || parsedRegistrationDate.toISOString().slice(0, 10) !== registrationDate) {
       await cleanupUploadedPhotos()
-      return res.status(400).json({ message: 'Enter valid date of birth and registration dates.' })
+      return res.status(400).json({ message: 'Enter a valid date of birth or birth year and registration date.' })
     }
     let passwordHash
     if (password) {
@@ -1817,14 +1854,15 @@ export async function updateStudent(req, res, next) {
         : [fullName, grade, req.params.id, schoolId]
     )
     await connection.execute(
-      `UPDATE students SET full_name = ?, email = ?, dob = ?, date_of_birth = ?, gender = ?,
+      `UPDATE students SET full_name = ?, email = ?, dob = ?, date_of_birth = ?, age = ?, birth_year = ?, gender = ?,
          grade = ?, grade_level = ?, section = ?, section_id = ?, previous_school = ?, region = ?, zone = ?,
          woreda = ?, kebele = ?, house_no = ?, phone_number = ?, phone = ?, guardian_name = ?,
          guardian_relation = ?, relationship = ?, guardian_phone = ?, guardian_email = ?,
          emergency_contact_name = ?, emergency_contact_phone = ?, emergency_contact = ?,
          address = ?, photo_path = ?, parent_photo_url = ?, academic_year = ?, registration_date = ?
        WHERE user_id = ? AND school_id = ?`,
-      [fullName, email || null, dob, dob, gender, grade, grade, sectionName, sectionId, previousSchool,
+      [fullName, email || null, dob, dob, birthDetails.age, birthDetails.birthYear,
+        gender, grade, grade, sectionName, sectionId, previousSchool,
         region, zone, woreda, kebele, houseNo || null, phoneNumber, phoneNumber, guardianName,
         guardianRelation, guardianRelation, guardianPhone, guardianEmail || null,
         emergencyContactName, emergencyContactPhone, emergencyContactPhone, address,
@@ -1950,7 +1988,7 @@ export async function registerStudent(req, res, next) {
     'previousSchool', 'guardianName', 'guardianRelation', 'relationship', 'guardianPhone',
     'guardianEmail', 'emergencyContactName', 'emergencyContactPhone', 'emergencyContact',
     'region', 'zone', 'woreda', 'kebele', 'houseNo', 'address', 'grade', 'className',
-    'section', 'academicYear', 'registrationDate',
+    'section', 'academicYear', 'registrationDate', 'birthYear', 'birth_year',
   ]
   const values = Object.fromEntries(fields.map((field) => [
     field,
@@ -1958,15 +1996,26 @@ export async function registerStudent(req, res, next) {
       ? body[field].trim()
       : '',
   ]))
+  values.dob ||= typeof body.dob === 'number'
+    ? String(body.dob)
+    : typeof body.date_of_birth === 'number'
+      ? String(body.date_of_birth)
+      : typeof body.date_of_birth === 'string' ? body.date_of_birth.trim() : ''
+  const suppliedBirthYear = body.birthYear ?? body.birth_year
+  if (!values.birthYear && typeof suppliedBirthYear === 'number') values.birthYear = String(suppliedBirthYear)
+  values.birthYear ||= values.birth_year
+  const birthDetails = normalizeStudentBirthDetails(values.dob, values.birthYear)
   const fullName = values.fullName || [values.firstName, values.lastName].filter(Boolean).join(' ')
   const grade = values.grade || values.className
   const phoneNumber = values.phoneNumber || values.phone
   const guardianRelation = values.guardianRelation || values.relationship
   const emergencyContactPhone = values.emergencyContactPhone || values.emergencyContact
-  const registrationDate = values.registrationDate || new Date().toISOString().slice(0, 10)
+  const registrationDateInput = values.registrationDate || new Date().toISOString().slice(0, 10)
+  const registrationDateDetails = parseFlexibleDate(registrationDateInput)
+  const registrationDate = registrationDateDetails.date
   const address = values.address || [values.region, values.zone, values.woreda, values.kebele, values.houseNo].filter(Boolean).join(', ')
   const requiredFields = [
-    fullName, values.dob, values.gender, phoneNumber, values.previousSchool,
+    fullName, values.gender, phoneNumber, values.previousSchool,
     values.guardianName, guardianRelation, values.guardianPhone,
     values.emergencyContactName, emergencyContactPhone,
     values.region, values.zone, values.woreda, values.kebele,
@@ -2019,12 +2068,15 @@ export async function registerStudent(req, res, next) {
     await cleanupUploadedPhotos()
     return res.status(400).json({ message: 'Select a valid grade and gender.' })
   }
-  const parsedDate = new Date(`${values.dob}T00:00:00Z`)
-  const parsedRegistrationDate = new Date(`${registrationDate}T00:00:00Z`)
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(values.dob) || Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== values.dob
-    || !/^\d{4}-\d{2}-\d{2}$/.test(registrationDate) || Number.isNaN(parsedRegistrationDate.getTime()) || parsedRegistrationDate.toISOString().slice(0, 10) !== registrationDate) {
+  const dob = birthDetails.dateOfBirth
+  const parsedDate = dob ? new Date(`${dob}T00:00:00Z`) : null
+  const parsedRegistrationDate = registrationDate ? new Date(`${registrationDate}T00:00:00Z`) : null
+  if (!birthDetails.valid
+    || (dob && (!validDate(dob) || Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== dob))
+    || !registrationDateDetails.valid || !registrationDate || !validDate(registrationDate)
+    || Number.isNaN(parsedRegistrationDate.getTime()) || parsedRegistrationDate.toISOString().slice(0, 10) !== registrationDate) {
     await cleanupUploadedPhotos()
-    return res.status(400).json({ message: 'Enter valid date of birth and registration dates.' })
+    return res.status(400).json({ message: 'Enter a valid date of birth or birth year and registration date.' })
   }
 
   let connection
@@ -2061,20 +2113,22 @@ export async function registerStudent(req, res, next) {
     )
     await connection.execute(
       `INSERT INTO students (
-         user_id, school_id, full_name, email, dob, date_of_birth, gender, grade,
+         user_id, school_id, full_name, email, dob, date_of_birth, age, birth_year, gender, grade,
          grade_level, section, section_id, previous_school, region, zone, woreda, kebele, house_no,
          phone_number, phone, guardian_name, guardian_relation, relationship,
          guardian_phone, guardian_email, emergency_contact_name, emergency_contact_phone,
          emergency_contact, address, photo_path, parent_photo_url, academic_year, registration_date, status,
          academic_status, section_status, enrollment_year_id
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       ) VALUES (${Array(38).fill('?').join(', ')})`,
       [
         result.insertId,
         schoolId,
         fullName,
         values.email || null,
-        values.dob,
-        values.dob,
+        dob,
+        dob,
+        birthDetails.age,
+        birthDetails.birthYear,
         values.gender,
         grade,
         grade,
@@ -2114,7 +2168,7 @@ export async function registerStudent(req, res, next) {
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         result.insertId,
-        values.dob,
+        dob,
         values.gender,
         phoneNumber,
         values.guardianName,
@@ -2165,11 +2219,15 @@ export async function registerStudent(req, res, next) {
 
 const bulkTemplateFields = [
   { header: 'Full Name', key: 'full_name', width: 28 },
-  { header: 'Date of Birth (YYYY-MM-DD)', key: 'dob', width: 24 },
   { header: 'Gender (Female/Male)', key: 'gender', width: 22 },
-  { header: 'Grade', key: 'grade', width: 16 },
-  { header: 'Section', key: 'section', width: 18 },
+  { header: 'Age (optional)', key: 'age', width: 14 },
+  { header: 'Date of Birth (Ethiopian or ISO Gregorian)', key: 'dob', width: 38 },
+  { header: 'Birth Year (optional)', key: 'birth_year', width: 20 },
   { header: 'Previous School', key: 'previous_school', width: 28 },
+  { header: 'Previous Grade (optional)', key: 'previous_grade', width: 24 },
+  { header: 'Enrolled Grade', key: 'grade', width: 18 },
+  { header: 'Previous Transcript Reference (optional)', key: 'previous_transcript_ref', width: 38 },
+  { header: 'Address (optional)', key: 'address', width: 32 },
   { header: 'Region', key: 'region', width: 18 },
   { header: 'Zone', key: 'zone', width: 18 },
   { header: 'Woreda', key: 'woreda', width: 18 },
@@ -2178,30 +2236,50 @@ const bulkTemplateFields = [
   { header: 'Phone Number', key: 'phone_number', width: 20 },
   { header: 'Email (optional)', key: 'email', width: 28 },
   { header: 'Guardian Name', key: 'guardian_name', width: 28 },
+  { header: 'Guardian Occupation (optional)', key: 'guardian_occupation', width: 30 },
   { header: 'Guardian Relation', key: 'guardian_relation', width: 22 },
   { header: 'Guardian Phone', key: 'guardian_phone', width: 20 },
+  { header: 'Guardian Home Phone (optional)', key: 'guardian_home_phone', width: 30 },
+  { header: 'Guardian Kebele (optional)', key: 'guardian_kebele', width: 26 },
   { header: 'Guardian Email (optional)', key: 'guardian_email', width: 30 },
   { header: 'Emergency Contact Name', key: 'emergency_contact_name', width: 30 },
+  { header: 'Emergency Contact Woreda (optional)', key: 'emergency_contact_woreda', width: 34 },
+  { header: 'Emergency Contact Kebele (optional)', key: 'emergency_contact_kebele', width: 32 },
   { header: 'Emergency Contact Phone', key: 'emergency_contact_phone', width: 28 },
-  { header: 'Registration Date (YYYY-MM-DD)', key: 'registration_date', width: 30 },
+  { header: 'Emergency Contact Home Phone (optional)', key: 'emergency_contact_home_phone', width: 38 },
+  { header: 'Emergency Contact Work Phone (optional)', key: 'emergency_contact_work_phone', width: 38 },
+  { header: 'Registration Date (Ethiopian or ISO Gregorian)', key: 'registration_date', width: 40 },
   { header: 'Academic Year', key: 'academic_year', width: 18 },
+  { header: 'Section (optional)', key: 'section', width: 18 },
 ]
 
 const bulkHeaderAliases = {
   name: 'full_name',
   student_name: 'full_name',
+  full_student_name: 'full_name',
   date_of_birth: 'dob',
   birth_date: 'dob',
+  enrolled_grade: 'grade',
+  grade_enrolled_grade: 'grade',
+  previous_transcript_reference: 'previous_transcript_ref',
+  transcript_ref: 'previous_transcript_ref',
+  address_origin: 'address',
   phone: 'phone_number',
   parent_name: 'guardian_name',
   parent_relation: 'guardian_relation',
   parent_phone: 'guardian_phone',
+  parent_home_phone: 'guardian_home_phone',
   emergency_name: 'emergency_contact_name',
   emergency_phone: 'emergency_contact_phone',
+  emergency_home_phone: 'emergency_contact_home_phone',
+  emergency_work_phone: 'emergency_contact_work_phone',
 }
 
 function normalizeBulkHeader(value) {
-  const normalized = String(value ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')
+  const normalized = String(value ?? '').trim().toLowerCase()
+    .replace(/\([^)]*\)/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_|_$/g, '')
   return bulkHeaderAliases[normalized] || normalized
 }
 
@@ -2219,13 +2297,149 @@ function bulkCellText(value) {
 function readBulkDate(value) {
   if (value instanceof Date) return value.toISOString().slice(0, 10)
   if (typeof value === 'number' && Number.isFinite(value)) {
+    if (Number.isInteger(value) && value >= 1900 && value <= new Date().getUTCFullYear()) return String(value)
     return new Date(Date.UTC(1899, 11, 30) + Math.round(value * 86400000)).toISOString().slice(0, 10)
   }
   return bulkCellText(value)
 }
 
-export async function downloadStudentImportTemplate(_req, res, next) {
+const requiredBulkHeaders = [
+  'full_name', 'dob', 'gender', 'grade', 'previous_school', 'region', 'zone',
+  'woreda', 'kebele', 'phone_number', 'guardian_name', 'guardian_relation',
+  'guardian_phone', 'emergency_contact_name', 'emergency_contact_phone', 'academic_year',
+]
+
+export async function parseStudentBulkFile(file) {
+  const extension = path.extname(file.originalname).toLowerCase()
+  const workbook = new ExcelJS.Workbook()
+  if (extension === '.xlsx') await workbook.xlsx.load(file.buffer)
+  else if (extension === '.csv') {
+    await workbook.csv.read(Readable.from([file.buffer]), {
+      map: (value) => value === '' ? null : value,
+    })
+  }
+  else throw Object.assign(new Error('Choose an .xlsx or .csv student registration file.'), { status: 400 })
+
+  const worksheet = workbook.worksheets[0]
+  if (!worksheet || worksheet.rowCount < 1) {
+    throw Object.assign(new Error('The uploaded file does not contain a header row.'), { status: 400 })
+  }
+  if (worksheet.rowCount > 1001) {
+    throw Object.assign(new Error('Bulk import is limited to 1,000 student rows per file.'), { status: 400 })
+  }
+  const headerIndexes = new Map()
+  worksheet.getRow(1).eachCell((cell, column) => {
+    const key = normalizeBulkHeader(cell.value)
+    if (key) headerIndexes.set(key, column)
+  })
+  const missingHeaders = requiredBulkHeaders.filter((header) => !headerIndexes.has(header))
+  if (missingHeaders.length) {
+    throw Object.assign(new Error(`Template is missing required columns: ${missingHeaders.join(', ')}.`), { status: 400 })
+  }
+
+  const rows = []
+  for (let rowNumber = 2; rowNumber <= worksheet.rowCount; rowNumber += 1) {
+    const row = worksheet.getRow(rowNumber)
+    const raw = Object.fromEntries(bulkTemplateFields.map(({ key }) => [key, '']))
+    for (const [key, column] of headerIndexes) {
+      raw[key] = ['dob', 'registration_date'].includes(key)
+        ? readBulkDate(row.getCell(column).value)
+        : bulkCellText(row.getCell(column).value)
+    }
+    if (Object.values(raw).some(Boolean)) rows.push({ row: rowNumber, raw })
+  }
+  return rows
+}
+
+export function validateStudentBulkRow(input, { academicOptions, activeAcademicYear, role = 'Registrar' }) {
+  const raw = Object.fromEntries(bulkTemplateFields.map(({ key }) => [
+    key,
+    String(input?.[key] ?? ''),
+  ]))
+  const errors = []
+  const registrationDateInput = raw.registration_date || new Date().toISOString().slice(0, 10)
+  const registrationDateDetails = parseFlexibleDate(registrationDateInput)
+  const address = raw.address || [raw.region, raw.zone, raw.woreda, raw.kebele, raw.house_no].filter(Boolean).join(', ')
+  const gender = ({ female: 'Female', f: 'Female', male: 'Male', m: 'Male' })[raw.gender.toLowerCase()] || raw.gender
+  const birthDetails = normalizeStudentBirthDetails(raw.dob, raw.birth_year)
+  const age = birthDetails.age
+  const suppliedAge = raw.age ? Number(raw.age) : null
+  const digitsOnly = (value) => value.replace(/\D/g, '')
+  const validPhone = (value) => /^\d{7,40}$/.test(digitsOnly(value))
+
+  if (!raw.full_name || raw.full_name.length > 100) errors.push('Full Name is required and must be at most 100 characters.')
+  if (!birthDetails.valid) errors.push('Provide a valid Date of Birth or Birth Year.')
+  if (!['Female', 'Male'].includes(gender)) errors.push('Gender must be Female or Male.')
+  if (!Number.isInteger(age) || age < 0 || age > 120
+    || (suppliedAge !== null && (!Number.isInteger(suppliedAge) || suppliedAge !== age))) {
+    errors.push('Age must be a whole number from 0 to 120 and match Date of Birth or Birth Year.')
+  }
+  if (!studentGrades.includes(raw.grade)) errors.push('Enrolled Grade must be Grade 9, Grade 10, Grade 11, or Grade 12.')
+  if (role !== 'Registrar' && raw.section
+    && !academicOptions.sections.some((section) => section.gradeLevel === raw.grade && section.sectionName === raw.section)) {
+    errors.push('Section is not active for this grade at your school.')
+  }
+  if (!activeAcademicYear || raw.academic_year !== activeAcademicYear
+    || !academicOptions.years.includes(raw.academic_year)) {
+    errors.push('Academic Year must be the active academic year for your school.')
+  }
+  if (!raw.previous_school || raw.previous_school.length > 200) errors.push('Previous School is required and must be at most 200 characters.')
+  if ([raw.region, raw.zone, raw.woreda, raw.kebele].some((value) => !value || value.length > 100)) {
+    errors.push('Region, Zone, Woreda, and Kebele are required and limited to 100 characters each.')
+  }
+  if (raw.house_no.length > 40 || (raw.previous_grade && raw.previous_grade.length > 40)
+    || (raw.previous_transcript_ref && raw.previous_transcript_ref.length > 100)) {
+    errors.push('House Number, Previous Grade, or Previous Transcript Reference exceeds the allowed length.')
+  }
+  if (!validPhone(raw.phone_number)) errors.push('Phone Number must contain at least 7 digits.')
+  if (raw.email && (raw.email.length > 100 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw.email))) errors.push('Email must be valid and at most 100 characters.')
+  if (!raw.guardian_name || raw.guardian_name.length > 150) errors.push('Guardian Name is required and must be at most 150 characters.')
+  if (!raw.guardian_relation || raw.guardian_relation.length > 50) errors.push('Guardian Relation is required and must be at most 50 characters.')
+  if (!validPhone(raw.guardian_phone)) errors.push('Guardian Phone must contain at least 7 digits.')
+  if (raw.guardian_email && (raw.guardian_email.length > 100 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw.guardian_email))) errors.push('Guardian Email must be valid and at most 100 characters.')
+  if (!raw.emergency_contact_name || raw.emergency_contact_name.length > 150) errors.push('Emergency Contact Name is required and must be at most 150 characters.')
+  if (!validPhone(raw.emergency_contact_phone)) errors.push('Emergency Contact Phone must contain at least 7 digits.')
+  if (!registrationDateDetails.valid || !registrationDateDetails.date) {
+    errors.push('Registration Date must be a valid Ethiopian or ISO Gregorian date.')
+  }
+  if (address.length > 1000 || (raw.guardian_occupation && raw.guardian_occupation.length > 150)
+    || (raw.guardian_kebele && raw.guardian_kebele.length > 100)
+    || [raw.emergency_contact_woreda, raw.emergency_contact_kebele].some((value) => value && value.length > 100)) {
+    errors.push('Address or guardian/emergency contact details exceed the allowed length.')
+  }
+  const optionalPhones = [
+    raw.guardian_home_phone, raw.emergency_contact_home_phone, raw.emergency_contact_work_phone,
+  ]
+  if (optionalPhones.some((value) => value && !validPhone(value))) {
+    errors.push('Optional home and work phone numbers must contain at least 7 digits.')
+  }
+
+  return {
+    errors,
+    student: {
+      ...raw,
+      dob: birthDetails.dateOfBirth,
+      gender,
+      age,
+      birth_year: birthDetails.birthYear,
+      registration_date: registrationDateDetails.date,
+      address,
+    },
+  }
+}
+
+export async function downloadStudentImportTemplate(req, res, next) {
   try {
+    if (String(req.query.format || '').toLowerCase() === 'csv') {
+      const csvHeader = bulkTemplateFields
+        .map(({ header }) => `"${header.replaceAll('"', '""')}"`)
+        .join(',')
+      res.set({
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="student-registration-template.csv"',
+      })
+      return res.send(`\uFEFF${csvHeader}\r\n`)
+    }
     const workbook = new ExcelJS.Workbook()
     workbook.creator = 'School SIMS'
     const worksheet = workbook.addWorksheet('Student Registration')
@@ -2233,11 +2447,11 @@ export async function downloadStudentImportTemplate(_req, res, next) {
       header,
       key,
       width,
-      style: ['dob', 'registration_date'].includes(key)
-        ? { numFmt: 'yyyy-mm-dd' }
-        : ['house_no', 'phone_number', 'email', 'guardian_phone', 'guardian_email', 'emergency_contact_phone'].includes(key)
-          ? { numFmt: '@' }
-          : undefined,
+      style: [
+        'dob', 'registration_date', 'house_no', 'phone_number', 'email', 'guardian_phone',
+        'guardian_home_phone', 'guardian_kebele', 'guardian_email', 'emergency_contact_phone',
+        'emergency_contact_home_phone', 'emergency_contact_work_phone',
+      ].includes(key) ? { numFmt: '@' } : undefined,
     }))
     worksheet.views = [{ state: 'frozen', ySplit: 1 }]
     worksheet.autoFilter = { from: 'A1', to: `${worksheet.getColumn(bulkTemplateFields.length).letter}1` }
@@ -2254,77 +2468,67 @@ export async function downloadStudentImportTemplate(_req, res, next) {
   }
 }
 
+export async function previewStudentBulkImport(req, res, next) {
+  if (!req.file || !['.xlsx', '.csv'].includes(path.extname(req.file.originalname).toLowerCase())) {
+    return res.status(400).json({ message: 'Choose an .xlsx or .csv student registration file.' })
+  }
+  try {
+    const schoolId = await getAccountSchoolId(req.user.id)
+    if (!schoolId) return res.status(403).json({ message: 'Your account is not assigned to a school.' })
+    const activePeriod = await getCurrentAcademicPeriod(pool, schoolId)
+    if (!activePeriod) return res.status(409).json({ message: 'Configure and activate an academic year before importing students.' })
+    const academicOptions = await getConfiguredAcademicOptions(pool, schoolId)
+    const parsedRows = await parseStudentBulkFile(req.file)
+    const rows = parsedRows.map(({ row, raw }) => {
+      const { student, errors } = validateStudentBulkRow(raw, {
+        academicOptions,
+        activeAcademicYear: activePeriod.academicYear,
+        role: req.user.role,
+      })
+      return {
+        row,
+        fullName: student.full_name,
+        gender: student.gender,
+        age: student.age,
+        grade: student.grade,
+        academicYear: student.academic_year,
+        valid: errors.length === 0,
+        errors,
+      }
+    })
+    return res.json({
+      activeAcademicYear: activePeriod.academicYear,
+      validCount: rows.filter((row) => row.valid).length,
+      invalidCount: rows.filter((row) => !row.valid).length,
+      rows,
+    })
+  } catch (error) {
+    return next(error)
+  }
+}
+
 export async function bulkImportStudents(req, res, next) {
   if (!req.file || !['.xlsx', '.csv'].includes(path.extname(req.file.originalname).toLowerCase())) {
     return res.status(400).json({ message: 'Choose an .xlsx or .csv student registration file.' })
   }
   try {
-    const workbook = new ExcelJS.Workbook()
-    const extension = path.extname(req.file.originalname).toLowerCase()
-    if (extension === '.xlsx') await workbook.xlsx.load(req.file.buffer)
-    else await workbook.csv.read(Readable.from([req.file.buffer]))
-    const worksheet = workbook.worksheets[0]
-    if (!worksheet || worksheet.rowCount < 1) {
-      return res.status(400).json({ message: 'The uploaded file does not contain a header row.' })
-    }
-    if (worksheet.rowCount > 1001) {
-      return res.status(400).json({ message: 'Bulk import is limited to 1,000 student rows per file.' })
-    }
-    const headerIndexes = new Map()
-    worksheet.getRow(1).eachCell((cell, column) => {
-      const key = normalizeBulkHeader(cell.value)
-      if (key) headerIndexes.set(key, column)
-    })
-    const requiredHeaders = [
-      'full_name', 'dob', 'gender', 'grade', 'previous_school', 'region', 'zone',
-      'woreda', 'kebele', 'phone_number', 'guardian_name', 'guardian_relation', 'guardian_phone',
-      'emergency_contact_name', 'emergency_contact_phone', 'academic_year',
-    ]
-    const missingHeaders = requiredHeaders.filter((header) => !headerIndexes.has(header))
-    if (missingHeaders.length) {
-      return res.status(400).json({ message: `Template is missing required columns: ${missingHeaders.join(', ')}.` })
-    }
     const schoolId = await getAccountSchoolId(req.user.id)
     if (!schoolId) return res.status(403).json({ message: 'Your account is not assigned to a school.' })
+    const activePeriod = await getCurrentAcademicPeriod(pool, schoolId)
+    if (!activePeriod) return res.status(409).json({ message: 'Configure and activate an academic year before importing students.' })
     const academicOptions = await getConfiguredAcademicOptions(pool, schoolId)
+    const parsedRows = await parseStudentBulkFile(req.file)
     const rowResults = []
-    let inserted = 0
+    let importedCount = 0
 
-    for (let rowNumber = 2; rowNumber <= worksheet.rowCount; rowNumber += 1) {
-      const row = worksheet.getRow(rowNumber)
-      const raw = Object.fromEntries([...headerIndexes].map(([key, column]) => [
-        key,
-        ['dob', 'registration_date'].includes(key) ? readBulkDate(row.getCell(column).value) : bulkCellText(row.getCell(column).value),
-      ]))
-      if (Object.values(raw).every((value) => !value)) continue
-
-      const errors = []
-      const registrationDate = raw.registration_date || new Date().toISOString().slice(0, 10)
-      const address = [raw.region, raw.zone, raw.woreda, raw.kebele, raw.house_no].filter(Boolean).join(', ')
-      if (raw.full_name.length > 100) errors.push('Full Name must be at most 100 characters.')
-      if (!validDate(raw.dob)) errors.push('Date of Birth must use YYYY-MM-DD and be a valid date.')
-      if (!['Female', 'Male'].includes(raw.gender)) errors.push('Gender must be Female or Male.')
-      if (!studentGrades.includes(raw.grade)) errors.push('Grade must be Grade 9, Grade 10, Grade 11, or Grade 12.')
-      if (req.user.role !== 'Registrar' && raw.section
-        && !academicOptions.sections.some((section) => section.gradeLevel === raw.grade && section.sectionName === raw.section)) {
-        errors.push('Section is not active for this grade at your school.')
-      }
-      if (!academicOptions.years.includes(raw.academic_year)) errors.push('Academic Year is not configured for your school.')
-      if (!raw.previous_school || raw.previous_school.length > 200) errors.push('Previous School is required and must be at most 200 characters.')
-      if ([raw.region, raw.zone, raw.woreda, raw.kebele].some((value) => !value || value.length > 100)) errors.push('Region, Zone, Woreda, and Kebele are required and limited to 100 characters each.')
-      if (raw.house_no.length > 40) errors.push('House Number must be at most 40 characters.')
-      if (!/^\d{7,40}$/.test(raw.phone_number.replace(/\D/g, ''))) errors.push('Phone Number must contain at least 7 digits.')
-      if (raw.email && (raw.email.length > 100 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw.email))) errors.push('Email must be valid and at most 100 characters.')
-      if (!raw.guardian_name || raw.guardian_name.length > 150) errors.push('Guardian Name is required and must be at most 150 characters.')
-      if (!raw.guardian_relation || raw.guardian_relation.length > 50) errors.push('Guardian Relation is required and must be at most 50 characters.')
-      if (!/^\d{7,40}$/.test(raw.guardian_phone.replace(/\D/g, ''))) errors.push('Guardian Phone must contain at least 7 digits.')
-      if (raw.guardian_email && (raw.guardian_email.length > 100 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw.guardian_email))) errors.push('Guardian Email must be valid and at most 100 characters.')
-      if (!raw.emergency_contact_name || raw.emergency_contact_name.length > 150) errors.push('Emergency Contact Name is required and must be at most 150 characters.')
-      if (!/^\d{7,40}$/.test(raw.emergency_contact_phone.replace(/\D/g, ''))) errors.push('Emergency Contact Phone must contain at least 7 digits.')
-      if (!validDate(registrationDate)) errors.push('Registration Date must use YYYY-MM-DD and be a valid date.')
-      if (address.length > 1000) errors.push('Combined address is too long.')
+    for (const { row, raw } of parsedRows) {
+      const { student, errors } = validateStudentBulkRow(raw, {
+        academicOptions,
+        activeAcademicYear: activePeriod.academicYear,
+        role: req.user.role,
+      })
       if (errors.length) {
-        rowResults.push({ row: rowNumber, status: 'skipped', message: errors.join(' ') })
+        rowResults.push({ row, status: 'skipped', message: errors.join(' ') })
         continue
       }
 
@@ -2332,75 +2536,109 @@ export async function bulkImportStudents(req, res, next) {
       try {
         connection = await pool.getConnection()
         await connection.beginTransaction()
-        const period = await getCurrentAcademicPeriod(connection, schoolId)
-        const sectionId = req.user.role !== 'Registrar' && raw.section
-          ? await getActiveSectionId(connection, schoolId, raw.grade, raw.section)
+        const transactionPeriod = await getCurrentAcademicPeriod(connection, schoolId)
+        if (!transactionPeriod || Number(transactionPeriod.academicYearId) !== Number(activePeriod.academicYearId)) {
+          throw Object.assign(new Error('The active academic year changed during import.'), { code: 'ACTIVE_YEAR_CHANGED' })
+        }
+        const sectionId = req.user.role !== 'Registrar' && student.section
+          ? await getActiveSectionId(connection, schoolId, student.grade, student.section)
           : null
-        const sectionName = sectionId ? raw.section : null
+        const sectionName = sectionId ? student.section : null
         const studentStatus = sectionId ? 'Active' : 'Unassigned'
-        const enrolledForActiveYear = Boolean(period && raw.academic_year === period.academicYear)
-        const sectionStatus = enrolledForActiveYear || (sectionId && req.user.role !== 'Registrar')
-          ? 'Confirmed / Enrolled'
-          : 'Pending Check-In'
-        const academicStatus = raw.grade === 'Grade 9' ? 'Active' : 'Enrolled'
+        const sectionStatus = 'Confirmed / Enrolled'
+        const academicStatus = student.grade === 'Grade 9' ? 'Active' : 'Enrolled'
         const passwordHash = await bcrypt.hash(DEFAULT_TEMPORARY_PASSWORD, 10)
         const loginEmail = `student_${randomUUID().replaceAll('-', '')}@school.local`
-        const fullName = raw.full_name
         const [userResult] = await connection.execute(
           `INSERT INTO users
             (full_name, email, password, role, grade_level, registration_source, registered_by, school_id, must_change_password)
            VALUES (?, ?, ?, 'Student', ?, ?, ?, ?, TRUE)`,
-          [fullName, loginEmail, passwordHash, raw.grade, req.user.role === 'Registrar' ? 'registrar' : 'admin', req.user.id, schoolId]
+          [student.full_name, loginEmail, passwordHash, student.grade,
+            req.user.role === 'Registrar' ? 'registrar' : 'admin', req.user.id, schoolId]
         )
+        const studentColumns = [
+          'user_id', 'school_id', 'full_name', 'email', 'dob', 'date_of_birth', 'gender', 'grade',
+          'grade_level', 'section', 'section_id', 'previous_school', 'previous_grade',
+          'previous_transcript_ref', 'age', 'birth_year', 'region', 'zone', 'woreda', 'kebele',
+          'house_no', 'phone_number', 'phone', 'guardian_name', 'guardian_relation', 'relationship',
+          'guardian_phone', 'guardian_home_phone', 'guardian_kebele', 'guardian_occupation',
+          'guardian_email', 'emergency_contact_name', 'emergency_contact_woreda',
+          'emergency_contact_kebele', 'emergency_contact_phone', 'emergency_contact_home_phone',
+          'emergency_contact_work_phone', 'emergency_contact', 'address', 'photo_path',
+          'parent_photo_url', 'academic_year', 'registration_date', 'status', 'academic_status',
+          'section_status', 'enrollment_year_id',
+        ]
+        const studentValues = [
+          userResult.insertId, schoolId, student.full_name, student.email || null, student.dob,
+          student.dob, student.gender, student.grade, student.grade, sectionName, sectionId,
+          student.previous_school, student.previous_grade || null, student.previous_transcript_ref || null,
+          student.age, student.birth_year, student.region, student.zone, student.woreda, student.kebele,
+          student.house_no || null, student.phone_number, student.phone_number, student.guardian_name,
+          student.guardian_relation, student.guardian_relation, student.guardian_phone,
+          student.guardian_home_phone || null, student.guardian_kebele || null,
+          student.guardian_occupation || null, student.guardian_email || null,
+          student.emergency_contact_name, student.emergency_contact_woreda || null,
+          student.emergency_contact_kebele || null, student.emergency_contact_phone,
+          student.emergency_contact_home_phone || null, student.emergency_contact_work_phone || null,
+          student.emergency_contact_phone, student.address, null, null, student.academic_year,
+          student.registration_date, studentStatus, academicStatus, sectionStatus,
+          activePeriod.academicYearId,
+        ]
         await connection.execute(
-          `INSERT INTO students (
-             user_id, school_id, full_name, email, dob, date_of_birth, gender, grade,
-             grade_level, section, section_id, previous_school, region, zone, woreda, kebele, house_no,
-             phone_number, phone, guardian_name, guardian_relation, relationship,
-             guardian_phone, guardian_email, emergency_contact_name, emergency_contact_phone,
-             emergency_contact, address, photo_path, parent_photo_url, academic_year, registration_date, status,
-             academic_status, section_status, enrollment_year_id
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [userResult.insertId, schoolId, fullName, raw.email || null, raw.dob, raw.dob, raw.gender,
-            raw.grade, raw.grade, sectionName, sectionId, raw.previous_school, raw.region, raw.zone, raw.woreda,
-            raw.kebele, raw.house_no || null, raw.phone_number, raw.phone_number, raw.guardian_name,
-            raw.guardian_relation, raw.guardian_relation, raw.guardian_phone, raw.guardian_email || null,
-            raw.emergency_contact_name, raw.emergency_contact_phone, raw.emergency_contact_phone,
-            address, null, null, raw.academic_year, registrationDate, studentStatus,
-            academicStatus, sectionStatus, enrolledForActiveYear ? period.academicYearId : null]
+          `INSERT INTO students (${studentColumns.join(', ')})
+           VALUES (${studentColumns.map(() => '?').join(', ')})`,
+          studentValues
         )
         await connection.execute(
           `INSERT INTO student_records (
              user_id, date_of_birth, gender, phone, guardian_name, relationship,
              guardian_phone, guardian_email, address, section, academic_year, photo_path, status
            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
-          [userResult.insertId, raw.dob, raw.gender, raw.phone_number, raw.guardian_name,
-            raw.guardian_relation, raw.guardian_phone, raw.guardian_email || null, address, sectionName, raw.academic_year, studentStatus]
+          [userResult.insertId, student.dob, student.gender, student.phone_number, student.guardian_name,
+            student.guardian_relation, student.guardian_phone, student.guardian_email || null,
+            student.address, sectionName, student.academic_year, studentStatus]
         )
         await recordActivity(connection, req, {
           action: 'student.registered',
           module: 'students',
           details: {
             studentId: userResult.insertId,
-            targetName: fullName,
+            targetName: student.full_name,
             targetRole: 'Student',
-            grade: raw.grade,
+            grade: student.grade,
             section: sectionName,
             schoolId,
+            academicYear: student.academic_year,
             bulkImport: true,
           },
         })
         await connection.commit()
-        inserted += 1
-        rowResults.push({ row: rowNumber, status: 'inserted', studentId: String(userResult.insertId), name: fullName })
+        importedCount += 1
+        rowResults.push({ row, status: 'inserted', studentId: String(userResult.insertId), name: student.full_name })
       } catch (error) {
         if (connection) await connection.rollback()
-        rowResults.push({ row: rowNumber, status: 'skipped', message: error.code === 'ER_DUP_ENTRY' ? 'A database uniqueness conflict prevented this row.' : 'Database insert failed for this row.' })
+        const reason = error.code === 'ER_DUP_ENTRY'
+          ? 'A database uniqueness conflict prevented this row.'
+          : error.code === 'ACTIVE_YEAR_CHANGED'
+            ? error.message
+            : 'Database insert failed for this row.'
+        rowResults.push({ row, status: 'skipped', message: reason })
       } finally {
         connection?.release()
       }
     }
-    return res.status(200).json({ inserted, skipped: rowResults.length - inserted, results: rowResults })
+
+    const failedRows = rowResults
+      .filter((result) => result.status === 'skipped')
+      .map(({ row, message }) => ({ row, reason: message }))
+    const skipped = failedRows.length
+    return res.status(200).json({
+      importedCount,
+      failedRows,
+      inserted: importedCount,
+      skipped,
+      results: rowResults,
+    })
   } catch (error) {
     return next(error)
   }

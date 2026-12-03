@@ -4,6 +4,8 @@ import { Pencil, Plus, Save, Trash2 } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import { formatEthiopianDate } from '../../../shared/ethiopianCalendar.js'
+import { formatAcademicYearEc } from '../utils/academicYearFormat.js'
 
 const blankYear = { name: '', startDate: '', endDate: '', isActive: false }
 const blankTerm = { academicYearId: '', name: 'Semester 1', startDate: '', endDate: '', isActive: false }
@@ -23,7 +25,8 @@ const notifyAcademicContextChanged = () => {
 
 function dateInputValue(value) {
   if (!value) return ''
-  return typeof value === 'string' ? value.slice(0, 10) : new Date(value).toISOString().slice(0, 10)
+  const date = typeof value === 'string' ? value.slice(0, 10) : new Date(value).toISOString().slice(0, 10)
+  return formatEthiopianDate(date)
 }
 
 function AdminField({ label, ...props }) {
@@ -246,7 +249,7 @@ export default function AcademicInfrastructureView({ onConfigurationChange }) {
             <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-4 py-4 sm:px-5">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-base font-bold text-slate-900">{year.name || t('New academic year')}</h3>
+                  <h3 className="text-base font-bold text-slate-900">{year.name ? formatAcademicYearEc(year.name) : t('New academic year')}</h3>
                   {year.isActive && <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-800">{t('Active')}</span>}
                 </div>
                 {year.id && <p className="mt-1 text-sm text-slate-600">{year.startDate} – {year.endDate}</p>}
@@ -266,14 +269,14 @@ export default function AcademicInfrastructureView({ onConfigurationChange }) {
             </header>
 
             {isEditingYear && <form onSubmit={(event) => saveRow(event, 'years', index, year, 'Academic year')} className="grid gap-3 border-b border-slate-200 bg-white p-4 sm:grid-cols-2 xl:grid-cols-5">
-              <AdminField label={t('Academic year name')} required pattern="\d{4}/\d{4}" placeholder={t('e.g. 2026/2027')} value={year.name} onChange={(event) => updateRow('years', index, 'name', event.target.value)} />
-              <AdminField label={t('Start date')} required type="date" value={year.startDate} onChange={(event) => updateRow('years', index, 'startDate', event.target.value)} />
-              <AdminField label={t('End date')} required type="date" value={year.endDate} onChange={(event) => updateRow('years', index, 'endDate', event.target.value)} />
+              <AdminField label={t('Academic year name')} required placeholder={t('e.g. 2017 or 2017/2018')} value={year.name} onChange={(event) => updateRow('years', index, 'name', event.target.value)} />
+              <AdminField label={t('Start date')} required placeholder={t('DD/MM/YYYY or 1 Meskerem YYYY')} value={year.startDate} onChange={(event) => updateRow('years', index, 'startDate', event.target.value)} />
+              <AdminField label={t('End date')} required placeholder={t('DD/MM/YYYY or 1 Mesker YYYY')} value={year.endDate} onChange={(event) => updateRow('years', index, 'endDate', event.target.value)} />
               <label title={t('Only one academic year can be active at a time.')} className="flex items-center gap-2 self-end pb-2 text-sm font-medium text-slate-700"><input type="checkbox" checked={year.isActive} onChange={(event) => updateRow('years', index, 'isActive', event.target.checked)} />{t('Active')}</label>
               <button type="submit" disabled={Boolean(busy)} className="inline-flex h-10 items-center justify-center gap-2 self-end rounded-md bg-primary-800 px-3 text-sm font-semibold text-white hover:bg-primary-900 disabled:opacity-50"><Save className="h-4 w-4" />{year.id ? t('Save changes') : t('Save')}</button>
             </form>}
 
-            <section aria-label={t('Semesters for {year}', { year: year.name || t('New academic year') })} className="p-4 sm:p-5">
+            <section aria-label={t('Semesters for {year}', { year: formatAcademicYearEc(year.name) || t('New academic year') })} className="p-4 sm:p-5">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <h4 className="font-semibold text-slate-800">{t('Semesters')}</h4>
                 {!year.id && <p className="text-sm text-slate-500">{t('New semesters will be saved when you save this academic year.')}</p>}
@@ -292,8 +295,8 @@ export default function AcademicInfrastructureView({ onConfigurationChange }) {
                       return <tr key={term.id || term.draftKey}>
                         {isEditingTerm ? <>
                           <td className="p-2"><select required aria-label={t('Semester name')} value={term.name} onChange={(event) => updateRow('terms', termIndex, 'name', event.target.value)} className={inputClass}><option value="">{t('Select a semester')}</option>{semesterOptions.map((name) => <option key={name} value={name}>{t(name)}</option>)}</select></td>
-                          <td className="p-2"><input required aria-label={t('Start date')} type="date" value={term.startDate} onChange={(event) => updateRow('terms', termIndex, 'startDate', event.target.value)} className={inputClass} /></td>
-                          <td className="p-2"><input required aria-label={t('End date')} type="date" value={term.endDate} onChange={(event) => updateRow('terms', termIndex, 'endDate', event.target.value)} className={inputClass} /></td>
+                          <td className="p-2"><input required aria-label={t('Start date')} placeholder={t('DD/MM/YYYY or 1 Meskerem YYYY')} value={term.startDate} onChange={(event) => updateRow('terms', termIndex, 'startDate', event.target.value)} className={inputClass} /></td>
+                          <td className="p-2"><input required aria-label={t('End date')} placeholder={t('DD/MM/YYYY or 1 Meskerem YYYY')} value={term.endDate} onChange={(event) => updateRow('terms', termIndex, 'endDate', event.target.value)} className={inputClass} /></td>
                           <td className="p-2"><label className="inline-flex items-center gap-2"><input type="checkbox" disabled={isNewYear && !year.isActive} checked={term.isActive} onChange={(event) => updateRow('terms', termIndex, 'isActive', event.target.checked)} />{t('Current semester')}</label></td>
                           <td className="p-2"><div className="flex items-center gap-2">
                             {!isNewYear && <button type="button" disabled={Boolean(busy)} onClick={() => saveRow(null, 'terms', termIndex, term, 'Semester')} className="inline-flex h-9 items-center gap-1 rounded-md bg-primary-800 px-3 text-sm font-semibold text-white hover:bg-primary-900 disabled:opacity-50"><Save className="h-4 w-4" />{t('Save Semester')}</button>}

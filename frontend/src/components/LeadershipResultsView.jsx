@@ -4,6 +4,7 @@ import { toast } from 'react-hot-toast'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 import { isFailingMark } from '../../../shared/promotionRules.js'
+import { formatAcademicPeriodEc } from '../utils/academicYearFormat.js'
 
 const authConfig = () => ({ headers: { Authorization: 'Bearer ' + readSessionToken() } })
 
@@ -102,14 +103,14 @@ export default function LeadershipResultsView({ onAuthorityLost }) {
             <div className="space-y-2">
               {submissions.map((item) => <button key={item.id} type="button" onClick={() => setSelectedId(String(item.id))} className={`w-full rounded-lg border p-4 text-left shadow-panel ${selectedId === String(item.id) ? 'border-primary-400 bg-primary-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`}>
                 <span className="flex items-start justify-between gap-2"><span className="font-bold text-slate-900">{t(item.gradeLevel)} · {t(item.sectionName)}</span><span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${item.status === 'approved_by_principal' || item.status === 'published' ? 'bg-success-50 text-success-700' : 'bg-warning-50 text-warning-800'}`}>{t(statusLabel(item.status))}</span></span>
-                <span className="mt-2 block text-xs text-slate-600">{t(item.semester)} · {item.academicYear}</span>
+                <span className="mt-2 block text-xs text-slate-600">{formatAcademicPeriodEc(item.academicYear, t(item.semester))}</span>
                 <span className="mt-1 block text-xs text-slate-500">{t('Submitted by {name}', { name: item.submittedBy })}</span>
               </button>)}
             </div>
             {loadingDetails && <p role="status" className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-500">{t('Loading submitted marksheet…')}</p>}
             {details && <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-panel">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-4">
-                <div><h2 className="font-bold text-slate-900">{t(details.submission.gradeLevel)} · {t(details.submission.sectionName)}</h2><p className="mt-1 text-xs text-slate-500">{t(details.submission.semester)} · {details.submission.academicYear} · {details.students?.length || 0} {t('students')}</p></div>
+                <div><h2 className="font-bold text-slate-900">{t(details.submission.gradeLevel)} · {t(details.submission.sectionName)}</h2><p className="mt-1 text-xs text-slate-500">{formatAcademicPeriodEc(details.submission.academicYear, t(details.submission.semester))} · {details.students?.length || 0} {t('students')}</p></div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className={`rounded-full px-3 py-1 text-xs font-semibold ${details.submission.status === 'approved_by_principal' || details.submission.status === 'published' ? 'bg-success-50 text-success-700' : 'bg-warning-50 text-warning-800'}`}>{t(statusLabel(details.submission.status))}</span>
                   {approvalAuthority.canApprove && details.submission.status === 'submitted_to_principal'

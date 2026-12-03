@@ -5,6 +5,7 @@ import { toast } from 'react-hot-toast'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 import { useAcademicContext } from '../contexts/AcademicContext.jsx'
+import { formatAcademicPeriodEc, formatAcademicYearEc } from '../utils/academicYearFormat.js'
 
 const authConfig = (period = null) => ({
   headers: {
@@ -248,7 +249,7 @@ export default function GradeEntryView({
         delete next[String(student.id)]
         return next
       })
-      toast.success(t("{name}'s marks updated · {semester}, {year}.", { name: student.name, semester: data.semester, year: data.academicYear }))
+      toast.success(t("{name}'s marks updated · {semester}, {year}.", { name: student.name, semester: data.semester, year: formatAcademicYearEc(data.academicYear) }))
     } catch (requestError) {
       toast.error(t(requestError.response?.data?.message || `Unable to update ${student.name}'s marks.`))
     } finally {
@@ -290,7 +291,7 @@ export default function GradeEntryView({
     setSaving(true)
     try {
       const { data } = await axios.put(`/api/teacher/classes/${selectedId}/grades`, { grades }, authConfig(academicContextPeriod))
-      toast.success(t('Saved scores for {count} students · {semester}, {year}.', { count: data.saved, semester: data.semester, year: data.academicYear }))
+      toast.success(t('Saved scores for {count} students · {semester}, {year}.', { count: data.saved, semester: data.semester, year: formatAcademicYearEc(data.academicYear) }))
       const { data: refreshed } = await axios.get(`/api/teacher/classes/${selectedId}/grades`, authConfig(academicContextPeriod))
       setStudents((Array.isArray(refreshed?.students) ? refreshed.students : []).map((student) => ({
         ...student,
@@ -386,7 +387,7 @@ export default function GradeEntryView({
         <div>
           <p className="text-sm font-semibold text-primary-700">{t(submissionTarget === 'Registrar' ? 'Unit Leader workspace' : 'Teacher workspace')}</p>
           <h1 id="marks-entry-heading" className="mt-1 text-2xl font-bold text-slate-900">{t(workspaceTitle || (readOnly ? 'Student Roster' : 'Marks Entry'))}</h1>
-          <p className="mt-1 text-sm text-slate-500">{period ? `${t(period.semester)} · ${period.academicYear}` : t('No active academic semester')}</p>
+          <p className="mt-1 text-sm text-slate-500">{period ? formatAcademicPeriodEc(period.academicYear, t(period.semester)) : t('No active academic semester')}</p>
           {subjectName && <p className="mt-1 text-sm font-semibold text-slate-700">{t('Subject')}: {t(subjectName)}</p>}
           {classInfo && <p className="mt-1 text-sm text-slate-600">{t('Unit Leader')}: {classInfo.unitLeaderName || t('Unassigned')}</p>}
         </div>

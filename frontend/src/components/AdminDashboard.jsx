@@ -3,6 +3,7 @@ import { CalendarDays, ChevronRight, Download, GraduationCap, Megaphone, School,
 import { Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { toast } from 'react-hot-toast'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import { formatAcademicPeriodEc, formatAcademicYearEc } from '../utils/academicYearFormat.js'
 
 const genderColors = { Female: '#164aaf', Male: '#10b981' }
 
@@ -35,7 +36,7 @@ export default function AdminDashboard({ onRegisterStudent, stats, loading = fal
     { label: 'Total Registered Students', value: metricValue(stats?.totalRegisteredStudents), icon: Users, accent: 'bg-primary-50 text-primary-700' },
     { label: 'Total Active Teachers', value: metricValue(stats?.totalActiveTeachers), icon: GraduationCap, accent: 'bg-success-50 text-success-700' },
     { label: 'Active Classes / Sections', value: metricValue(stats?.totalActiveSections), icon: School, accent: 'bg-warning-50 text-warning-700' },
-    { label: 'Current Semester', value: loading ? '—' : academicPeriod?.semester || t('Not configured'), detail: academicPeriod?.academicYear || t('No active academic year'), icon: CalendarDays, accent: 'bg-danger-50 text-danger-700' },
+    { label: 'Current Semester', value: loading ? '—' : academicPeriod?.semester || t('Not configured'), detail: formatAcademicYearEc(academicPeriod?.academicYear) || t('No active academic year'), icon: CalendarDays, accent: 'bg-danger-50 text-danger-700' },
   ]
   const visibleActions = actions.filter((_, index) => index !== 0 || onRegisterStudent)
   return (
@@ -43,7 +44,7 @@ export default function AdminDashboard({ onRegisterStudent, stats, loading = fal
       <div className="mb-6">
         <p className="text-sm font-semibold text-primary-700">{t('Administration')}</p>
         <h1 className="mt-1 text-2xl font-bold text-slate-900">{t('School overview')}</h1>
-        <p className="mt-1 text-sm text-slate-500">{academicPeriod?.academicYear ? `${academicPeriod.academicYear}${academicPeriod.semester ? ` · ${academicPeriod.semester}` : ''} ${t('performance at a glance')}` : t('Academic year or semester not configured')}</p>
+        <p className="mt-1 text-sm text-slate-500">{academicPeriod?.academicYear ? `${formatAcademicPeriodEc(academicPeriod.academicYear, academicPeriod.semester ? t(academicPeriod.semester) : '')} ${t('performance at a glance')}` : t('Academic year or semester not configured')}</p>
       </div>
 
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label={t('School metrics')}>

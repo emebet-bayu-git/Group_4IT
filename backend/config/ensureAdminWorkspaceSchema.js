@@ -1037,7 +1037,7 @@ export async function ensureAdminWorkspaceSchema() {
   )
   await pool.query(`CREATE TABLE IF NOT EXISTS student_records (
     user_id INT NOT NULL PRIMARY KEY,
-    date_of_birth DATE NOT NULL,
+    date_of_birth DATE NULL,
     gender ENUM('Female', 'Male') NOT NULL,
     phone VARCHAR(40) NULL,
     guardian_name VARCHAR(150) NOT NULL,
@@ -1059,7 +1059,7 @@ export async function ensureAdminWorkspaceSchema() {
     full_name VARCHAR(100) NOT NULL,
     email VARCHAR(100) NULL,
     dob DATE NULL,
-    date_of_birth DATE NOT NULL,
+    date_of_birth DATE NULL,
     grade ENUM('Grade 9', 'Grade 10', 'Grade 11', 'Grade 12') NULL,
     grade_level ENUM('Grade 9', 'Grade 10', 'Grade 11', 'Grade 12') NOT NULL,
     section VARCHAR(30) NULL,
@@ -1079,8 +1079,19 @@ export async function ensureAdminWorkspaceSchema() {
     address VARCHAR(1000) NOT NULL,
     guardian_name VARCHAR(150) NOT NULL,
     guardian_phone VARCHAR(40) NOT NULL,
+    age SMALLINT UNSIGNED NULL,
+    birth_year SMALLINT UNSIGNED NULL,
+    previous_grade VARCHAR(40) NULL,
+    previous_transcript_ref VARCHAR(100) NULL,
+    guardian_occupation VARCHAR(150) NULL,
+    guardian_home_phone VARCHAR(40) NULL,
+    guardian_kebele VARCHAR(100) NULL,
     emergency_contact_name VARCHAR(150) NULL,
+    emergency_contact_woreda VARCHAR(100) NULL,
+    emergency_contact_kebele VARCHAR(100) NULL,
     emergency_contact_phone VARCHAR(40) NULL,
+    emergency_contact_home_phone VARCHAR(40) NULL,
+    emergency_contact_work_phone VARCHAR(40) NULL,
     emergency_contact VARCHAR(40) NOT NULL,
     photo_path VARCHAR(500) NULL,
     parent_photo_url VARCHAR(500) NULL,
@@ -1117,6 +1128,7 @@ export async function ensureAdminWorkspaceSchema() {
   await ensureColumn('students', 'email', 'VARCHAR(100) NULL')
   await ensureColumn('students', 'dob', 'DATE NULL')
   await ensureColumn('students', 'date_of_birth', 'DATE NULL')
+  await ensureNullableColumn('students', 'date_of_birth', 'DATE NULL')
   await ensureColumn('students', 'grade', "ENUM('Grade 9', 'Grade 10', 'Grade 11', 'Grade 12') NULL")
   await ensureColumn('students', 'grade_level', 'VARCHAR(20) NULL')
   await ensureColumn('students', 'section', 'VARCHAR(30) NULL')
@@ -1157,8 +1169,19 @@ export async function ensureAdminWorkspaceSchema() {
   await ensureColumn('students', 'address', 'VARCHAR(1000) NULL')
   await ensureColumn('students', 'guardian_name', 'VARCHAR(150) NULL')
   await ensureColumn('students', 'guardian_phone', 'VARCHAR(40) NULL')
+  await ensureColumn('students', 'age', 'SMALLINT UNSIGNED NULL')
+  await ensureColumn('students', 'birth_year', 'SMALLINT UNSIGNED NULL')
+  await ensureColumn('students', 'previous_grade', 'VARCHAR(40) NULL')
+  await ensureColumn('students', 'previous_transcript_ref', 'VARCHAR(100) NULL')
+  await ensureColumn('students', 'guardian_occupation', 'VARCHAR(150) NULL')
+  await ensureColumn('students', 'guardian_home_phone', 'VARCHAR(40) NULL')
+  await ensureColumn('students', 'guardian_kebele', 'VARCHAR(100) NULL')
   await ensureColumn('students', 'emergency_contact_name', 'VARCHAR(150) NULL')
+  await ensureColumn('students', 'emergency_contact_woreda', 'VARCHAR(100) NULL')
+  await ensureColumn('students', 'emergency_contact_kebele', 'VARCHAR(100) NULL')
   await ensureColumn('students', 'emergency_contact_phone', 'VARCHAR(40) NULL')
+  await ensureColumn('students', 'emergency_contact_home_phone', 'VARCHAR(40) NULL')
+  await ensureColumn('students', 'emergency_contact_work_phone', 'VARCHAR(40) NULL')
   await ensureColumn('students', 'emergency_contact', 'VARCHAR(40) NULL')
   await ensureColumn('students', 'photo_path', 'VARCHAR(500) NULL')
   await ensureColumn('students', 'parent_photo_url', 'VARCHAR(500) NULL')
@@ -1219,6 +1242,7 @@ export async function ensureAdminWorkspaceSchema() {
      WHERE student.section_id IS NULL AND student.section IS NOT NULL`
   )
   await ensureColumn('student_records', 'section', 'VARCHAR(30) NULL')
+  await ensureNullableColumn('student_records', 'date_of_birth', 'DATE NULL')
   await ensureColumn('student_records', 'status', "ENUM('Active', 'Pending', 'Archived') NOT NULL DEFAULT 'Active'")
   await pool.query("ALTER TABLE student_records MODIFY section VARCHAR(30) NULL")
   await pool.query("ALTER TABLE student_records MODIFY status ENUM('Active', 'Pending', 'Archived', 'Unassigned') NOT NULL DEFAULT 'Active'")

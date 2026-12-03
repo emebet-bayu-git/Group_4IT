@@ -5,6 +5,7 @@ import { toast } from 'react-hot-toast'
 import Button from './ui/Button.jsx'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import { formatAcademicPeriodEc } from '../utils/academicYearFormat.js'
 
 const notices = [
   { title: 'Grade submission deadline', description: 'Enter and review scores for your assigned classes.', date: 'Oct 28', type: 'Deadline', urgent: true },
@@ -52,7 +53,7 @@ export default function TeacherDashboard({
           <h1 className="mt-2 text-2xl font-bold sm:text-3xl">{t('Welcome back, {name}', { name: teacherName })}</h1>
           <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm text-primary-100">
             <span className="flex items-center gap-2"><ClipboardList className="h-4 w-4" />{t('Assigned teaching workload')}</span>
-            <span className="flex items-center gap-2"><CalendarDays className="h-4 w-4" />{t('Active semester: {period}', { period: period ? `${t(period.semester)} · ${period.academicYear}` : t('No active academic semester') })}</span>
+            <span className="flex items-center gap-2"><CalendarDays className="h-4 w-4" />{t('Active semester: {period}', { period: period ? formatAcademicPeriodEc(period.academicYear, t(period.semester)) : t('No active academic semester') })}</span>
           </div>
         </div>
       </section>
@@ -65,7 +66,7 @@ export default function TeacherDashboard({
               <article key={classItem.id} className="workspace-hover-card flex min-h-56 flex-col rounded-lg border border-slate-200 bg-white p-5 shadow-panel">
                 <div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="text-xs font-bold uppercase tracking-wide text-primary-700">{t(classItem.subject)}</p><h3 className="mt-2 text-lg font-bold leading-6 text-slate-900">{t(classItem.gradeLevel)} · {t(classItem.sectionName)}</h3></div><div className="grid h-10 w-10 shrink-0 place-items-center rounded-md bg-primary-50 text-primary-700"><ClipboardList className="h-5 w-5" /></div></div>
                 <div className="mt-5 flex items-center gap-2 text-sm font-semibold text-slate-700"><Users className="h-4 w-4 text-slate-400" />{classItem.studentCount} {t('students')}</div>
-                <p className="mt-2 text-xs text-slate-500">{period ? `${period.semester} · ${period.academicYear}` : t('Academic period not set')}</p>
+                <p className="mt-2 text-xs text-slate-500">{period ? formatAcademicPeriodEc(period.academicYear, t(period.semester)) : t('Academic period not set')}</p>
                 <div className="mt-auto grid grid-cols-2 gap-2 pt-5"><Button onClick={() => onEnterGrades?.(classItem)} className="px-2 text-xs">{t('Enter Grades')}</Button><Button variant="secondary" onClick={() => onViewRoster?.(classItem)} className="px-2 text-xs">{t('View Roster')}</Button></div>
               </article>
             ))}
@@ -96,7 +97,7 @@ export default function TeacherDashboard({
                   <Users className="h-4 w-4 text-slate-400" />{section.studentCount} {t('students')}
                 </p>
                 <p className="mt-2 text-xs text-slate-500">
-                  {period ? `${t(period.semester)} · ${period.academicYear}` : t('Academic period not set')}
+                  {period ? formatAcademicPeriodEc(period.academicYear, t(period.semester)) : t('Academic period not set')}
                 </p>
               </article>
             ))}

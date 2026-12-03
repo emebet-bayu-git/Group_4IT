@@ -4,7 +4,9 @@ import { toast } from 'react-hot-toast'
 import { Building2, GraduationCap, School, Users } from 'lucide-react'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import { formatAcademicYearEc } from '../utils/academicYearFormat.js'
 import { normalizeRole } from '../../../shared/roles.js'
+import ResetPasswordInput from './ResetPasswordInput.jsx'
 
 const capabilities = ['users', 'setup', 'security', 'health', 'delegations', 'archive']
 const capabilityLabels = {
@@ -320,10 +322,12 @@ export default function AdminWorkspace({ activeTask, user }) {
       await action()
       if (successMessage) toast.success(t(successMessage))
       await load(activeTask)
+      return true
     } catch (requestError) {
       const message = getWorkspaceErrorMessage(requestError, 'The requested change could not be completed.')
       setError(message)
       toast.error(t(message))
+      return false
     } finally { setBusy(false) }
   }
   const clearActivityLogs = () => {
@@ -468,7 +472,7 @@ export default function AdminWorkspace({ activeTask, user }) {
                   <td className="p-3">{Number(school.totalRegisteredStudents || 0).toLocaleString()}</td>
                   <td className="p-3">{Number(school.totalActiveTeachers || 0).toLocaleString()}</td>
                   <td className="p-3">{Number(school.totalActiveSections || 0).toLocaleString()}</td>
-                  <td className="p-3">{school.semester ? t(school.semester) : t('Not configured')}{school.academicYear && <span className="mt-1 block text-xs text-slate-500">{school.academicYear}</span>}</td>
+                  <td className="p-3">{school.semester ? t(school.semester) : t('Not configured')}{school.academicYear && <span className="mt-1 block text-xs text-slate-500">{formatAcademicYearEc(school.academicYear)}</span>}</td>
                 </tr>)}
               </tbody>
             </table>
@@ -564,7 +568,7 @@ export default function AdminWorkspace({ activeTask, user }) {
                     : <>
                       <button disabled={busy} onClick={() => doAction(() => request('patch', `/users/${user.id}`, { isActive: !user.isActive }), 'Account status updated.')} className="rounded border border-slate-300 px-2 py-1.5 text-xs font-semibold">{t(user.isActive ? 'Disable' : 'Enable')}</button>
                       {(Number(user.failedLoginAttempts) > 0 || user.lockedUntil) && <button disabled={busy} onClick={() => doAction(() => request('post', `/users/${user.id}/unlock`), 'Account unlocked.')} className="rounded border border-slate-300 px-2 py-1.5 text-xs font-semibold">{t('Unlock')}</button>}
-                      <ResetPassword user={user} busy={busy} onReset={(password) => doAction(() => request('post', `/users/${user.id}/reset-password`, { password }), 'Password reset and account unlocked.')} />
+                      <ResetPasswordInput user={user} busy={busy} onReset={(password) => doAction(() => request('post', `/users/${user.id}/reset-password`, { password }), 'Password reset and account unlocked.')} />
                     </>}
                 </td>
               </tr>
@@ -682,7 +686,7 @@ export default function AdminWorkspace({ activeTask, user }) {
           <div><div className="mb-1 flex items-center justify-between gap-3"><h3 className="font-semibold text-slate-800">{t('Semesters')}</h3><button onClick={() => updateSetup('terms', [...setup.terms, { ...blankTerm }])} className="rounded border border-slate-300 px-3 py-1.5 text-xs font-semibold">{t('Add semester')}</button></div>
             <p className="mb-3 text-sm text-slate-500">{t('Break a school year into semesters, link each semester to its year, and enter its dates. Mark the semester currently in progress as current.')}</p>
             {setup.terms.map((term, index) => <div key={term.id || `semester-${index}`} className="mb-2 grid gap-2 rounded-md bg-slate-50 p-3 sm:grid-cols-4">
-              <label className="block text-sm font-medium text-slate-700">{t('School year')}<select value={term.academicYearId} onChange={(event) => updateSetup('terms', setup.terms.map((item, i) => i === index ? { ...item, academicYearId: event.target.value } : item))} className="mt-1 block w-full rounded border border-slate-300 p-2"><option value="">{t('Choose a school year')}</option>{setup.years.filter((year) => year.id).map((year) => <option key={year.id} value={year.id}>{year.name}</option>)}</select></label>
+              <label className="block text-sm font-medium text-slate-700">{t('School year')}<select value={term.academicYearId} onChange={(event) => updateSetup('terms', setup.terms.map((item, i) => i === index ? { ...item, academicYearId: event.target.value } : item))} className="mt-1 block w-full rounded border border-slate-300 p-2"><option value="">{t('Choose a school year')}</option>{setup.years.filter((year) => year.id).map((year) => <option key={year.id} value={year.id}>{formatAcademicYearEc(year.name)}</option>)}</select></label>
               <Field label="Semester name" placeholder="e.g. Semester 1" value={term.name} onChange={(event) => updateSetup('terms', setup.terms.map((item, i) => i === index ? { ...item, name: event.target.value } : item))} />
               <Field label="First day of the semester" type="date" value={term.startDate?.slice(0, 10) || ''} onChange={(event) => updateSetup('terms', setup.terms.map((item, i) => i === index ? { ...item, startDate: event.target.value } : item))} />
               <Field label="Last day of the semester" type="date" value={term.endDate?.slice(0, 10) || ''} onChange={(event) => updateSetup('terms', setup.terms.map((item, i) => i === index ? { ...item, endDate: event.target.value } : item))} />
@@ -786,10 +790,4 @@ export default function AdminWorkspace({ activeTask, user }) {
 
     </div>
   )
-}
-
-function ResetPassword({ user, busy, onReset }) {
-  const { t } = useTranslation()
-  const [password, setPassword] = useState('')
-  return <span className="inline-flex items-center gap-1"><input aria-label={t('New password for {name}', { name: user.name })} type="password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder={t('New password')} className="w-28 rounded border border-slate-300 px-2 py-1.5 text-xs" /><button disabled={busy || !password} onClick={() => { onReset(password); setPassword('') }} className="rounded border border-slate-300 px-2 py-1.5 text-xs font-semibold disabled:opacity-50">{t('Reset')}</button></span>
 }

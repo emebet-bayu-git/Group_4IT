@@ -13,6 +13,7 @@ const directory = path.dirname(fileURLToPath(import.meta.url))
 const studentPhotoDirectory = path.resolve(directory, '../../uploads/students')
 const roles = ['Super Admin', 'School Admin', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader', 'Teacher', 'Student']
 const singleHolderLeadershipRoles = ['Principal', 'Vice Principal', 'Supervisor']
+const schoolStaffRoleSql = "'Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Homeroom Teacher', 'Attendance Officer'"
 const permissions = ['users', 'setup', 'security', 'health', 'delegations', 'archive']
 
 async function getAssignedClassCount(executor, teacherId, schoolId) {
@@ -439,7 +440,7 @@ export async function listSchoolStaff(req, res, next) {
               users.created_at AS createdAt
        FROM users
        LEFT JOIN teachers ON teachers.id = users.id AND teachers.school_id = users.school_id
-      WHERE users.school_id = ? AND users.role IN ('Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor')
+      WHERE users.school_id = ? AND users.role IN (${schoolStaffRoleSql})
        ORDER BY users.role, users.full_name, users.id DESC`,
       [schoolId]
     )
@@ -462,7 +463,7 @@ export async function getSchoolStaffMember(req, res, next) {
        FROM users
        LEFT JOIN teachers ON teachers.id = users.id AND teachers.school_id = users.school_id
       WHERE users.id = ? AND users.school_id = ?
-        AND users.role IN ('Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor')
+        AND users.role IN (${schoolStaffRoleSql})
        LIMIT 1`,
       [req.params.id, schoolId]
     )
@@ -507,7 +508,7 @@ export async function updateSchoolStaffMember(req, res, next) {
     if (!validId(schoolId)) return res.status(403).json({ message: 'Your account is not assigned to a school.' })
     const [targets] = await pool.execute(
       `SELECT id, full_name AS name, role, department, subjects FROM users
-        WHERE id = ? AND school_id = ? AND role IN ('Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor') LIMIT 1`,
+        WHERE id = ? AND school_id = ? AND role IN (${schoolStaffRoleSql}) LIMIT 1`,
       [id, schoolId]
     )
     if (!targets.length) return res.status(404).json({ message: 'Staff member not found in your school.' })
@@ -562,7 +563,7 @@ export async function deleteSchoolStaffMember(req, res, next) {
       const [targets] = await connection.execute(
         `SELECT id, full_name AS name, role FROM users
          WHERE id = ? AND school_id = ?
-           AND role IN ('Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor')
+           AND role IN (${schoolStaffRoleSql})
          LIMIT 1`,
         [id, schoolId]
       )
@@ -618,7 +619,7 @@ export async function deleteSchoolStaffMember(req, res, next) {
       const [result] = await connection.execute(
         `DELETE FROM users
          WHERE id = ? AND school_id = ?
-           AND role IN ('Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor')`,
+           AND role IN (${schoolStaffRoleSql})`,
         [id, schoolId]
       )
       if (!result.affectedRows) {
@@ -1179,6 +1180,78 @@ export async function resetUserPassword(req, res, next) {
     if (!result.affectedRows) return res.status(404).json({ message: 'User not found.' })
     res.json({ message: 'Password reset. The user must change it at next sign-in.' })
   } catch (error) { next(error) }
+}
+
+export async function resetSchoolAdminUserPassword(req, res, next) {
+  const id = req.params.id
+  if (req.user.role !== 'School Admin') {
+    return res.status(403).json({ message: 'School administrator access required.' })
+  }
+  if (!validId(id)) return res.status(400).json({ message: 'Invalid user ID.' })
+
+  let connection
+  let transactionStarted = false
+  try {
+    const schoolId = await getAssignedSchoolId(req.user.id)
+    if (!validId(schoolId)) {
+      return res.status(403).json({ message: 'Your School Admin account is not assigned to a school.' })
+    }
+
+    connection = await pool.getConnection()
+    await connection.beginTransaction()
+    transactionStarted = true
+    const [targets] = await connection.execute(
+      'SELECT full_name AS name, role, email FROM users WHERE id = ? AND school_id = ? LIMIT 1 FOR UPDATE',
+      [id, schoolId]
+    )
+    if (!targets.length) {
+      await connection.rollback()
+      transactionStarted = false
+      return res.status(404).json({ message: 'User not found in your assigned school.' })
+    }
+    if (targets[0].role === 'Super Admin' || isProtectedDefaultAdminUser(targets[0])) {
+      await connection.rollback()
+      transactionStarted = false
+      return res.status(403).json({ message: 'Super Admin accounts cannot be reset by a School Admin.' })
+    }
+
+    const [policies] = await connection.execute('SELECT * FROM system_security_policy WHERE id = 1')
+    if (!policies.length) throw new Error('Security policy is missing. Run backend/admin_workspace.sql.')
+    const password = req.body?.password
+    if (!passwordMeetsPolicy(password, policies[0])) {
+      await connection.rollback()
+      transactionStarted = false
+      return res.status(400).json({ message: `Password must be at least ${policies[0].min_password_length} characters and meet the configured security policy.` })
+    }
+
+    const hash = await bcrypt.hash(password, 10)
+    const [result] = await connection.execute(
+      `UPDATE users
+       SET password = ?, must_change_password = TRUE, password_changed_at = NOW(),
+           failed_login_attempts = 0, locked_until = NULL, token_version = token_version + 1
+       WHERE id = ? AND school_id = ? AND role <> 'Super Admin'`,
+      [hash, id, schoolId]
+    )
+    if (!result.affectedRows) {
+      await connection.rollback()
+      transactionStarted = false
+      return res.status(404).json({ message: 'User not found in your assigned school.' })
+    }
+
+    await recordActivity(connection, req, {
+      action: 'user.password_reset',
+      module: 'users',
+      details: { userId: Number(id), targetName: targets[0].name, targetRole: targets[0].role, schoolId },
+    })
+    await connection.commit()
+    transactionStarted = false
+    return res.json({ message: 'Password reset. The user must change it at next sign-in.' })
+  } catch (error) {
+    if (transactionStarted) await connection.rollback()
+    return next(error)
+  } finally {
+    if (connection) connection.release()
+  }
 }
 
 export async function unlockUser(req, res, next) {

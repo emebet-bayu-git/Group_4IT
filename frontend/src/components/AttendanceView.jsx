@@ -6,6 +6,7 @@ import Button from './ui/Button.jsx'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 import { formatAbsentDays } from '../utils/academicCardAttendance.js'
+import { formatAcademicYearEc } from '../utils/academicYearFormat.js'
 
 const authConfig = () => ({ headers: { Authorization: `Bearer ${readSessionToken()}` } })
 const attendanceStatuses = ['Present', 'Absent', 'Late', 'Excused']
@@ -265,7 +266,7 @@ export default function AttendanceView() {
         <label className="text-sm font-medium text-slate-700">{t('Academic year')}
           <select className={fieldClass} value={academicYearId} onChange={(event) => handleYearChange(event.target.value)} disabled={loadingOptions}>
             <option value="">{t('Select academic year')}</option>
-            {options.academicYears.map((year) => <option key={year.id} value={year.id}>{year.name}{year.isActive ? ` · ${t('Active')}` : ''}</option>)}
+            {options.academicYears.map((year) => <option key={year.id} value={year.id}>{formatAcademicYearEc(year.name)}{year.isActive ? ` · ${t('Active')}` : ''}</option>)}
           </select>
         </label>
         <label className="text-sm font-medium text-slate-700">{t('Semester')}
@@ -424,7 +425,7 @@ export default function AttendanceView() {
             : <article className="attendance-print-sheet overflow-x-auto rounded-lg border border-slate-200 bg-white p-4 shadow-panel">
               <header className="mb-3 text-center">
                 <h2 className="text-lg font-bold">{t('Attendance Sheet')}</h2>
-                <p className="text-sm">{selectedYear?.name} · {selectedTerm ? t(selectedTerm.name) : ''} · {selectedSection ? `${t(selectedSection.gradeLevel)} ${t(selectedSection.sectionName)}` : ''}</p>
+                <p className="text-sm">{formatAcademicYearEc(selectedYear?.name)} · {selectedTerm ? t(selectedTerm.name) : ''} · {selectedSection ? `${t(selectedSection.gradeLevel)} ${t(selectedSection.sectionName)}` : ''}</p>
                 <p className="text-xs">{printableRange.from} — {printableRange.to}</p>
               </header>
               <table className="w-full min-w-max border-collapse text-center text-[10px]">

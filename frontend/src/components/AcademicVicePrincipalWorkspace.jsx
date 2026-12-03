@@ -6,6 +6,7 @@ import { toastApiError } from '../utils/toast.jsx'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 import LeadershipResultsView from './LeadershipResultsView.jsx'
+import { formatAcademicPeriodEc, formatAcademicYearEc } from '../utils/academicYearFormat.js'
 
 const grades = ['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12']
 const streams = ['Natural Science', 'Social Science']
@@ -505,7 +506,7 @@ export default function AcademicVicePrincipalWorkspace({
         <div className="inline-flex w-fit items-center gap-2 rounded-full bg-slate-50 px-3 py-2 text-sm font-medium text-slate-600 ring-1 ring-inset ring-slate-200">
           <CalendarDays className="h-4 w-4 text-primary-700" aria-hidden="true" />
           <span>{workspace?.academicYear
-            ? `${workspace.academicYear}${workspace.semester ? ` · ${t(workspace.semester)}` : ''}`
+            ? formatAcademicPeriodEc(workspace.academicYear, workspace.semester ? t(workspace.semester) : '')
             : t('Loading active academic year…')}</span>
         </div>
       </header>
@@ -857,7 +858,7 @@ export default function AcademicVicePrincipalWorkspace({
                           setWorkloadSection('')
                         }} className={inputClass}>
                           {(workspace?.academicYears || []).map((year) => <option key={year.id} value={year.id}>
-                            {year.name}{year.isActive ? ` (${t('Active')})` : ''}
+                            {formatAcademicYearEc(year.name)}{year.isActive ? ` (${t('Active')})` : ''}
                           </option>)}
                         </select>
                       </label>

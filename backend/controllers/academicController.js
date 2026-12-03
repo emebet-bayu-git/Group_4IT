@@ -5,14 +5,10 @@ import {
   getActiveAcademicPeriod as resolveActiveAcademicPeriod,
   normalizeSemesterNumber,
 } from '../utils/activeAcademicPeriod.js'
+import { normalizeAcademicYearName, parseFlexibleDate } from '../../shared/ethiopianCalendar.js'
 
 const grades = ['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12']
 const validId = (value) => /^\d+$/.test(String(value)) && Number.isSafeInteger(Number(value)) && Number(value) > 0
-const validDate = (value) => {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value))) return false
-  const date = new Date(`${value}T00:00:00Z`)
-  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
-}
 
 async function getSchoolId(userId) {
   const [[user]] = await pool.execute(
@@ -37,8 +33,11 @@ async function requireSchoolId(req, res) {
   return schoolId
 }
 
-function validDateRange(startDate, endDate) {
-  return validDate(startDate) && validDate(endDate) && startDate < endDate
+function normalizeDateRange(startDate, endDate) {
+  const start = parseFlexibleDate(startDate)
+  const end = parseFlexibleDate(endDate)
+  if (!start.valid || !end.valid || !start.date || !end.date || start.date >= end.date) return null
+  return { startDate: start.date, endDate: end.date }
 }
 
 function handleDuplicate(error, res, message) {
@@ -253,16 +252,17 @@ export async function getActiveAcademicPeriod(req, res, next) {
   }
 }
 
-function validateYear(body) {
-  return typeof body?.name === 'string'
-    && /^\d{4}\/\d{4}$/.test(body.name.trim())
-    && validDateRange(body.startDate, body.endDate)
-    && (body.isActive === undefined || typeof body.isActive === 'boolean')
+function normalizeAcademicYear(body) {
+  const name = normalizeAcademicYearName(body?.name)
+  const dates = normalizeDateRange(body?.startDate, body?.endDate)
+  if (!name || !dates || (body.isActive !== undefined && typeof body.isActive !== 'boolean')) return null
+  return { name, ...dates }
 }
 
 export async function createAcademicYear(req, res, next) {
   const body = req.body ?? {}
-  if (!validateYear(body)) return res.status(400).json({ message: 'Enter a year such as 2026/2027 and a valid start and end date.' })
+  const yearInput = normalizeAcademicYear(body)
+  if (!yearInput) return res.status(400).json({ message: 'Enter an Ethiopian year or year range and valid Ethiopian or ISO Gregorian dates; the end date must follow the start date.' })
   let connection
   try {
     const schoolId = await requireSchoolId(req, res)
@@ -274,7 +274,7 @@ export async function createAcademicYear(req, res, next) {
     }
     const [result] = await connection.execute(
       'INSERT INTO academic_years (name, start_date, end_date, is_active, school_id) VALUES (?, ?, ?, ?, ?)',
-      [body.name.trim(), body.startDate, body.endDate, body.isActive === true, schoolId]
+      [yearInput.name, yearInput.startDate, yearInput.endDate, body.isActive === true, schoolId]
     )
     if (body.isActive === true) {
       await connection.execute(
@@ -300,7 +300,8 @@ export async function createAcademicYear(req, res, next) {
 export async function updateAcademicYear(req, res, next) {
   const body = req.body ?? {}
   if (!validId(req.params.id)) return res.status(400).json({ message: 'Provide a valid academic year ID.' })
-  if (!validateYear(body)) return res.status(400).json({ message: 'Enter a year such as 2026/2027 and a valid start and end date.' })
+  const yearInput = normalizeAcademicYear(body)
+  if (!yearInput) return res.status(400).json({ message: 'Enter an Ethiopian year or year range and valid Ethiopian or ISO Gregorian dates; the end date must follow the start date.' })
   let connection
   try {
     const schoolId = await requireSchoolId(req, res)
@@ -317,7 +318,7 @@ export async function updateAcademicYear(req, res, next) {
     }
     await connection.execute(
       'UPDATE academic_years SET name = ?, start_date = ?, end_date = ? WHERE id = ? AND school_id = ?',
-      [body.name.trim(), body.startDate, body.endDate, req.params.id, schoolId]
+      [yearInput.name, yearInput.startDate, yearInput.endDate, req.params.id, schoolId]
     )
     if (body.isActive === true) {
       await connection.execute('UPDATE academic_years SET is_active = FALSE WHERE school_id = ?', [schoolId])
@@ -389,7 +390,7 @@ export async function deleteAcademicYear(req, res, next) {
 
 async function validateTerm(schoolId, body) {
   if (!validId(body?.academicYearId) || !['Semester 1', 'Semester 2'].includes(body.name)
-    || !validDateRange(body.startDate, body.endDate)
+    || !normalizeDateRange(body.startDate, body.endDate)
     || (body.isActive !== undefined && typeof body.isActive !== 'boolean')) return false
   const [years] = await pool.execute(
     'SELECT id, is_active AS isActive FROM academic_years WHERE id = ? AND school_id = ? LIMIT 1',
@@ -405,11 +406,12 @@ async function setCurrentTerm(connection, schoolId, termId) {
 
 export async function createAcademicTerm(req, res, next) {
   const body = req.body ?? {}
+  const dateRange = normalizeDateRange(body.startDate, body.endDate)
   let connection
   try {
     const schoolId = await requireSchoolId(req, res)
     if (!schoolId) return
-    if (!await validateTerm(schoolId, body)) return res.status(400).json({ message: 'Choose an existing school year, enter a term name, and provide valid dates. To mark a term current, first mark its school year active.' })
+    if (!await validateTerm(schoolId, body)) return res.status(400).json({ message: 'Choose an existing school year, enter a term name, and provide valid Ethiopian or ISO Gregorian dates in chronological order. To mark a term current, first mark its school year active.' })
     connection = await pool.getConnection()
     await connection.beginTransaction()
     if (body.isActive === true) {
@@ -417,7 +419,7 @@ export async function createAcademicTerm(req, res, next) {
     }
     const [result] = await connection.execute(
       'INSERT INTO academic_terms (academic_year_id, name, start_date, end_date, is_active, is_current, school_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [body.academicYearId, body.name.trim(), body.startDate, body.endDate, body.isActive === true, body.isActive === true, schoolId]
+      [body.academicYearId, body.name.trim(), dateRange.startDate, dateRange.endDate, body.isActive === true, body.isActive === true, schoolId]
     )
     await connection.commit()
     const [[term]] = await pool.execute(
@@ -436,12 +438,13 @@ export async function createAcademicTerm(req, res, next) {
 
 export async function updateAcademicTerm(req, res, next) {
   const body = req.body ?? {}
+  const dateRange = normalizeDateRange(body.startDate, body.endDate)
   if (!validId(req.params.id)) return res.status(400).json({ message: 'Provide a valid term ID.' })
   let connection
   try {
     const schoolId = await requireSchoolId(req, res)
     if (!schoolId) return
-    if (!await validateTerm(schoolId, body)) return res.status(400).json({ message: 'Choose an existing school year, enter a term name, and provide valid dates. To mark a term current, first mark its school year active.' })
+    if (!await validateTerm(schoolId, body)) return res.status(400).json({ message: 'Choose an existing school year, enter a term name, and provide valid Ethiopian or ISO Gregorian dates in chronological order. To mark a term current, first mark its school year active.' })
     connection = await pool.getConnection()
     await connection.beginTransaction()
     const [[existing]] = await connection.execute(
@@ -465,7 +468,7 @@ export async function updateAcademicTerm(req, res, next) {
     await connection.execute(
       `UPDATE academic_terms SET academic_year_id = ?, name = ?, start_date = ?, end_date = ?
        WHERE id = ? AND school_id = ?`,
-      [body.academicYearId, body.name.trim(), body.startDate, body.endDate, req.params.id, schoolId]
+      [body.academicYearId, body.name.trim(), dateRange.startDate, dateRange.endDate, req.params.id, schoolId]
     )
     if (body.isActive === true) await setCurrentTerm(connection, schoolId, req.params.id)
     else await connection.execute('UPDATE academic_terms SET is_active = FALSE, is_current = FALSE WHERE id = ? AND school_id = ?', [req.params.id, schoolId])

@@ -4,6 +4,7 @@ import { CalendarDays } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import { formatAcademicYearEc } from '../utils/academicYearFormat.js'
 
 const authConfig = () => ({ headers: { Authorization: `Bearer ${readSessionToken()}` } })
 const emptyOptions = { academicYears: [], terms: [], sections: [] }
@@ -122,7 +123,7 @@ export default function AttendanceReportsView() {
           >
             <option value="">{t('Select academic year')}</option>
             {options.academicYears.map((year) => <option key={year.id} value={year.id}>
-              {year.name}{year.isActive ? ` · ${t('Active')}` : ''}
+              {formatAcademicYearEc(year.name)}{year.isActive ? ` · ${t('Active')}` : ''}
             </option>)}
           </select>
         </label>
@@ -178,7 +179,7 @@ export default function AttendanceReportsView() {
                         {t(report.reportType)} {report.reportType === 'Monthly' && report.reportMonth ? `· ${report.reportMonth}` : ''}
                       </h2>
                       <p className="mt-1 text-sm text-slate-600">
-                        {report.academicYear} · {t(report.semesterName)} · {t(report.gradeLevel)} · {t(report.sectionName)}
+                        {formatAcademicYearEc(report.academicYear)} · {t(report.semesterName)} · {t(report.gradeLevel)} · {t(report.sectionName)}
                         {report.stream ? ` · ${t(report.stream)}` : ''}
                       </p>
                       <p className="mt-1 text-xs text-slate-500">

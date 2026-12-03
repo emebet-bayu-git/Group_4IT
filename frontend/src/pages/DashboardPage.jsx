@@ -291,7 +291,7 @@ export default function DashboardPage({ user, onLogout, onUserUpdated, onRoleCha
     } else if (currentTask === 'role-assign') {
       content = <RoleAssignView />
     } else if (currentTask === 'student-rosters') {
-      content = <StudentList viewOnly />
+      content = <StudentList viewOnly canResetPasswords />
     } else if (currentTask === 'attendance-reports') {
       content = <AttendanceReportsView />
     } else if (currentTask === 'staff-attendance') {

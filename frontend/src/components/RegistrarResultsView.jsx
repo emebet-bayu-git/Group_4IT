@@ -6,6 +6,7 @@ import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 import { isFailingMark } from '../../../shared/promotionRules.js'
 import { formatAbsentDays } from '../utils/academicCardAttendance.js'
+import { formatAcademicPeriodEc, formatAcademicYearEc } from '../utils/academicYearFormat.js'
 
 const authConfig = () => ({ headers: { Authorization: `Bearer ${readSessionToken()}` } })
 const displayMark = (mark) => mark === null || mark === undefined || !Number.isFinite(Number(mark))
@@ -85,8 +86,8 @@ export default function RegistrarResultsView({ reportCardsMode = false }) {
     !selectedGrade || submission.gradeLevel === selectedGrade
   ))
   const academicYearOptions = academicYears.length
-    ? academicYears.map((year) => ({ value: String(year.id), label: year.name }))
-    : getOptions(availableSubmissions, 'academicYear', 'academicYear')
+    ? academicYears.map((year) => ({ value: String(year.id), label: formatAcademicYearEc(year.name) }))
+    : getOptions(availableSubmissions, 'academicYear', 'academicYear', (submission) => formatAcademicYearEc(submission.academicYear))
   const semesterOptions = getOptions(yearSubmissions, 'termId', 'semester')
   const gradeOptions = getOptions(termSubmissions, 'gradeLevel')
   const sectionOptions = getOptions(gradeSubmissions, 'sectionId', 'sectionName', (item) => (
@@ -360,14 +361,14 @@ export default function RegistrarResultsView({ reportCardsMode = false }) {
                 <div className="space-y-2">
                   {filteredSubmissions.map((submission) => <button key={submission.id} type="button" onClick={() => setSelectedId(String(submission.id))} className={`w-full rounded-lg border p-4 text-left shadow-panel ${selectedSubmission?.id === submission.id ? 'border-primary-400 bg-primary-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`}>
                     <span className="flex items-start justify-between gap-2"><span className="font-bold text-slate-900">{getSectionDisplayName(submission.gradeLevel, submission.sectionName, t)}</span><span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${['approved_by_principal', 'published'].includes(submission.status) ? 'bg-success-50 text-success-700' : 'bg-warning-50 text-warning-800'}`}>{t(statusLabel(submission.status))}</span></span>
-                    <span className="mt-2 block text-xs text-slate-600">{t(submission.semester)} · {submission.academicYear}</span>
+                    <span className="mt-2 block text-xs text-slate-600">{formatAcademicPeriodEc(submission.academicYear, t(submission.semester))}</span>
                     <span className="mt-1 block text-xs text-slate-500">{t('Submitted by {name}', { name: submission.submittedBy })}</span>
                   </button>)}
                 </div>
                 {loadingDetails && <p role="status" className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-500">{t('Loading submitted marksheet…')}</p>}
                 {details && detailsAreCurrent && <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-panel">
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-4">
-                    <div><h2 className="font-bold text-slate-900">{getSectionDisplayName(selectedSubmission.gradeLevel, selectedSubmission.sectionName, t)}</h2><p className="mt-1 text-xs text-slate-500">{t(details.submission.semester)} · {details.submission.academicYear} · {visibleStudents.length} {t('students')}</p></div>
+                    <div><h2 className="font-bold text-slate-900">{getSectionDisplayName(selectedSubmission.gradeLevel, selectedSubmission.sectionName, t)}</h2><p className="mt-1 text-xs text-slate-500">{formatAcademicPeriodEc(details.submission.academicYear, t(details.submission.semester))} · {visibleStudents.length} {t('students')}</p></div>
                     {reportCardsMode
                       ? <div className="flex flex-wrap items-center gap-2"><span className="rounded-full bg-success-50 px-3 py-1 text-xs font-semibold text-success-700">{t(statusLabel(details.submission.status))}</span>{canPreviewReports && <button type="button" onClick={() => openReportPreview('all')} className="inline-flex items-center gap-2 rounded-md bg-primary-800 px-3 py-2 text-sm font-semibold text-white hover:bg-primary-900"><Printer className="h-4 w-4" />{t('Print All Report Cards')}</button>}</div>
                       : ['submitted_to_registrar', 'approved_by_principal', 'returned_to_unit_leader'].includes(details.submission.status)
@@ -534,7 +535,7 @@ export default function RegistrarResultsView({ reportCardsMode = false }) {
                             {approvedAt ? ` · ${new Date(approvedAt).toLocaleDateString()}` : ''}
                           </p>
                           <div className="mt-2 grid grid-cols-5 gap-x-3 gap-y-1 text-left text-[10px]">
-                            <p><strong>{t('Academic Yr.')}:</strong> {card.academicYear || details?.submission?.academicYear || selectedSubmission?.academicYear || '—'}</p>
+                            <p><strong>{t('Academic Yr.')}:</strong> {formatAcademicYearEc(card.academicYear || details?.submission?.academicYear || selectedSubmission?.academicYear) || '—'}</p>
                             <p><strong>{t('Semester')}:</strong> {semesterDisplay || '—'}</p>
                             <p><strong>{t('Grade & Section')}:</strong> {t(gradeLevel)} - {t(getSectionClassName(gradeLevel, sectionName) || sectionName)}{card.stream ? ` (${t(card.stream)})` : ''}</p>
                             <p><strong>{t('Student ID')}:</strong> {studentId}</p>

@@ -3,6 +3,7 @@ import axios from 'axios'
 import { AlertTriangle, CheckCircle2, GraduationCap, Search, Users } from 'lucide-react'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import { formatAcademicYearEc } from '../utils/academicYearFormat.js'
 
 const authConfig = () => ({ headers: { Authorization: `Bearer ${readSessionToken()}` } })
 const percentage = (part, total) => total ? `${(part / total * 100).toFixed(1)}%` : '0.0%'
@@ -238,7 +239,7 @@ export default function PrincipalPromotionStatusView({ view = 'all', onAuthority
             <span className="sr-only">{t('Filter by academic year')}</span>
             <select value={yearFilter} onChange={(event) => setYearFilter(event.target.value)} className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm">
               <option value="All">{t('All academic years')}</option>
-              {years.map((year) => <option key={year} value={year}>{year}</option>)}
+              {years.map((year) => <option key={year} value={year}>{formatAcademicYearEc(year)}</option>)}
             </select>
           </label>
           <label className="block">

@@ -7,6 +7,7 @@ import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 import { useAcademicContext } from '../contexts/AcademicContext.jsx'
 import Modal from './ui/Modal.jsx'
+import { formatAcademicPeriodEc, formatAcademicYearEc } from '../utils/academicYearFormat.js'
 
 const grades = ['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12']
 const authConfig = () => ({ headers: { Authorization: 'Bearer ' + readSessionToken() } })
@@ -200,7 +201,7 @@ export default function SectionAllocationView() {
         <p className="text-sm font-semibold text-primary-700">{t('Registrar workspace')}</p>
         <h1 id="section-allocation-heading" className="mt-1 text-2xl font-bold text-slate-900">{t('Student Section Allocation')}</h1>
         <p className="mt-1 text-sm text-slate-500">{t('Review unassigned student totals by grade and distribute them into sections.')}</p>
-        <p className="mt-1 text-sm font-semibold text-primary-800">{t('Active academic year')}: {academicYear || activePeriod?.academicYear || t('No active academic period')}{(semester || activePeriod?.semester) ? ` · ${t(semester || activePeriod.semester)}` : ''}</p>
+        <p className="mt-1 text-sm font-semibold text-primary-800">{t('Active academic year')}: {academicYear || activePeriod?.academicYear ? formatAcademicPeriodEc(academicYear || activePeriod?.academicYear, semester || activePeriod?.semester ? t(semester || activePeriod.semester) : '') : t('No active academic period')}</p>
       </header>
 
       {periodUnavailable && <p role="status" className="rounded-md border border-warning-200 bg-warning-50 p-3 text-sm text-warning-800">{t('School Admin must first set and activate the new Academic Year and Semester 1 in Academic Infrastructure before student re-enrollment or section allocation can proceed.')}</p>}
@@ -322,7 +323,7 @@ export default function SectionAllocationView() {
         description={allocationPreview ? t('{count} students will be assigned in {grade} for {year} · {semester}.', {
           count: allocationPreview.assignments.length,
           grade: t(allocationPreview.grade),
-          year: allocationPreview.academicYear,
+          year: formatAcademicYearEc(allocationPreview.academicYear),
           semester: t(allocationPreview.semester),
         }) : ''}
         footer={<>

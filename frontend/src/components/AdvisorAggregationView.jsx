@@ -5,6 +5,7 @@ import { ArrowLeft, Send } from 'lucide-react'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 import { isFailingMark } from '../../../shared/promotionRules.js'
+import { formatAcademicPeriodEc } from '../utils/academicYearFormat.js'
 
 const authConfig = () => ({ headers: { Authorization: `Bearer ${readSessionToken()}` } })
 
@@ -91,7 +92,7 @@ export default function AdvisorAggregationView() {
       <header>
         <p className="text-sm font-semibold text-primary-700">{t('Teacher workspace')}</p>
         <h1 id="advisor-results-heading" className="mt-1 text-2xl font-bold text-slate-900">{t('Class Result Aggregation & Submission')}</h1>
-        <p className="mt-1 text-sm text-slate-500">{period ? `${t(period.semester)} · ${period.academicYear}` : t('No active academic semester')}</p>
+        <p className="mt-1 text-sm text-slate-500">{period ? formatAcademicPeriodEc(period.academicYear, t(period.semester)) : t('No active academic semester')}</p>
       </header>
       {loading ? <p role="status" className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-500">{t('Loading advisor sections…')}</p>
         : !sections.length ? <p className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">{t('You are not assigned as a homeroom teacher for an active section.')}</p>

@@ -6,6 +6,7 @@ import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 import { isFailingMark } from '../../../shared/promotionRules.js'
 import { rankSectionStudents } from '../../../shared/sectionRanking.js'
+import { formatAcademicPeriodEc } from '../utils/academicYearFormat.js'
 
 const authConfig = () => ({ headers: { Authorization: `Bearer ${readSessionToken()}` } })
 const mark = (value) => value === null || value === undefined ? '—' : Number(value).toFixed(2)
@@ -114,7 +115,7 @@ export default function UnitLeaderResultsView() {
       <header>
         <p className="text-sm font-semibold text-primary-700">{t('Unit Leader / Homeroom Teacher workspace')}</p>
         <h1 id="unit-results-heading" className="mt-1 text-2xl font-bold text-slate-900">{t('Section Results Review & Submission')}</h1>
-        <p className="mt-1 text-sm text-slate-500">{period ? `${t(period.semester)} · ${period.academicYear}` : t('No active academic semester')}</p>
+        <p className="mt-1 text-sm text-slate-500">{period ? formatAcademicPeriodEc(period.academicYear, t(period.semester)) : t('No active academic semester')}</p>
       </header>
       {loading && <p className="rounded-md border border-slate-200 p-4 text-sm text-slate-500">{t('Loading section results…')}</p>}
       {!loading && !sections.length && (

@@ -4,7 +4,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { assignRegistrarSections, bulkImportStudents, checkInRegistrarStudent, cleanupPrematureGrade10Sections, deleteStudent, downloadStudentImportTemplate, getAcademicOptions, getHomeImages, getPublicSchoolProfile, getRegistrarSectionAllocation, getStudent, getStudentProfile, getWorkspaceAcademicPeriod, listRegistrarReEnrollment, listStudents, previewRegistrarSections, registerStudent, transferRegistrarStudent, unassignRegistrarSection, updateStudent, uploadHomeImage } from '../controllers/dashboardController.js'
+import { assignRegistrarSections, bulkImportStudents, checkInRegistrarStudent, cleanupPrematureGrade10Sections, deleteStudent, downloadStudentImportTemplate, getAcademicOptions, getHomeImages, getPublicSchoolProfile, getRegistrarSectionAllocation, getStudent, getStudentProfile, getWorkspaceAcademicPeriod, listRegistrarReEnrollment, listStudents, previewRegistrarSections, previewStudentBulkImport, registerStudent, transferRegistrarStudent, unassignRegistrarSection, updateStudent, uploadHomeImage } from '../controllers/dashboardController.js'
 import {
   deleteTeacherClassGrade,
   approveLeadershipSectionSubmission,
@@ -210,10 +210,11 @@ const studentBulkUpload = multer({
   limits: { fileSize: 5 * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, callback) => {
     if (/\.(xlsx|csv)$/i.test(file.originalname)) callback(null, true)
-    else callback(new Error('Choose an .xlsx or .csv file.'))
+    else callback(Object.assign(new Error('Choose an .xlsx or .csv file.'), { status: 400 }))
   },
 })
 router.get('/students/bulk-template', authenticateUser, authorizeRoles('Registrar'), downloadStudentImportTemplate)
+router.post('/students/bulk-preview', authenticateUser, authorizeRoles('Registrar'), studentBulkUpload.single('file'), previewStudentBulkImport)
 router.post('/students/bulk-import', authenticateUser, authorizeRoles('Registrar'), studentBulkUpload.single('file'), bulkImportStudents)
 const studentPhotoDirectory = path.resolve(directory, '../../uploads/students')
 fs.mkdirSync(studentPhotoDirectory, { recursive: true })

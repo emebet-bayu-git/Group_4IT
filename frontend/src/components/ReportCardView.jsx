@@ -8,6 +8,7 @@ import { SchoolAddress, SchoolMark, useSchoolProfile } from './SchoolIdentity.js
 import { useTranslation } from '../i18n/I18nContext.jsx'
 import { isFailingMark } from '../../../shared/promotionRules.js'
 import { formatAbsentDays } from '../utils/academicCardAttendance.js'
+import { formatAcademicPeriodEc, formatAcademicYearEc } from '../utils/academicYearFormat.js'
 
 const authConfig = () => ({ headers: { Authorization: 'Bearer ' + readSessionToken() } })
 const displayReportMark = (value) => value === null || value === undefined || !Number.isFinite(Number(value))
@@ -138,7 +139,7 @@ export default function ReportCardView({ onBack }) {
         />
         <div className="mt-5 text-center">
           <h2 className="text-lg font-bold uppercase">{t('Annual Report Card')}</h2>
-          <p className="mt-1 text-sm font-semibold text-primary-800">{academicYear}</p>
+          <p className="mt-1 text-sm font-semibold text-primary-800">{formatAcademicYearEc(academicYear)}</p>
           <p className={`mt-2 inline-flex rounded-full px-3 py-1 text-xs font-bold ${reportOfficial ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
             {t(reportOfficial ? 'Officially Approved' : 'Pending approval — not an official document')}
           </p>
@@ -227,7 +228,7 @@ export default function ReportCardView({ onBack }) {
         {semesters.map((semester) => (
           <article key={semester.semester} className="rounded-lg border border-slate-200 bg-white p-5 shadow-panel">
             <header className="flex flex-wrap items-start justify-between gap-3">
-              <div><h3 className="font-bold text-slate-900">{t(semester.semester)} · {academicYear}</h3><p className="mt-1 text-sm text-slate-500">{t(semester.gradeLevel)} · {t(semester.sectionName)}{semester.stream ? ` · ${t(semester.stream)}` : ''}</p></div>
+              <div><h3 className="font-bold text-slate-900">{formatAcademicPeriodEc(academicYear, t(semester.semester))}</h3><p className="mt-1 text-sm text-slate-500">{t(semester.gradeLevel)} · {t(semester.sectionName)}{semester.stream ? ` · ${t(semester.stream)}` : ''}</p></div>
               <div className="text-right text-sm"><p>{t('Average')}: <strong>{Number(semester.average).toFixed(2)}%</strong></p><p>{t('Section rank')}: <strong>{semester.sectionRank}</strong></p><p>{t('Failed subjects')}: <strong>{semester.promotionStatus ? semester.failedSubjectCount : '—'}</strong></p><p>{t('Promotion status')}: <strong>{t(semester.promotionStatus || '—')}</strong></p></div>
             </header>
             {(semester.approval?.approvalContext || semester.approval?.delegatedByName) && <p className="mt-2 text-xs text-slate-500">

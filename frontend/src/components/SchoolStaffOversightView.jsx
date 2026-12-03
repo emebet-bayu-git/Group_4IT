@@ -6,6 +6,7 @@ import Button from './ui/Button.jsx'
 import Modal from './ui/Modal.jsx'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import ResetPasswordInput from './ResetPasswordInput.jsx'
 
 const emptyStaff = { id: null, name: '', email: '', role: 'Teacher', department: '', subjects: '', isActive: true }
 const inputClass = 'mt-1 h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100'
@@ -15,6 +16,8 @@ const staffRoles = [
   { value: 'Principal', label: 'Principal (እርዕሰ መምህር)' },
   { value: 'Vice Principal', label: 'Vice Principal (ምክትል እርዕሰ መምህር)' },
   { value: 'Supervisor', label: 'Supervisor' },
+  { value: 'Attendance Officer', label: 'Attendance Officer' },
+  { value: 'Homeroom Teacher', label: 'Homeroom Teacher' },
 ]
 const roleLabel = (role, t) => t(role)
 
@@ -60,6 +63,23 @@ export default function SchoolStaffOversightView() {
       await loadStaff()
     } catch (requestError) {
       toast.error(t(requestError.response?.data?.message || 'Unable to unlock this account.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const resetStaffPassword = async (member, password) => {
+    setBusy(true)
+    try {
+      await axios.patch(`/api/school-admin/users/${member.id}/password`, { password }, { headers: tokenHeaders() })
+      setStaff((current) => current.map((item) => item.id === member.id
+        ? { ...item, failedLoginAttempts: 0, lockedUntil: null }
+        : item))
+      toast.success(t('Password reset successfully.'))
+      return true
+    } catch (requestError) {
+      toast.error(t(requestError.response?.data?.message || 'Unable to reset this password.'))
+      return false
     } finally {
       setBusy(false)
     }
@@ -161,6 +181,7 @@ export default function SchoolStaffOversightView() {
                   {Number(member.failedLoginAttempts) > 0 && <span className="mt-1 block text-xs text-amber-700">{t('Failed sign-in attempts: {count}', { count: member.failedLoginAttempts })}</span>}
                 </td>
                 <td className="px-5 py-4"><div className="flex justify-end gap-1">
+                  <ResetPasswordInput user={member} busy={busy} onReset={(password) => resetStaffPassword(member, password)} />
                   {(Number(member.failedLoginAttempts) > 0 || member.lockedUntil) && <button type="button" disabled={busy} onClick={() => unlockStaff(member)} title={t('Unlock')} className="rounded-md border border-amber-200 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-50 disabled:opacity-50">{t('Unlock')}</button>}
                   <button type="button" disabled={busy} onClick={() => viewDetails(member)} title={t('View staff details')} aria-label={t('View {name}', { name: member.name })} className="rounded-md p-2 text-slate-500 hover:bg-primary-50 hover:text-primary-700 disabled:opacity-50"><Eye className="h-4 w-4" /></button>
                   <button type="button" disabled={busy} onClick={() => openEdit(member)} title={t('Edit staff member')} aria-label={t('Edit {name}', { name: member.name })} className="rounded-md p-2 text-slate-500 hover:bg-warning-50 hover:text-warning-700 disabled:opacity-50"><Pencil className="h-4 w-4" /></button>

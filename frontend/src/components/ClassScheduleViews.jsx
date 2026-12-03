@@ -5,6 +5,7 @@ import { toast } from 'react-hot-toast'
 import { toastApiError } from '../utils/toast.jsx'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import { formatAcademicPeriodEc, formatAcademicYearEc } from '../utils/academicYearFormat.js'
 
 const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 const periods = [1, 2, 3, 4, 5, 6, 7, 8]
@@ -275,7 +276,7 @@ export function ClassScheduleManagementView() {
   }
 
   const title = sectionTitle(section)
-  const subtitle = `${options?.academicYears?.find((year) => String(year.id) === academicYearId)?.name || ''} · ${options?.terms?.find((term) => String(term.id) === termId)?.name || ''}`
+  const subtitle = formatAcademicPeriodEc(options?.academicYears?.find((year) => String(year.id) === academicYearId)?.name, options?.terms?.find((term) => String(term.id) === termId)?.name)
 
   return (
     <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-panel md:p-6">
@@ -295,7 +296,7 @@ export function ClassScheduleManagementView() {
         <div className="grid gap-3 sm:grid-cols-4">
           <label className="text-sm font-medium text-slate-700">{t('Academic year')}
             <span className={`${inputClass} flex items-center bg-slate-50 text-slate-700`}>
-              {options?.academicYears?.find((year) => String(year.id) === academicYearId)?.name
+              {formatAcademicYearEc(options?.academicYears?.find((year) => String(year.id) === academicYearId)?.name)
                 || t(loading ? 'Loading academic period…' : 'No active academic period')}
             </span>
           </label>
@@ -449,7 +450,7 @@ export function ClassScheduleApprovalView() {
     }
   }
 
-  const subtitle = `${options?.academicYears?.find((year) => String(year.id) === academicYearId)?.name || ''} · ${options?.terms?.find((term) => String(term.id) === termId)?.name || ''}`
+  const subtitle = formatAcademicPeriodEc(options?.academicYears?.find((year) => String(year.id) === academicYearId)?.name, options?.terms?.find((term) => String(term.id) === termId)?.name)
   const gradeLevels = [...new Set(schedules.map((schedule) => schedule.section.gradeLevel))]
   const sectionsForGrade = schedules.filter((schedule) => !gradeLevel || schedule.section.gradeLevel === gradeLevel)
   const visibleSchedules = sectionsForGrade.filter((schedule) => (
@@ -472,7 +473,7 @@ export function ClassScheduleApprovalView() {
         <div className="grid gap-3 sm:grid-cols-4">
           <label className="text-sm font-medium text-slate-700">{t('Academic year')}
             <select className={inputClass} value={academicYearId} onChange={(event) => void loadApprovals(event.target.value)}>
-              {(options?.academicYears || []).map((year) => <option value={year.id} key={year.id}>{year.name}</option>)}
+              {(options?.academicYears || []).map((year) => <option value={year.id} key={year.id}>{formatAcademicYearEc(year.name)}</option>)}
             </select>
           </label>
           <label className="text-sm font-medium text-slate-700">{t('Semester')}
@@ -600,7 +601,7 @@ export function MyClassScheduleView({ role }) {
     }
     return [...groups.values()]
   }, [entries])
-  const subtitle = `${data?.academicYear || ''} · ${data?.semester || ''}`
+  const subtitle = formatAcademicPeriodEc(data?.academicYear, data?.semester)
   const gradeLevels = [...new Set(entries.map((entry) => entry.gradeLevel).filter(Boolean))]
   const filteredSections = [...new Map(entries
     .filter((entry) => !gradeLevel || entry.gradeLevel === gradeLevel)
@@ -632,7 +633,7 @@ export function MyClassScheduleView({ role }) {
         <div className="mb-4 grid gap-3 sm:grid-cols-4">
           <label className="text-sm font-medium text-slate-700">{t('Academic year')}
             <select className={inputClass} value={academicYearId} onChange={(event) => void loadSchedule(event.target.value)}>
-              {(options?.academicYears || []).map((year) => <option value={year.id} key={year.id}>{year.name}</option>)}
+              {(options?.academicYears || []).map((year) => <option value={year.id} key={year.id}>{formatAcademicYearEc(year.name)}</option>)}
             </select>
           </label>
           <label className="text-sm font-medium text-slate-700">{t('Semester')}
