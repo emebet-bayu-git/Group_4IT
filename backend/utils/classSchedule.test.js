@@ -62,6 +62,7 @@ test('teacher slot conflicts are isolated by school, academic year, and semester
     academicYearId: 12,
     termId: 5,
     sectionId: 31,
+    shift: 'Morning',
     dayOfWeek: 'Wednesday',
     periodNumber: 3,
     teacherId: 20,
@@ -70,9 +71,11 @@ test('teacher slot conflicts are isolated by school, academic year, and semester
   const otherSemester = { ...sameSlotOtherSection, termId: 6 }
   const otherYear = { ...sameSlotOtherSection, academicYearId: 13 }
   const otherSchool = { ...sameSlotOtherSection, schoolId: 3 }
+  const otherShift = { ...sameSlotOtherSection, shift: 'Afternoon' }
 
   assert.equal(findClassScheduleTeacherConflict([candidate], [sameSlotOtherSection])?.conflict.sectionId, 32)
-  assert.equal(findClassScheduleTeacherConflict([candidate], [otherSemester, otherYear, otherSchool]), null)
+  assert.equal(findClassScheduleTeacherConflict([candidate], [otherShift]), null)
+  assert.equal(findClassScheduleTeacherConflict([candidate], [otherSemester, otherYear, otherSchool, otherShift]), null)
 })
 
 test('publishing requires an authorized role and at least one schedule period', () => {

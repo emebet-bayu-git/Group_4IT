@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import bcrypt from 'bcryptjs'
 import { pool } from '../config/db.js'
 import { DEFAULT_TEMPORARY_PASSWORD } from '../utils/accountDefaults.js'
-import { getEffectiveRoles } from '../utils/effectiveRoles.js'
+import { getAssignedRoles } from '../utils/effectiveRoles.js'
 import { isValidMarkPair, parseMark } from '../utils/markValidation.js'
 import { getCurrentYearSectionAssignments, isSameSectionAssignment } from '../utils/currentYearSectionAssignments.js'
 import { getActiveSections } from './academicVicePrincipalController.js'
@@ -219,10 +219,10 @@ async function getAssignedSectionUnitLeader(executor, section, schoolId, period)
 async function getTeacherContext(user, request = null) {
   const userId = user.id
   if (!validId(userId)) return null
-  const effectiveRoles = Array.isArray(user.effectiveRoles)
-    ? user.effectiveRoles
-    : await getEffectiveRoles({ id: userId })
-  if (!effectiveRoles.includes('Teacher') && !effectiveRoles.includes('Unit Leader')) return null
+  const assignedRoles = Array.isArray(user.assignedRoles)
+    ? user.assignedRoles
+    : await getAssignedRoles({ id: userId })
+  if (!assignedRoles.includes('Teacher') && !assignedRoles.includes('Unit Leader')) return null
   const [[teacher]] = await pool.execute(
     `SELECT school_id AS schoolId
      FROM users
@@ -238,7 +238,7 @@ async function getTeacherContext(user, request = null) {
   return {
     schoolId: teacher.schoolId,
     role,
-    hasTeacherRole: effectiveRoles.includes('Teacher'),
+    hasTeacherRole: assignedRoles.includes('Teacher'),
     period: period ? { ...period, semester: formatSemesterName(period.semester) } : null,
   }
 }

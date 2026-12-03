@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { pool } from '../config/db.js'
 import { DEFAULT_TEMPORARY_PASSWORD } from '../utils/accountDefaults.js'
 import { recordActivity } from '../utils/activityLog.js'
+import { getAssignedRolesFromRows } from '../utils/effectiveRoles.js'
 import { normalizeRole } from '../../shared/roles.js'
 
 const directory = path.dirname(fileURLToPath(import.meta.url))
@@ -308,6 +309,7 @@ export async function listUsers(req, res, next) {
       }
       ;[rows] = await pool.execute(
         `SELECT u.id, u.full_name AS name, u.email, u.role,
+                u.previous_role AS previousRole,
                 u.grade_level AS gradeLevel,
                 u.is_active AS isActive, u.failed_login_attempts AS failedLoginAttempts,
                 u.locked_until AS lockedUntil, u.created_at AS createdAt,
@@ -338,17 +340,8 @@ export async function listUsers(req, res, next) {
       const [roleRows] = await pool.execute(
         `SELECT assignedRole.user_id AS userId, assignedRole.role
          FROM user_roles assignedRole
-         JOIN users account ON account.id = assignedRole.user_id
          WHERE assignedRole.is_active = TRUE
-           AND assignedRole.user_id IN (${placeholders})
-           AND NOT (
-             account.previous_role IS NOT NULL
-             AND assignedRole.role COLLATE utf8mb4_unicode_ci
-               = account.previous_role COLLATE utf8mb4_unicode_ci
-             AND assignedRole.role COLLATE utf8mb4_unicode_ci
-               <> account.role COLLATE utf8mb4_unicode_ci
-             AND assignedRole.assigned_by IS NULL
-           )`,
+           AND assignedRole.user_id IN (${placeholders})`,
         rows.map(({ id }) => id)
       )
       const rolesByUser = new Map()
@@ -359,7 +352,11 @@ export async function listUsers(req, res, next) {
       }
       return res.json(rows.map((user) => ({
         ...user,
-        assignedRoles: [...new Set([user.role, ...(rolesByUser.get(Number(user.id)) || [])].filter(Boolean))],
+        assignedRoles: getAssignedRolesFromRows(
+          user.role,
+          user.previousRole,
+          rolesByUser.get(Number(user.id)) || []
+        ),
       })))
     }
     res.json(rows)
@@ -421,6 +418,106 @@ export async function listSchoolAdmins(_req, res, next) {
   } catch (error) {
     console.error('Unable to list School Admin accounts:', { code: error.code, message: error.message })
     return next(error)
+  }
+}
+
+export async function deleteSchoolAdmin(req, res, next) {
+  const id = Number(req.params.id)
+  if (!Number.isSafeInteger(id) || id < 1) {
+    return res.status(400).json({ message: 'Provide a valid user ID.' })
+  }
+  if (id === Number(req.user.id)) {
+    return res.status(403).json({ message: 'You cannot delete your own account.' })
+  }
+
+  let connection
+  let transactionStarted = false
+  try {
+    connection = await pool.getConnection()
+    await connection.beginTransaction()
+    transactionStarted = true
+
+    const [targets] = await connection.execute(
+      'SELECT id, full_name AS name, role, school_id AS schoolId FROM users WHERE id = ? FOR UPDATE',
+      [id]
+    )
+    if (!targets.length) {
+      await connection.rollback()
+      transactionStarted = false
+      return res.status(404).json({ message: 'User not found.' })
+    }
+
+    const target = targets[0]
+    const targetRole = normalizeRole(target.role)
+    if (targetRole === 'Super Admin') {
+      await connection.rollback()
+      transactionStarted = false
+      return res.status(403).json({ message: 'Super Admin accounts cannot be deleted.' })
+    }
+    if (targetRole !== 'School Admin') {
+      await connection.rollback()
+      transactionStarted = false
+      return res.status(403).json({ message: 'Only School Admin accounts can be deleted here.' })
+    }
+
+    const [references] = await connection.execute(
+      `SELECT key_column.TABLE_NAME AS tableName, key_column.COLUMN_NAME AS columnName,
+              column_info.IS_NULLABLE AS isNullable, constraint_info.DELETE_RULE AS deleteRule
+       FROM information_schema.KEY_COLUMN_USAGE key_column
+       JOIN information_schema.REFERENTIAL_CONSTRAINTS constraint_info
+         ON constraint_info.CONSTRAINT_SCHEMA = key_column.CONSTRAINT_SCHEMA
+        AND constraint_info.TABLE_NAME = key_column.TABLE_NAME
+        AND constraint_info.CONSTRAINT_NAME = key_column.CONSTRAINT_NAME
+       JOIN information_schema.COLUMNS column_info
+         ON column_info.TABLE_SCHEMA = key_column.TABLE_SCHEMA
+        AND column_info.TABLE_NAME = key_column.TABLE_NAME
+        AND column_info.COLUMN_NAME = key_column.COLUMN_NAME
+       WHERE key_column.CONSTRAINT_SCHEMA = DATABASE()
+         AND key_column.REFERENCED_TABLE_NAME = 'users'
+         AND key_column.REFERENCED_COLUMN_NAME = 'id'`
+    )
+
+    for (const reference of references) {
+      const tableName = `\`${String(reference.tableName).replaceAll('`', '``')}\``
+      const columnName = `\`${String(reference.columnName).replaceAll('`', '``')}\``
+      if (String(reference.isNullable).toUpperCase() === 'YES') {
+        await connection.execute(
+          `UPDATE ${tableName} SET ${columnName} = NULL WHERE ${columnName} = ?`,
+          [id]
+        )
+      } else if (String(reference.deleteRule).toUpperCase() !== 'CASCADE') {
+        await connection.execute(
+          `UPDATE ${tableName} SET ${columnName} = ? WHERE ${columnName} = ?`,
+          [req.user.id, id]
+        )
+      }
+    }
+
+    await connection.execute('DELETE FROM school_admin_assignments WHERE user_id = ?', [id])
+    await recordActivity(connection, req, {
+      action: 'user.deleted',
+      module: 'users',
+      details: { userId: id, targetName: target.name, targetRole: target.role, schoolId: target.schoolId },
+    })
+    const [result] = await connection.execute(
+      `DELETE FROM users
+       WHERE id = ? AND role COLLATE utf8mb4_unicode_ci = 'School Admin' COLLATE utf8mb4_unicode_ci`,
+      [id]
+    )
+    if (!result.affectedRows) {
+      await connection.rollback()
+      transactionStarted = false
+      return res.status(404).json({ message: 'School Admin account not found.' })
+    }
+
+    await connection.commit()
+    transactionStarted = false
+    return res.json({ message: 'School Admin account deleted.' })
+  } catch (error) {
+    if (transactionStarted) await connection.rollback()
+    return next(error)
+  } finally {
+    if (connection) connection.release()
   }
 }
 

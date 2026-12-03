@@ -6,9 +6,12 @@ import { toastApiError } from '../utils/toast.jsx'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 import { formatAcademicPeriodEc, formatAcademicYearEc } from '../utils/academicYearFormat.js'
+import {
+  CLASS_SCHEDULE_SHIFTS,
+  getClassSchedulePeriodSlots,
+} from '../../../shared/classScheduleTime.js'
 
 const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
-const periods = [1, 2, 3, 4, 5, 6, 7, 8]
 const inputClass = 'mt-1 h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100'
 const authConfig = () => ({ headers: { Authorization: `Bearer ${readSessionToken()}` } })
 
@@ -23,8 +26,12 @@ function entryAt(entries, dayOfWeek, periodNumber) {
   ))
 }
 
-function PrintableSchedule({ title, subtitle, entries, sections = null }) {
-  const grouped = sections || [{ id: 'class', title, entries }]
+function PrintableSchedule({ title, subtitle, entries, sections = null, shift = 'Morning' }) {
+  const { t } = useTranslation()
+  const grouped = (sections || [{ id: 'class', title, entries, shift }]).map((group) => ({
+    ...group,
+    slots: getClassSchedulePeriodSlots({ shift: group.shift || shift }),
+  }))
   return (
     <div className="class-schedule-print">
       {grouped.map((group) => (
@@ -32,19 +39,33 @@ function PrintableSchedule({ title, subtitle, entries, sections = null }) {
           <header>
             <h1>{group.title || title}</h1>
             <p>{subtitle}</p>
+            <p>{t(group.shift || shift)} {t('Shift')}</p>
           </header>
           <table>
             <thead>
-              <tr><th>Day</th>{periods.map((period) => <th key={period}>Period {period}</th>)}</tr>
+              <tr>
+                <th>Day</th>
+                {group.slots.map((slot) => (
+                  <th
+                    className={slot.type === 'break' ? 'class-schedule-break-cell' : ''}
+                    key={slot.type === 'break' ? 'break' : slot.periodNumber}
+                  >
+                    {slot.label}<br />{slot.timeRange}
+                  </th>
+                ))}
+              </tr>
             </thead>
             <tbody>
               {days.map((day) => (
                 <tr key={day}>
                   <th>{day}</th>
-                  {periods.map((period) => {
-                    const item = entryAt(group.entries, day, period)
+                  {group.slots.map((slot) => {
+                    if (slot.type === 'break') {
+                      return <td className="class-schedule-break-cell" key="break" aria-label={`${slot.label}, ${slot.timeRange}`} />
+                    }
+                    const item = entryAt(group.entries, day, slot.periodNumber)
                     return (
-                      <td key={period}>
+                      <td key={slot.periodNumber}>
                         {item ? <><strong>{item.subjectName}</strong><br />{item.teacherName}{item.sectionName ? <><br />{item.gradeLevel} {item.sectionName}</> : null}</> : ''}
                       </td>
                     )
@@ -59,24 +80,38 @@ function PrintableSchedule({ title, subtitle, entries, sections = null }) {
   )
 }
 
-function ScheduleGrid({ entries, onChoose, readOnly = false }) {
+function ScheduleGrid({ entries, onChoose, readOnly = false, shift = 'Morning' }) {
+  const scheduleSlots = getClassSchedulePeriodSlots({ shift })
   return (
     <div className="overflow-x-auto">
       <table className="min-w-[960px] w-full border-collapse text-left text-xs">
         <thead>
           <tr className="bg-slate-100">
             <th className="border border-slate-200 p-2">Day</th>
-            {periods.map((period) => <th className="border border-slate-200 p-2" key={period}>Period {period}</th>)}
+            {scheduleSlots.map((slot) => slot.type === 'break' ? (
+              <th className="class-schedule-break-cell border border-slate-200 bg-amber-50 p-2 text-[10px] text-amber-900" key="break">
+                <span className="block font-semibold">{slot.label}</span>
+                <span className="mt-1 block font-normal">{slot.timeRange}</span>
+              </th>
+            ) : (
+              <th className="border border-slate-200 p-2" key={slot.periodNumber}>
+                <span className="block">{slot.label}</span>
+                <span className="mt-1 block text-[10px] font-normal text-slate-600">{slot.timeRange}</span>
+              </th>
+            ))}
           </tr>
         </thead>
         <tbody>
           {days.map((day) => (
             <tr key={day}>
               <th className="whitespace-nowrap border border-slate-200 bg-slate-50 p-2">{day}</th>
-              {periods.map((period) => {
-                const item = entryAt(entries, day, period)
+              {scheduleSlots.map((slot) => {
+                if (slot.type === 'break') {
+                  return <td className="class-schedule-break-cell border border-slate-200 bg-amber-50 p-1" key="break" aria-label={`${slot.label}, ${slot.timeRange}`} />
+                }
+                const item = entryAt(entries, day, slot.periodNumber)
                 return (
-                  <td className="h-20 min-w-24 border border-slate-200 p-1 align-top" key={period}>
+                  <td className="h-20 min-w-24 border border-slate-200 p-1 align-top" key={slot.periodNumber}>
                     {readOnly ? (
                       item ? (
                         <div className="rounded bg-primary-50 p-2 text-slate-800">
@@ -90,9 +125,9 @@ function ScheduleGrid({ entries, onChoose, readOnly = false }) {
                       <button
                         type="button"
                         disabled={readOnly}
-                        onClick={() => onChoose(day, period, item)}
+                        onClick={() => onChoose(day, slot.periodNumber, item)}
                         className="h-full min-h-16 w-full rounded p-1 text-left hover:bg-primary-50 focus:outline-none focus:ring-2 focus:ring-primary-300"
-                        aria-label={`${day}, period ${period}${item ? `: ${item.subjectName}` : ': add subject'}`}
+                        aria-label={`${day}, period ${slot.periodNumber}${item ? `: ${item.subjectName}` : ': add subject'}`}
                       >
                         {item
                           ? <><span className="block font-semibold text-slate-900">{item.subjectName}</span><span className="block text-slate-600">{item.teacherName}</span></>
@@ -118,6 +153,7 @@ export function ClassScheduleManagementView() {
   const [gradeLevel, setGradeLevel] = useState('')
   const [sectionId, setSectionId] = useState('')
   const [schedule, setSchedule] = useState(null)
+  const [shift, setShift] = useState('Morning')
   const [entries, setEntries] = useState([])
   const [formSlot, setFormSlot] = useState(null)
   const [subjectId, setSubjectId] = useState('')
@@ -125,7 +161,11 @@ export function ClassScheduleManagementView() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
 
-  const loadWorkspace = async (year = '', term = '', section = '', selectedGrade = null) => {
+  const loadWorkspace = async (year = '', term = '', section = '', selectedGrade = null, selectedShift = shift) => {
+    setSchedule(null)
+    setEntries([])
+    setFormSlot(null)
+    setShift(selectedShift)
     setLoading(true)
     try {
       const params = {}
@@ -146,6 +186,7 @@ export function ClassScheduleManagementView() {
       setGradeLevel(selectedGrade ?? (nextOptions.sections?.find((item) => String(item.id) === nextSection)?.gradeLevel || ''))
       if (!nextSection) {
         setSchedule(null)
+        setShift(selectedShift)
         setEntries([])
         return
       }
@@ -155,9 +196,11 @@ export function ClassScheduleManagementView() {
           academicYearId: nextYear,
           termId: nextTerm,
           sectionId: nextSection,
+          shift: selectedShift,
         },
       })
       setSchedule(data.schedule)
+      setShift(data.schedule?.shift || selectedShift)
       setEntries(data.entries || [])
       setFormSlot(null)
     } catch (error) {
@@ -165,6 +208,7 @@ export function ClassScheduleManagementView() {
       setOptions(null)
       setEntries([])
       setSchedule(null)
+      setShift(selectedShift)
     } finally {
       setLoading(false)
     }
@@ -236,10 +280,11 @@ export function ClassScheduleManagementView() {
     try {
       const { data } = await axios.put(
         `/api/class-schedules/sections/${sectionId}`,
-        { academicYearId: Number(academicYearId), termId: Number(termId), entries },
+        { academicYearId: Number(academicYearId), termId: Number(termId), shift, entries },
         authConfig(),
       )
       setSchedule(data.schedule)
+      setShift(data.schedule?.shift || shift)
       setEntries(data.entries || [])
       toast.success(t(data.message || 'Draft schedule saved.'))
     } catch (error) {
@@ -255,7 +300,7 @@ export function ClassScheduleManagementView() {
     try {
       const { data: saved } = await axios.put(
         `/api/class-schedules/sections/${sectionId}`,
-        { academicYearId: Number(academicYearId), termId: Number(termId), entries },
+        { academicYearId: Number(academicYearId), termId: Number(termId), shift, entries },
         authConfig(),
       )
       const scheduleId = saved.schedule?.scheduleId
@@ -266,6 +311,7 @@ export function ClassScheduleManagementView() {
         authConfig(),
       )
       setSchedule({ ...saved.schedule, status: published.status })
+      setShift(saved.schedule?.shift || shift)
       setEntries(saved.entries || [])
       toast.success(t(published.message || 'Schedule published.'))
     } catch (error) {
@@ -293,7 +339,7 @@ export function ClassScheduleManagementView() {
         </header>
 
         <p className="mb-2 text-sm font-semibold text-slate-700">{t('Current active period')}</p>
-        <div className="grid gap-3 sm:grid-cols-4">
+        <div className="grid gap-3 sm:grid-cols-5">
           <label className="text-sm font-medium text-slate-700">{t('Academic year')}
             <span className={`${inputClass} flex items-center bg-slate-50 text-slate-700`}>
               {formatAcademicYearEc(options?.academicYears?.find((year) => String(year.id) === academicYearId)?.name)
@@ -321,6 +367,15 @@ export function ClassScheduleManagementView() {
               {filteredSections.map((item) => <option value={item.id} key={item.id}>{sectionTitle(item)}</option>)}
             </select>
           </label>
+          <label className="text-sm font-medium text-slate-700">{t('Shift')}
+            <select className={inputClass} value={shift} onChange={(event) => {
+              void loadWorkspace(academicYearId, termId, sectionId, gradeLevel, event.target.value)
+            }}>
+              {CLASS_SCHEDULE_SHIFTS.map((scheduleShift) => (
+                <option value={scheduleShift} key={scheduleShift}>{t(scheduleShift)}</option>
+              ))}
+            </select>
+          </label>
         </div>
 
         {loading ? <p role="status" className="mt-5 flex items-center gap-2 text-sm text-slate-600"><LoaderCircle className="h-4 w-4 animate-spin" />{t('Loading schedule…')}</p> : null}
@@ -330,6 +385,7 @@ export function ClassScheduleManagementView() {
               <div>
                 <h2 className="font-semibold text-slate-900">{title}</h2>
                 <p className="text-sm text-slate-600">{subtitle}</p>
+                <p className="text-sm text-slate-600">{t(shift)} {t('Shift')}</p>
               </div>
               <span className={`rounded-full px-3 py-1 text-xs font-semibold ${isPublished ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
                 {t(schedule?.status || 'Draft')}
@@ -339,7 +395,7 @@ export function ClassScheduleManagementView() {
               <p className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{t('Assign subjects and teachers to this section before building its schedule.')}</p>
             ) : null}
             <div className="mt-4">
-              <ScheduleGrid entries={entries} onChoose={chooseSlot} readOnly={isPublished} />
+              <ScheduleGrid entries={entries} onChoose={chooseSlot} readOnly={isPublished} shift={shift} />
             </div>
             {formSlot && !isPublished ? (
               <form className="mt-4 grid gap-3 rounded-lg border border-primary-200 bg-primary-50 p-4 sm:grid-cols-4" onSubmit={saveSlot}>
@@ -371,7 +427,7 @@ export function ClassScheduleManagementView() {
               </form>
             ) : null}
             {isPublished ? (
-              <p className="mt-3 text-sm text-slate-600">{t('This timetable is published. A Principal must return it to Draft before it can be edited.')}</p>
+              <p className="mt-3 text-sm text-slate-600">{t('Published schedule assignments are locked. Ask the Principal to return this shift to Draft before changing assignments.')}</p>
             ) : (
               <div className="mt-4 flex justify-end">
                 <button type="button" onClick={() => void saveDraft()} disabled={saving || !sectionId} className="inline-flex items-center gap-2 rounded-md border border-primary-800 px-4 py-2 text-sm font-semibold text-primary-800 disabled:opacity-50">
@@ -388,7 +444,7 @@ export function ClassScheduleManagementView() {
           </>
         ) : null}
       </div>
-      <PrintableSchedule title={title || t('Class Schedule')} subtitle={subtitle} entries={entries} />
+      <PrintableSchedule title={title || t('Class Schedule')} subtitle={subtitle} entries={entries} shift={shift} />
     </section>
   )
 }
@@ -506,6 +562,7 @@ export function ClassScheduleApprovalView() {
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h2 className="font-semibold text-slate-900">{sectionTitle(schedule.section)}</h2>
+                  <p className="mt-1 text-sm text-slate-600">{t(schedule.shift || 'Morning')} {t('Shift')}</p>
                   <span className={`mt-1 inline-block rounded-full px-2.5 py-1 text-xs font-semibold ${schedule.status === 'Published' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>{t(schedule.status)}</span>
                 </div>
                 <button
@@ -521,7 +578,7 @@ export function ClassScheduleApprovalView() {
                 <p className="mt-2 text-right text-xs text-slate-500">{t('Only schedules for the active academic year and semester can be published.')}</p>
               ) : null}
               <div className="mt-3">
-                <ScheduleGrid entries={schedule.entries} readOnly />
+                <ScheduleGrid entries={schedule.entries} readOnly shift={schedule.shift || 'Morning'} />
               </div>
             </article>
           ))}
@@ -534,6 +591,7 @@ export function ClassScheduleApprovalView() {
           id: schedule.scheduleId,
           title: sectionTitle(schedule.section),
           entries: schedule.entries,
+          shift: schedule.shift || 'Morning',
         }))}
       />
     </section>
@@ -589,11 +647,15 @@ export function MyClassScheduleView({ role }) {
   const groupedSections = useMemo(() => {
     const groups = new Map()
     for (const entry of entries) {
-      const key = String(entry.sectionId)
+      const sectionId = String(entry.sectionId)
+      const shift = entry.shift || 'Morning'
+      const key = `${sectionId}:${shift}`
       if (!groups.has(key)) {
         groups.set(key, {
           id: key,
+          sectionId,
           title: sectionTitle(entry),
+          shift,
           entries: [],
         })
       }
@@ -611,10 +673,16 @@ export function MyClassScheduleView({ role }) {
     && (!sectionId || String(entry.sectionId) === sectionId)
   ))
   const visibleGroupedSections = groupedSections.filter((group) => (
-    visibleEntries.some((entry) => String(entry.sectionId) === group.id)
+    visibleEntries.some((entry) => (
+      String(entry.sectionId) === group.sectionId
+      && (entry.shift || 'Morning') === group.shift
+    ))
   )).map((group) => ({
     ...group,
-    entries: visibleEntries.filter((entry) => String(entry.sectionId) === group.id),
+    entries: visibleEntries.filter((entry) => (
+      String(entry.sectionId) === group.sectionId
+      && (entry.shift || 'Morning') === group.shift
+    )),
   }))
 
   return (
@@ -661,8 +729,9 @@ export function MyClassScheduleView({ role }) {
         {!loading && !visibleEntries.length ? <p className="rounded-md bg-slate-50 p-4 text-sm text-slate-600">{t(data?.message || 'No schedule periods are available for this academic period.')}</p> : null}
         {!loading ? visibleGroupedSections.map((group) => (
           <article key={group.id} className="mb-5 rounded-lg border border-slate-200 p-3">
-            <h2 className="mb-3 font-semibold text-slate-900">{group.title}</h2>
-            <ScheduleGrid entries={group.entries} readOnly />
+            <h2 className="font-semibold text-slate-900">{group.title}</h2>
+            <p className="mb-3 text-sm text-slate-600">{t(group.shift)} {t('Shift')}</p>
+            <ScheduleGrid entries={group.entries} readOnly shift={group.shift} />
           </article>
         )) : null}
       </div>

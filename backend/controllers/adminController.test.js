@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import bcrypt from 'bcryptjs'
 import { pool } from '../config/db.js'
-import { resetSchoolAdminUserPassword } from './adminController.js'
+import { deleteSchoolAdmin, listUsers, resetSchoolAdminUserPassword } from './adminController.js'
 
 function createResponse() {
   return {
@@ -50,6 +50,129 @@ function mockPasswordReset(t, target) {
   t.mock.method(pool, 'getConnection', async () => connection)
   return statements
 }
+
+test('School Admin user listing does not expose a base Teacher role without assigned classes', async (t) => {
+  t.mock.method(pool, 'execute', async (sql) => {
+    if (sql.includes('SELECT school_id FROM users WHERE id = ?')) return [[{ school_id: 41 }]]
+    if (sql.includes('FROM users u WHERE u.school_id = ?')) {
+      return [[{
+        id: 64,
+        name: 'Tiru Demeke',
+        role: 'Teacher',
+        previousRole: null,
+        isActive: true,
+        assignedClassCount: 0,
+      }]]
+    }
+    if (sql.includes('FROM user_roles assignedRole')) {
+      return [[
+        { userId: 64, role: 'Teacher' },
+        { userId: 64, role: 'Vice Principal' },
+      ]]
+    }
+    assert.fail(`Unexpected user listing query: ${sql}`)
+  })
+  const res = createResponse()
+
+  await listUsers({ user: { id: 8, role: 'School Admin' } }, res, (error) => { throw error })
+
+  assert.deepEqual(res.body[0].assignedRoles, ['Vice Principal'])
+  assert.equal(res.body[0].assignedClassCount, 0)
+})
+
+test('Super Admin can delete a School Admin without deleting school records', async (t) => {
+  const statements = []
+  const connection = {
+    beginTransaction: async () => statements.push({ type: 'begin' }),
+    commit: async () => statements.push({ type: 'commit' }),
+    rollback: async () => statements.push({ type: 'rollback' }),
+    release: () => {},
+    execute: async (sql, parameters) => {
+      statements.push({ sql, parameters })
+      if (sql.includes('FROM users WHERE id = ? FOR UPDATE')) {
+        return [[{ id: 64, name: 'School Admin', role: 'School Admin', schoolId: 41 }]]
+      }
+      if (sql.includes('information_schema.KEY_COLUMN_USAGE')) {
+        return [[
+          { tableName: 'school_admin_assignments', columnName: 'user_id', isNullable: 'NO', deleteRule: 'CASCADE' },
+          { tableName: 'student_attendance', columnName: 'created_by', isNullable: 'NO', deleteRule: 'RESTRICT' },
+          { tableName: 'schools', columnName: 'created_by', isNullable: 'YES', deleteRule: 'SET NULL' },
+        ]]
+      }
+      if (sql.includes('INSERT INTO activity_logs')) return [{ affectedRows: 1 }]
+      if (sql.includes('DELETE FROM users')) return [{ affectedRows: 1 }]
+      if (sql.includes('DELETE FROM school_admin_assignments') || sql.includes('UPDATE ')) {
+        return [{ affectedRows: 1 }]
+      }
+      assert.fail(`Unexpected connection query: ${sql}`)
+    },
+  }
+  t.mock.method(pool, 'getConnection', async () => connection)
+  const req = {
+    params: { id: '64' },
+    user: { id: 1, role: 'Super Admin', name: 'System Admin' },
+    ip: '127.0.0.1',
+  }
+  const res = createResponse()
+
+  await deleteSchoolAdmin(req, res, (error) => { throw error })
+
+  assert.equal(res.statusCode, 200)
+  assert.match(res.body.message, /deleted/)
+  assert.ok(statements.some(({ sql }) => sql?.includes('DELETE FROM school_admin_assignments WHERE user_id = ?')))
+  assert.ok(statements.some(({ sql, parameters }) => sql?.includes('UPDATE `student_attendance` SET `created_by` = ?')
+    && parameters[0] === req.user.id && parameters[1] === 64))
+  assert.ok(statements.some(({ sql, parameters }) => sql?.includes('UPDATE `schools` SET `created_by` = NULL')
+    && parameters[0] === 64))
+  assert.ok(statements.some(({ sql }) => sql?.includes('DELETE FROM users')))
+  assert.equal(statements.some(({ sql }) => sql?.includes('DELETE FROM schools') || sql?.includes('DELETE FROM student_attendance')), false)
+  assert.ok(statements.some(({ sql, parameters }) => sql?.includes('INSERT INTO activity_logs')
+    && parameters[4] === 'user.deleted'))
+  assert.ok(statements.some(({ type }) => type === 'commit'))
+  assert.equal(statements.some(({ type }) => type === 'rollback'), false)
+})
+
+test('School Admin deletion rejects Super Admin accounts', async (t) => {
+  const statements = []
+  const connection = {
+    beginTransaction: async () => {},
+    commit: async () => {},
+    rollback: async () => statements.push('rollback'),
+    release: () => {},
+    execute: async (sql) => {
+      statements.push(sql)
+      if (sql.includes('FROM users WHERE id = ? FOR UPDATE')) {
+        return [[{ id: 64, name: 'Root', role: 'Super Admin', schoolId: null }]]
+      }
+      assert.fail(`Unexpected connection query: ${sql}`)
+    },
+  }
+  t.mock.method(pool, 'getConnection', async () => connection)
+  const res = createResponse()
+
+  await deleteSchoolAdmin({
+    params: { id: '64' },
+    user: { id: 1, role: 'Super Admin' },
+  }, res, (error) => { throw error })
+
+  assert.equal(res.statusCode, 403)
+  assert.match(res.body.message, /Super Admin accounts cannot be deleted/)
+  assert.ok(statements.includes('rollback'))
+  assert.equal(statements.some((sql) => sql.includes('DELETE FROM users')), false)
+})
+
+test('School Admin deletion rejects the current admin without opening a transaction', async (t) => {
+  t.mock.method(pool, 'getConnection', async () => assert.fail('Should not open a database connection'))
+  const res = createResponse()
+
+  await deleteSchoolAdmin({
+    params: { id: '1' },
+    user: { id: 1, role: 'Super Admin' },
+  }, res, (error) => { throw error })
+
+  assert.equal(res.statusCode, 403)
+  assert.match(res.body.message, /cannot delete your own account/)
+})
 
 for (const target of [
   { id: 64, role: 'Vice Principal', email: 'vp@example.test' },

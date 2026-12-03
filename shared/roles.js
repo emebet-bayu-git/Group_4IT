@@ -17,3 +17,7 @@ export function normalizeRole(role) {
   const normalizedName = role.trim().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').toLowerCase()
   return roleNames.get(normalizedName) || null
 }
+
+export function hasMultipleAssignedRoles(assignedRoles) {
+  return Array.isArray(assignedRoles) && assignedRoles.length > 1
+}

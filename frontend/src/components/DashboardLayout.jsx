@@ -6,7 +6,7 @@ import { toast } from 'react-hot-toast'
 import { useSchoolProfile } from './SchoolIdentity.jsx'
 import { useAcademicContext } from '../contexts/AcademicContext.jsx'
 import { readSessionToken } from '../pages/LoginPage.jsx'
-import { normalizeRole } from '../../../shared/roles.js'
+import { hasMultipleAssignedRoles, normalizeRole } from '../../../shared/roles.js'
 import {
   Bell,
   BadgeCheck,
@@ -140,15 +140,18 @@ export default function DashboardLayout({
   const [menuOpen, setMenuOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
   const [roleSwitching, setRoleSwitching] = useState(false)
-  const [periodEffectiveRoles, setPeriodEffectiveRoles] = useState(null)
+  const [periodAssignedRoles, setPeriodAssignedRoles] = useState(null)
   const school = useSchoolProfile()
   const { period: activeAcademicPeriod, loading: academicPeriodLoading, error: academicPeriodError } = useAcademicContext()
   const { t } = useTranslation()
   const schoolName = activeAcademicPeriod?.schoolName || school.school_name || t('Amhara Region Secondary School')
-  const role = normalizeRole(user.role || user.systemRole) || user.role || user.systemRole
-  const effectiveRoles = !academicPeriodLoading && activeAcademicPeriod?.academicYearId
-    ? periodEffectiveRoles || []
-    : []
+  const sessionRole = normalizeRole(user.role || user.systemRole) || user.role || user.systemRole
+  const assignedRoles = [...new Set(
+    (periodAssignedRoles ?? (Array.isArray(user.assignedRoles) ? user.assignedRoles : []))
+      .map(normalizeRole)
+      .filter(Boolean)
+  )]
+  const role = assignedRoles.includes(sessionRole) ? sessionRole : assignedRoles[0] || sessionRole
   const userName = user.name || user.identifier || role
   const canEditProfile = ['Super Admin', 'School Admin', 'Registrar', 'Teacher', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader'].includes(role)
   const seenTaskIds = new Set()
@@ -167,12 +170,12 @@ export default function DashboardLayout({
   useEffect(() => {
     if (academicPeriodLoading) return undefined
     if (!activeAcademicPeriod?.academicYearId) {
-      setPeriodEffectiveRoles(null)
+      setPeriodAssignedRoles(null)
       return undefined
     }
 
     let active = true
-    setPeriodEffectiveRoles(null)
+    setPeriodAssignedRoles(null)
     const headers = {
       Authorization: `Bearer ${readSessionToken()}`,
       'X-Academic-Year-Id': String(activeAcademicPeriod.academicYearId),
@@ -181,22 +184,22 @@ export default function DashboardLayout({
         : {}),
     }
     axios.get('/api/auth/me', { headers }).then(async ({ data }) => {
-      const roles = Array.isArray(data?.effectiveRoles)
-        ? [...new Set(data.effectiveRoles.map(normalizeRole).filter(Boolean))]
+      const roles = Array.isArray(data?.assignedRoles)
+        ? [...new Set(data.assignedRoles.map(normalizeRole).filter(Boolean))]
         : []
-      if (!Array.isArray(data?.effectiveRoles)
-        || data.effectiveRoles.some((assignedRole) => !normalizeRole(assignedRole))
+      if (!Array.isArray(data?.assignedRoles)
+        || data.assignedRoles.some((assignedRole) => !normalizeRole(assignedRole))
         || !roles.length) {
-        throw new Error('Invalid period-specific role assignments.')
+        throw new Error('Invalid assigned roles response.')
       }
       if (!active) return
-      setPeriodEffectiveRoles(roles)
-      if (!roles.includes(role) && onRoleChange) {
-        await onRoleChange(roles[0], activeAcademicPeriod)
+      setPeriodAssignedRoles(roles)
+      if (!roles.includes(sessionRole) && onRoleChange) {
+        await onRoleChange(roles[0], activeAcademicPeriod, roles)
       }
     }).catch((error) => {
       if (!active) return
-      setPeriodEffectiveRoles([])
+      setPeriodAssignedRoles(null)
       toast.error(t(error.response?.data?.message || error.message || 'Unable to verify roles for the selected academic period.'), {
         id: 'period-specific-role-load',
       })
@@ -207,7 +210,7 @@ export default function DashboardLayout({
     activeAcademicPeriod?.academicYearId,
     activeAcademicPeriod?.semesterId,
     onRoleChange,
-    role,
+    sessionRole,
     t,
   ])
 
@@ -261,16 +264,20 @@ export default function DashboardLayout({
           <div className="flex items-center gap-1 sm:gap-3">
             <button className="relative rounded-md p-2 text-emerald-50 hover:bg-emerald-800" aria-label={t('Notifications')}><Bell className="h-5 w-5" /><span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-danger-500 ring-2 ring-emerald-700" /></button>
             <LanguageSwitcher />
-            {effectiveRoles.length > 1 ? <select
+            {hasMultipleAssignedRoles(assignedRoles) ? <select
               aria-label={t('Switch workspace role')}
               value={role}
               disabled={roleSwitching}
               onChange={async (event) => {
                 const nextRole = event.target.value
-                if (!onRoleChange || nextRole === role) return
+                if (!onRoleChange || nextRole === sessionRole) return
+                if (!assignedRoles.includes(normalizeRole(nextRole))) {
+                  toast.error(t('You cannot switch to a role that is not assigned to your account.'))
+                  return
+                }
                 setRoleSwitching(true)
                 try {
-                  await onRoleChange(nextRole, activeAcademicPeriod)
+                  await onRoleChange(nextRole, activeAcademicPeriod, assignedRoles)
                 } catch (error) {
                   toast.error(t(error.response?.data?.message || error.message || 'Unable to switch workspace role.'))
                 } finally {
@@ -279,9 +286,9 @@ export default function DashboardLayout({
               }}
               className="max-w-36 rounded-md border border-emerald-500 bg-emerald-800 px-2 py-1.5 text-xs font-semibold text-white outline-none disabled:opacity-60 sm:max-w-44 sm:text-sm"
             >
-              {effectiveRoles.map((effectiveRole) => <option key={effectiveRole} value={effectiveRole} className="text-slate-900">{t(effectiveRole)}</option>)}
+              {assignedRoles.map((assignedRole) => <option key={assignedRole} value={assignedRole} className="text-slate-900">{t(assignedRole)}</option>)}
             </select> : <span className="whitespace-nowrap rounded-md px-2 py-1 text-xs font-semibold text-emerald-50 sm:text-sm">
-              {t(effectiveRoles[0] || role)}
+              {t(role)}
             </span>}
             <div className="relative"><button type="button" onClick={() => setMenuOpen(!menuOpen)} className="flex items-center gap-2 rounded-md p-1.5 hover:bg-emerald-800" aria-label={t('Open account menu')} aria-expanded={menuOpen}><div className="grid h-8 w-8 place-items-center overflow-hidden rounded-full bg-white text-xs font-bold text-emerald-800">{user.avatarPath ? <img src={user.avatarPath} alt="" className="h-full w-full object-cover" /> : initials}</div><ChevronDown className="hidden h-4 w-4 text-emerald-100 sm:block" /></button>{menuOpen && <div className="absolute right-0 mt-2 w-56 rounded-md border border-slate-200 bg-white p-1.5 text-slate-900 shadow-panel"><div className="px-3 py-2"><p className="truncate text-sm font-semibold">{userName}</p><p className="text-xs text-slate-500">{t(role)}</p></div>{canEditProfile && <button type="button" onClick={() => { setMenuOpen(false); setProfileOpen(true) }} className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-100"><UserRound className="h-4 w-4" />{t('My Profile')}</button>}</div>}</div>
             <button onClick={onLogout} className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm font-semibold text-white hover:bg-emerald-800" aria-label={t('Log out')}><LogOut className="h-4 w-4" /><span className="hidden sm:inline">{t('Logout')}</span></button>

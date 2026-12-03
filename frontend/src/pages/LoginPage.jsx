@@ -16,7 +16,7 @@ export function updateSessionToken(token) {
   storage.setItem('sims_auth_token', token)
 }
 
-export function updateSessionRole(role, effectiveRoles, hasActingPrincipalAuthority) {
+export function updateSessionRole(role, assignedRoles, hasActingPrincipalAuthority) {
   const storage = localStorage.getItem('sims_auth_token') ? localStorage : sessionStorage
   const savedUser = storage.getItem('sims_auth_user')
   if (!savedUser) return
@@ -25,8 +25,7 @@ export function updateSessionRole(role, effectiveRoles, hasActingPrincipalAuthor
     ...user,
     role: normalizeRole(role),
     systemRole: normalizeRole(role),
-    effectiveRoles: Array.isArray(effectiveRoles) ? normalizeRoles(effectiveRoles) : [],
-    assignedRoles: Array.isArray(effectiveRoles) ? normalizeRoles(effectiveRoles) : [],
+    assignedRoles: Array.isArray(assignedRoles) ? normalizeRoles(assignedRoles) : [],
     hasActingPrincipalAuthority: typeof hasActingPrincipalAuthority === 'boolean'
       ? hasActingPrincipalAuthority : Boolean(user.hasActingPrincipalAuthority),
   }))
@@ -89,7 +88,6 @@ export function readSessionUser() {
         return {
           role,
           systemRole: normalizeRole(user.systemRole) || role,
-          effectiveRoles: [],
           assignedRoles: [],
           name: typeof user.name === 'string' ? user.name : '',
           identifier: typeof user.identifier === 'string' ? user.identifier : '',
@@ -108,11 +106,11 @@ export function readSessionUser() {
 export function storeSessionToken(token, rememberMe, user) {
   if (!token) return
   const role = normalizeRole(user?.role)
-  const effectiveRoles = Array.isArray(user?.effectiveRoles) ? normalizeRoles(user.effectiveRoles) : []
+  const assignedRoles = Array.isArray(user?.assignedRoles) ? normalizeRoles(user.assignedRoles) : []
   if (!user || !role
-    || !Array.isArray(user.effectiveRoles)
-    || user.effectiveRoles.some((assignedRole) => !normalizeRole(assignedRole))
-    || !effectiveRoles.includes(role)) {
+    || !Array.isArray(user.assignedRoles)
+    || user.assignedRoles.some((assignedRole) => !normalizeRole(assignedRole))
+    || !assignedRoles.includes(role)) {
     throw new Error('Invalid authentication role assignment.')
   }
   const storage = rememberMe ? localStorage : sessionStorage
@@ -123,8 +121,7 @@ export function storeSessionToken(token, rememberMe, user) {
   storage.setItem('sims_auth_user', JSON.stringify({
     role,
     systemRole: normalizeRole(user.systemRole) || role,
-    effectiveRoles,
-    assignedRoles: effectiveRoles,
+    assignedRoles,
     name: user.name || user.identifier || '',
     identifier: user.identifier || '',
     avatarPath: user.avatarPath || '',
@@ -172,19 +169,19 @@ export default function LoginPage({ onLogin, onBack }) {
         rememberMe: form.remember,
       })
       const role = normalizeRole(result?.role)
-      const effectiveRoles = Array.isArray(result?.effectiveRoles)
-        ? normalizeRoles(result.effectiveRoles)
+      const assignedRoles = Array.isArray(result?.assignedRoles)
+        ? normalizeRoles(result.assignedRoles)
         : []
       if (!result?.token || !role
-        || !Array.isArray(result.effectiveRoles)
-        || result.effectiveRoles.some((assignedRole) => !normalizeRole(assignedRole))
-        || !effectiveRoles.includes(role)) {
+        || !Array.isArray(result.assignedRoles)
+        || result.assignedRoles.some((assignedRole) => !normalizeRole(assignedRole))
+        || !assignedRoles.includes(role)) {
         throw new Error(t('Invalid authentication response.'))
       }
       storeSessionToken(result.token, form.remember, {
         role,
         systemRole: normalizeRole(result.systemRole) || role,
-        effectiveRoles,
+        assignedRoles,
         name: result.name || identifier,
         identifier: result.identifier || identifier,
         avatarPath: result.avatarPath || '',

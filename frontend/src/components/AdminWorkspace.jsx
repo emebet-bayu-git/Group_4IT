@@ -569,6 +569,15 @@ export default function AdminWorkspace({ activeTask, user }) {
                       <button disabled={busy} onClick={() => doAction(() => request('patch', `/users/${user.id}`, { isActive: !user.isActive }), 'Account status updated.')} className="rounded border border-slate-300 px-2 py-1.5 text-xs font-semibold">{t(user.isActive ? 'Disable' : 'Enable')}</button>
                       {(Number(user.failedLoginAttempts) > 0 || user.lockedUntil) && <button disabled={busy} onClick={() => doAction(() => request('post', `/users/${user.id}/unlock`), 'Account unlocked.')} className="rounded border border-slate-300 px-2 py-1.5 text-xs font-semibold">{t('Unlock')}</button>}
                       <ResetPasswordInput user={user} busy={busy} onReset={(password) => doAction(() => request('post', `/users/${user.id}/reset-password`, { password }), 'Password reset and account unlocked.')} />
+                      {normalizeRole(user.role) === 'School Admin' && <button
+                        disabled={busy}
+                        onClick={() => {
+                          if (window.confirm(t('Delete School Admin {name}? This removes the account, but keeps the school and its records.', { name: user.name }))) {
+                            doAction(() => request('delete', `/users/${user.id}`), 'School Admin account deleted.')
+                          }
+                        }}
+                        className="rounded border border-red-300 px-2 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50"
+                      >{t('Delete')}</button>}
                     </>}
                 </td>
               </tr>

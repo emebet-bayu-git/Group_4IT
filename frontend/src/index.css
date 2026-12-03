@@ -119,6 +119,10 @@
     vertical-align: middle;
     overflow-wrap: anywhere;
   }
+  .class-schedule-print-page .class-schedule-break-cell {
+    background: #fff7ed !important;
+    color: #9a3412 !important;
+  }
   .class-schedule-print-page th:first-child { width: 20mm; }
   .class-schedule-print-page thead th { height: auto; }
   .staff-attendance-print {

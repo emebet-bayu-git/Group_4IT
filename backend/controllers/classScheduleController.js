@@ -1,6 +1,7 @@
 import { pool } from '../config/db.js'
 import { getSchoolId } from './academicVicePrincipalController.js'
 import { getActiveAcademicPeriod, normalizeSemesterNumber } from '../utils/activeAcademicPeriod.js'
+import { CLASS_SCHEDULE_SHIFTS } from '../../shared/classScheduleTime.js'
 import {
   buildClassScheduleViewerScope,
   findClassScheduleTeacherConflict,
@@ -137,16 +138,16 @@ async function loadSectionAssignments(executor, schoolId, yearId, sectionId) {
   }))
 }
 
-async function loadSectionSchedule(executor, schoolId, year, term, sectionId) {
+async function loadSectionSchedule(executor, schoolId, year, term, sectionId, shift = 'Morning') {
   const [[schedule]] = await executor.execute(
-    `SELECT id AS scheduleId, status, created_by AS createdBy,
+    `SELECT id AS scheduleId, shift, status, created_by AS createdBy,
             updated_by AS updatedBy, published_by AS publishedBy,
             published_at AS publishedAt
      FROM class_schedules
      WHERE school_id = ? AND academic_year_id = ?
-       AND academic_term_id = ? AND section_id = ?
+       AND academic_term_id = ? AND section_id = ? AND shift = ?
      LIMIT 1`,
-    [schoolId, year.id, term.id, sectionId]
+    [schoolId, year.id, term.id, sectionId, shift]
   )
   if (!schedule) return { schedule: null, entries: [] }
 
@@ -168,7 +169,11 @@ async function loadSectionSchedule(executor, schoolId, year, term, sectionId) {
     [schedule.scheduleId, schoolId, year.id, term.id, sectionId]
   )
   return {
-    schedule: { ...schedule, scheduleId: Number(schedule.scheduleId) },
+    schedule: {
+      ...schedule,
+      scheduleId: Number(schedule.scheduleId),
+      shift: CLASS_SCHEDULE_SHIFTS.includes(schedule.shift) ? schedule.shift : 'Morning',
+    },
     entries: entries.map((entry) => ({
       ...entry,
       id: Number(entry.id),
@@ -185,6 +190,7 @@ async function findTeacherScheduleConflict(executor, {
   termId,
   sectionId,
   scheduleId,
+  shift = 'Morning',
   entries,
 }) {
   if (!entries.length) return null
@@ -199,6 +205,7 @@ async function findTeacherScheduleConflict(executor, {
             entry.academic_year_id AS academicYearId,
             entry.academic_term_id AS termId,
             entry.section_id AS sectionId,
+            schedule.shift AS shift,
             entry.teacher_id AS teacherId,
             entry.day_of_week AS dayOfWeek,
             entry.period_number AS periodNumber,
@@ -214,13 +221,14 @@ async function findTeacherScheduleConflict(executor, {
      JOIN users teacher ON teacher.id = entry.teacher_id
        AND teacher.school_id = entry.school_id
      WHERE entry.school_id = ? AND entry.academic_year_id = ?
-       AND entry.academic_term_id = ? AND schedule.id <> ?
+       AND entry.academic_term_id = ? AND schedule.shift = ? AND schedule.id <> ?
        AND (${conflictPredicates})
      LIMIT 1`,
     [
       schoolId,
       academicYearId,
       termId,
+      shift,
       Number(scheduleId ?? 0),
       ...conflictParameters,
     ]
@@ -232,6 +240,7 @@ async function findTeacherScheduleConflict(executor, {
       academicYearId,
       termId,
       sectionId,
+      shift,
     })),
     conflicts
   )
@@ -249,8 +258,12 @@ export async function copySemesterOneScheduleIfMissing(database, {
   term,
   section,
   userId,
+  shift = 'Morning',
 }) {
   if (normalizeSemesterNumber(term.name) !== 2) return
+  if (!CLASS_SCHEDULE_SHIFTS.includes(shift)) {
+    throw makeError('Choose Morning or Afternoon for the class schedule shift.')
+  }
 
   let connection
   try {
@@ -260,9 +273,9 @@ export async function copySemesterOneScheduleIfMissing(database, {
       `SELECT id
        FROM class_schedules
        WHERE school_id = ? AND academic_year_id = ?
-         AND academic_term_id = ? AND section_id = ?
+         AND academic_term_id = ? AND section_id = ? AND shift = ?
        LIMIT 1 FOR UPDATE`,
-      [schoolId, year.id, term.id, section.id]
+      [schoolId, year.id, term.id, section.id, shift]
     )
     if (existingSchedule) {
       await connection.commit()
@@ -283,12 +296,12 @@ export async function copySemesterOneScheduleIfMissing(database, {
     }
 
     const [[sourceSchedule]] = await connection.execute(
-      `SELECT id
+      `SELECT id, shift
        FROM class_schedules
        WHERE school_id = ? AND academic_year_id = ?
-         AND academic_term_id = ? AND section_id = ?
+         AND academic_term_id = ? AND section_id = ? AND shift = ?
        LIMIT 1`,
-      [schoolId, year.id, semesterOne.id, section.id]
+      [schoolId, year.id, semesterOne.id, section.id, shift]
     )
     if (!sourceSchedule) {
       await connection.commit()
@@ -319,6 +332,7 @@ export async function copySemesterOneScheduleIfMissing(database, {
       academicYearId: year.id,
       termId: term.id,
       sectionId: section.id,
+      shift,
       entries: validation.entries,
     })
     if (conflictingSchedule) {
@@ -327,20 +341,20 @@ export async function copySemesterOneScheduleIfMissing(database, {
 
     const [insertResult] = await connection.execute(
       `INSERT INTO class_schedules
-         (school_id, academic_year_id, academic_term_id, section_id, status, created_by, updated_by)
-       VALUES (?, ?, ?, ?, 'Draft', ?, ?)`,
-      [schoolId, year.id, term.id, section.id, userId, userId]
+         (school_id, academic_year_id, academic_term_id, section_id, shift, status, created_by, updated_by)
+       VALUES (?, ?, ?, ?, ?, 'Draft', ?, ?)`,
+      [schoolId, year.id, term.id, section.id, shift, userId, userId]
     )
     const scheduleId = Number(insertResult.insertId)
     for (const entry of validation.entries) {
       await connection.execute(
         `INSERT INTO class_schedule_entries
            (schedule_id, school_id, academic_year_id, academic_term_id, section_id,
-            day_of_week, period_number, subject_id, teacher_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            day_of_week, period_number, shift, subject_id, teacher_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           scheduleId, schoolId, year.id, term.id, section.id,
-          entry.dayOfWeek, entry.periodNumber, entry.subjectId, entry.teacherId,
+          entry.dayOfWeek, entry.periodNumber, shift, entry.subjectId, entry.teacherId,
         ]
       )
     }
@@ -352,7 +366,7 @@ export async function copySemesterOneScheduleIfMissing(database, {
       connection = null
     }
     if (error.code === 'ER_DUP_ENTRY') {
-      const currentSchedule = await loadSectionSchedule(database, schoolId, year, term, section.id)
+      const currentSchedule = await loadSectionSchedule(database, schoolId, year, term, section.id, shift)
       if (currentSchedule.schedule) return
       throw makeError('A teacher or section is already booked for one of these schedule slots.', 409)
     }
@@ -404,6 +418,10 @@ export async function getClassScheduleOptions(req, res, next) {
 export async function getManagedClassSchedule(req, res, next) {
   try {
     const schoolId = await getUserSchoolId(req)
+    const shift = req.query.shift ?? 'Morning'
+    if (!CLASS_SCHEDULE_SHIFTS.includes(shift)) {
+      throw makeError('Choose Morning or Afternoon for the class schedule shift.')
+    }
     const context = await loadAcademicOptions(pool, schoolId, req.query)
     requireActiveBuilderPeriod(context)
     if (!isValidId(req.query.sectionId)) throw makeError('Choose a section to view its schedule.')
@@ -416,8 +434,9 @@ export async function getManagedClassSchedule(req, res, next) {
       term: context.term,
       section,
       userId: req.user.id,
+      shift,
     })
-    const schedule = await loadSectionSchedule(pool, schoolId, context.year, context.term, section.id)
+    const schedule = await loadSectionSchedule(pool, schoolId, context.year, context.term, section.id, shift)
     return res.json({
       academicYear: context.year,
       semester: context.term,
@@ -436,9 +455,14 @@ export async function saveManagedClassSchedule(req, res, next) {
     const academicYearId = Number(req.body?.academicYearId)
     const termId = Number(req.body?.termId)
     const sectionId = Number(req.params.sectionId)
+    const requestedShift = req.body?.shift
     if (![academicYearId, termId, sectionId].every(isValidId)) {
       throw makeError('Choose a valid academic year, semester, and section.')
     }
+    if (requestedShift !== undefined && !CLASS_SCHEDULE_SHIFTS.includes(requestedShift)) {
+      throw makeError('Choose Morning or Afternoon for the class schedule shift.')
+    }
+    const shift = requestedShift ?? 'Morning'
     const context = await loadAcademicOptions(pool, schoolId, {
       academicYearId: String(academicYearId),
       termId: String(termId),
@@ -447,23 +471,24 @@ export async function saveManagedClassSchedule(req, res, next) {
     const sections = await loadEligibleSections(pool, schoolId, context.year, context.term)
     const section = sections.find((item) => Number(item.id) === sectionId)
     if (!section) throw makeError('The selected section is not available in this academic year.', 404)
-    const assignments = await loadSectionAssignments(pool, schoolId, academicYearId, sectionId)
-    const validation = validateClassScheduleEntries(req.body?.entries, assignments)
-    if (!validation.valid) throw makeError(validation.message)
 
     connection = await pool.getConnection()
     await connection.beginTransaction()
     const [[existing]] = await connection.execute(
-      `SELECT id, status
+      `SELECT id, status, shift
        FROM class_schedules
        WHERE school_id = ? AND academic_year_id = ?
-         AND academic_term_id = ? AND section_id = ?
+         AND academic_term_id = ? AND section_id = ? AND shift = ?
        LIMIT 1 FOR UPDATE`,
-      [schoolId, academicYearId, termId, sectionId]
+      [schoolId, academicYearId, termId, sectionId, shift]
     )
     if (existing?.status === 'Published') {
       throw makeError('Published schedules must be returned to Draft by the Principal before editing.', 409)
     }
+    const assignments = await loadSectionAssignments(connection, schoolId, academicYearId, sectionId)
+    const validation = validateClassScheduleEntries(req.body?.entries, assignments)
+    if (!validation.valid) throw makeError(validation.message)
+    const entries = validation.entries
 
     const conflictingSchedule = await findTeacherScheduleConflict(connection, {
       schoolId,
@@ -471,7 +496,8 @@ export async function saveManagedClassSchedule(req, res, next) {
       termId,
       sectionId,
       scheduleId: existing?.id,
-      entries: validation.entries,
+      shift,
+      entries,
     })
     if (conflictingSchedule) {
       throw makeError(getTeacherConflictMessage(conflictingSchedule), 409)
@@ -481,9 +507,9 @@ export async function saveManagedClassSchedule(req, res, next) {
     if (!scheduleId) {
       const [insertResult] = await connection.execute(
         `INSERT INTO class_schedules
-           (school_id, academic_year_id, academic_term_id, section_id, created_by, updated_by)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-        [schoolId, academicYearId, termId, sectionId, req.user.id, req.user.id]
+           (school_id, academic_year_id, academic_term_id, section_id, shift, created_by, updated_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [schoolId, academicYearId, termId, sectionId, shift, req.user.id, req.user.id]
       )
       scheduleId = Number(insertResult.insertId)
     } else {
@@ -497,20 +523,20 @@ export async function saveManagedClassSchedule(req, res, next) {
       'DELETE FROM class_schedule_entries WHERE schedule_id = ? AND school_id = ?',
       [scheduleId, schoolId]
     )
-    for (const entry of validation.entries) {
+    for (const entry of entries) {
       await connection.execute(
         `INSERT INTO class_schedule_entries
            (schedule_id, school_id, academic_year_id, academic_term_id, section_id,
-            day_of_week, period_number, subject_id, teacher_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            day_of_week, period_number, shift, subject_id, teacher_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           scheduleId, schoolId, academicYearId, termId, sectionId,
-          entry.dayOfWeek, entry.periodNumber, entry.subjectId, entry.teacherId,
+          entry.dayOfWeek, entry.periodNumber, shift, entry.subjectId, entry.teacherId,
         ]
       )
     }
     await connection.commit()
-    const schedule = await loadSectionSchedule(pool, schoolId, context.year, context.term, sectionId)
+    const schedule = await loadSectionSchedule(pool, schoolId, context.year, context.term, sectionId, shift)
     return res.json({
       academicYear: context.year,
       semester: context.term,
@@ -537,7 +563,7 @@ export async function getClassScheduleApprovals(req, res, next) {
     const schoolId = await getUserSchoolId(req)
     const context = await loadAcademicOptions(pool, schoolId, req.query)
     const [rows] = await pool.execute(
-      `SELECT schedule.id AS scheduleId, schedule.status,
+      `SELECT schedule.id AS scheduleId, schedule.shift, schedule.status,
               schedule.published_at AS publishedAt,
               section.id AS sectionId, section.grade_level AS gradeLevel,
               section.section_name AS sectionName, section.stream,
@@ -569,6 +595,7 @@ export async function getClassScheduleApprovals(req, res, next) {
         schedules.set(scheduleId, {
           scheduleId,
           status: row.status,
+          shift: CLASS_SCHEDULE_SHIFTS.includes(row.shift) ? row.shift : 'Morning',
           publishedAt: row.publishedAt,
           section: {
             id: Number(row.sectionId),
@@ -734,6 +761,7 @@ export async function getMyClassSchedule(req, res, next) {
     })
     const [entries] = await pool.execute(
       `SELECT entry.id, schedule.id AS scheduleId,
+              schedule.shift AS shift,
               schedule.academic_term_id AS termId,
               term.start_date AS termStartDate,
               EXISTS (
@@ -743,6 +771,7 @@ export async function getMyClassSchedule(req, res, next) {
                   AND selectedSchedule.academic_year_id = schedule.academic_year_id
                   AND selectedSchedule.academic_term_id = ?
                   AND selectedSchedule.section_id = schedule.section_id
+                  AND selectedSchedule.shift = schedule.shift
                   AND selectedSchedule.status = 'Published'
               ) AS hasSelectedSemesterSchedule,
               entry.day_of_week AS dayOfWeek,

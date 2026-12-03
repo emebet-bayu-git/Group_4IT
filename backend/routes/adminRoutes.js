@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import {
-  archiveStudent, assignStaffLeadershipRole, createDelegation, createWoredaTeacher, getDashboardStats, getHealth, getSecurityPolicy, getSetup, getSystemAccess, getSystemOverview,
+  archiveStudent, assignStaffLeadershipRole, createDelegation, createWoredaTeacher, deleteSchoolAdmin, getDashboardStats, getHealth, getSecurityPolicy, getSetup, getSystemAccess, getSystemOverview,
   createUser, deleteSchoolStaffMember, getSchoolStaffMember, getSystemStatus, listArchivedStudents, listDelegations, listGraduatedStudents, listGraduationCandidates, listSchoolAdmins, listSchoolStaff, listUsers, markStudentGraduated, purgeArchivedStudent,
   resetSchoolAdminUserPassword, resetUserPassword, revokeDelegation, saveSecurityPolicy, saveSetup, toggleSystemStatus, unlockUser, uploadSchoolAsset,
   updateSchoolStaffMember, updateUser, verifyTranscript,
@@ -213,6 +213,7 @@ router.get('/school-admins', requireSuperAdmin, listSchoolAdmins)
 router.get('/status', requireSuperAdmin, getSystemStatus)
 router.put('/toggle-status', requireSuperAdmin, toggleSystemStatus)
 router.post('/users', authorizeRoles('Super Admin', 'School Admin'), createUser)
+router.delete('/users/:id', requireSuperAdmin, deleteSchoolAdmin)
 router.get('/staff', authorizeRoles('School Admin'), listSchoolStaff)
 router.get('/staff/:id', authorizeRoles('School Admin'), getSchoolStaffMember)
 router.put('/staff/:id', authorizeRoles('School Admin'), updateSchoolStaffMember)

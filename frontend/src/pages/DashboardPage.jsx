@@ -126,7 +126,11 @@ function TaskPlaceholder({ role, task, t }) {
 export default function DashboardPage({ user, onLogout, onUserUpdated, onRoleChange }) {
   const { t } = useTranslation()
   const { period: activeAcademicPeriod } = useAcademicContext()
-  const role = normalizeRole(user.role || user.systemRole) || user.role || user.systemRole
+  const sessionRole = normalizeRole(user.role || user.systemRole) || user.role || user.systemRole
+  const assignedRoles = Array.isArray(user.assignedRoles)
+    ? [...new Set(user.assignedRoles.map(normalizeRole).filter(Boolean))]
+    : []
+  const role = assignedRoles.includes(sessionRole) ? sessionRole : assignedRoles[0] || sessionRole
   const [hasActingPrincipalAuthority, setHasActingPrincipalAuthority] = useState(false)
   const [activeTask, setActiveTask] = useState(() => getDashboardMenuItems(
     role, false

@@ -46,45 +46,44 @@ function AppContent() {
       headers: { Authorization: `Bearer ${readSessionToken()}` },
     }).then(async ({ data }) => {
       let role = normalizeRole(data.role)
-      let effectiveRoles = Array.isArray(data.effectiveRoles)
-        ? [...new Set(data.effectiveRoles.map(normalizeRole).filter(Boolean))]
+      let assignedRoles = Array.isArray(data.assignedRoles)
+        ? [...new Set(data.assignedRoles.map(normalizeRole).filter(Boolean))]
         : []
       let hasActingPrincipalAuthority = Boolean(data.hasActingPrincipalAuthority)
-      if (!Array.isArray(data.effectiveRoles)
-        || data.effectiveRoles.some((assignedRole) => !normalizeRole(assignedRole))
-        || !effectiveRoles.length) {
+      if (!Array.isArray(data.assignedRoles)
+        || data.assignedRoles.some((assignedRole) => !normalizeRole(assignedRole))
+        || !assignedRoles.length) {
         throw new Error('Invalid authenticated role assignments.')
       }
-      if (!effectiveRoles.includes(role)) {
+      if (!assignedRoles.includes(role)) {
         const { data: activation } = await axios.post('/api/auth/activate-role', {
-          role: effectiveRoles[0],
+          role: assignedRoles[0],
         }, {
           headers: { Authorization: `Bearer ${readSessionToken()}` },
         })
         role = normalizeRole(activation.role)
-        effectiveRoles = Array.isArray(activation.effectiveRoles)
-          ? [...new Set(activation.effectiveRoles.map(normalizeRole).filter(Boolean))]
+        assignedRoles = Array.isArray(activation.assignedRoles)
+          ? [...new Set(activation.assignedRoles.map(normalizeRole).filter(Boolean))]
           : []
         hasActingPrincipalAuthority = Boolean(activation.hasActingPrincipalAuthority)
         if (!activation.token
-          || !Array.isArray(activation.effectiveRoles)
-          || activation.effectiveRoles.some((assignedRole) => !normalizeRole(assignedRole))
-          || !effectiveRoles.includes(role)) {
+          || !Array.isArray(activation.assignedRoles)
+          || activation.assignedRoles.some((assignedRole) => !normalizeRole(assignedRole))
+          || !assignedRoles.includes(role)) {
           throw new Error('Invalid role activation response.')
         }
         updateSessionToken(activation.token)
       }
-      if (!role || !effectiveRoles.includes(role)) {
+      if (!role || !assignedRoles.includes(role)) {
         throw new Error('Invalid authenticated role assignments.')
       }
       if (!active) return
-      updateSessionRole(role, effectiveRoles, hasActingPrincipalAuthority)
+      updateSessionRole(role, assignedRoles, hasActingPrincipalAuthority)
       setAuthUser((current) => current && ({
         ...current,
         role,
         systemRole: role,
-        effectiveRoles,
-        assignedRoles: effectiveRoles,
+        assignedRoles,
         hasActingPrincipalAuthority,
         name: data.name || current.name,
         identifier: String(data.id || current.identifier),
@@ -114,22 +113,21 @@ function AppContent() {
       password: credentials.password,
     })
     const role = normalizeRole(data.role)
-    const effectiveRoles = Array.isArray(data.effectiveRoles)
-      ? [...new Set(data.effectiveRoles.map(normalizeRole).filter(Boolean))]
+    const assignedRoles = Array.isArray(data.assignedRoles)
+      ? [...new Set(data.assignedRoles.map(normalizeRole).filter(Boolean))]
       : []
     if (!data.token || !role) {
       throw new Error('Invalid authentication response.')
     }
-    if (!Array.isArray(data.effectiveRoles)
-      || data.effectiveRoles.some((assignedRole) => !normalizeRole(assignedRole))
-      || !effectiveRoles.includes(role)) {
+    if (!Array.isArray(data.assignedRoles)
+      || data.assignedRoles.some((assignedRole) => !normalizeRole(assignedRole))
+      || !assignedRoles.includes(role)) {
       throw new Error('Invalid authentication response.')
     }
     const user = {
       role,
       systemRole: normalizeRole(data.systemRole) || role,
-      effectiveRoles,
-      assignedRoles: effectiveRoles,
+      assignedRoles,
       hasActingPrincipalAuthority: Boolean(data.hasActingPrincipalAuthority),
       name: data.name,
       identifier: data.identifier || credentials.identifier,
@@ -141,8 +139,17 @@ function AppContent() {
     return { ...data, ...user }
   }
 
-  const changeActiveRole = async (role, period = null) => {
-    const { data } = await axios.post('/api/auth/activate-role', { role }, {
+  const changeActiveRole = async (role, period = null, availableAssignedRoles = null) => {
+    const nextRole = normalizeRole(role)
+    const assignedRoles = Array.isArray(availableAssignedRoles)
+      ? [...new Set(availableAssignedRoles.map(normalizeRole).filter(Boolean))]
+      : Array.isArray(authUser?.assignedRoles) ? authUser.assignedRoles : []
+    if (!nextRole || !assignedRoles.includes(nextRole)) {
+      throw new Error('You cannot switch to a role that is not assigned to your account.')
+    }
+    if (nextRole === normalizeRole(authUser.role)) return
+
+    const { data } = await axios.post('/api/auth/activate-role', { role: nextRole }, {
       headers: {
         Authorization: `Bearer ${readSessionToken()}`,
         ...(period?.academicYearId
@@ -154,24 +161,23 @@ function AppContent() {
       },
     })
     const activeRole = normalizeRole(data.role)
-    const effectiveRoles = Array.isArray(data.effectiveRoles)
-      ? [...new Set(data.effectiveRoles.map(normalizeRole).filter(Boolean))]
+    const responseAssignedRoles = Array.isArray(data.assignedRoles)
+      ? [...new Set(data.assignedRoles.map(normalizeRole).filter(Boolean))]
       : []
-    if (!data.token || activeRole !== normalizeRole(role)
-      || !Array.isArray(data.effectiveRoles)
-      || data.effectiveRoles.some((assignedRole) => !normalizeRole(assignedRole))
-      || !effectiveRoles.includes(activeRole)) {
+    if (!data.token || activeRole !== nextRole
+      || !Array.isArray(data.assignedRoles)
+      || data.assignedRoles.some((assignedRole) => !normalizeRole(assignedRole))
+      || !responseAssignedRoles.includes(activeRole)) {
       throw new Error('Invalid role switch response.')
     }
     updateSessionToken(data.token)
     const hasActingPrincipalAuthority = Boolean(data.hasActingPrincipalAuthority)
-    updateSessionRole(activeRole, effectiveRoles, hasActingPrincipalAuthority)
+    updateSessionRole(activeRole, responseAssignedRoles, hasActingPrincipalAuthority)
     setAuthUser((current) => ({
       ...current,
       role: activeRole,
       systemRole: activeRole,
-      effectiveRoles,
-      assignedRoles: effectiveRoles,
+      assignedRoles: responseAssignedRoles,
       hasActingPrincipalAuthority,
     }))
     setAssignedRolesVerified(true)

@@ -1,58 +1,49 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { getEffectiveRoles, normalizeRole } from './effectiveRoles.js'
+import { getAssignedRoles, getAssignedRolesFromRows, normalizeRole } from './effectiveRoles.js'
 
-test('normalizes role names and adds Teacher for the selected period assignment', async () => {
+test('normalizes and returns explicit assigned roles', async () => {
   const executor = {
-    execute: async (_query, parameters) => {
-      assert.deepEqual(parameters, [10, 16, 16, 12])
+    execute: async (query, parameters) => {
+      assert.deepEqual(parameters, [12])
+      assert.match(query, /assignedRole\.is_active = TRUE/)
       return [[
-        {
-          primaryRole: 'vice_principal',
-          previousRole: 'Teacher',
-          assignedRole: 'vice principal',
-          assignedBy: 3,
-          hasActiveTeacherAssignment: 1,
-        },
-        {
-          primaryRole: 'vice_principal',
-          previousRole: 'Teacher',
-          assignedRole: 'Teacher',
-          assignedBy: null,
-          hasActiveTeacherAssignment: 1,
-        },
+        { primaryRole: 'vice_principal', previousRole: null, role: 'vice principal' },
+        { primaryRole: 'vice_principal', previousRole: null, role: 'Teacher' },
       ]]
     },
   }
 
   assert.equal(normalizeRole('VICE_PRINCIPAL'), 'Vice Principal')
   assert.equal(normalizeRole('system_admin'), 'Super Admin')
-  assert.deepEqual(
-    await getEffectiveRoles({ id: 12 }, executor, { academicYearId: 16, termId: 10 }),
-    ['Vice Principal', 'Teacher']
-  )
+  assert.deepEqual(await getAssignedRoles({ id: 12 }, executor), ['Vice Principal', 'Teacher'])
 })
 
-test('does not expose a historical Teacher role without a selected-period assignment', async () => {
-  let query
+test('returns only the assigned leadership role for a Teacher account with no classes', async () => {
   const executor = {
-    execute: async (statement, parameters) => {
-      query = statement
-      assert.deepEqual(parameters, [11, 42, 42, 12])
-      return [[{
-        primaryRole: 'Vice Principal',
-        previousRole: 'Teacher',
-        assignedRole: 'teacher',
-        assignedBy: null,
-        hasActiveTeacherAssignment: 0,
-      }]]
+    execute: async (query, parameters) => {
+      assert.deepEqual(parameters, [12])
+      assert.doesNotMatch(query, /teacher_class_assignments|section_subject_teachers|teacher_subject_assignments/)
+      return [[
+        { primaryRole: 'Teacher', previousRole: null, role: 'Teacher' },
+        { primaryRole: 'Teacher', previousRole: null, role: 'Vice Principal' },
+      ]]
     },
   }
 
+  assert.deepEqual(await getAssignedRoles({ id: 12 }, executor), ['Vice Principal'])
+})
+
+test('does not expose a previous role left active in user_roles', () => {
   assert.deepEqual(
-    await getEffectiveRoles({ id: 12 }, executor, { academicYearId: 42, termId: 11 }),
+    getAssignedRolesFromRows('Vice Principal', 'Teacher', [
+      { role: 'Vice Principal', assignedBy: 3 },
+      { role: 'Teacher', assignedBy: 9 },
+    ]),
     ['Vice Principal']
   )
-  assert.match(query, /assignedSection\.academic_year_label/)
-  assert.match(query, /assignedSection\.academic_term_id = selectedTerm\.id/)
+})
+
+test('keeps the primary role when no separate leadership role is assigned', () => {
+  assert.deepEqual(getAssignedRolesFromRows('Teacher', null, [{ role: 'Teacher' }]), ['Teacher'])
 })

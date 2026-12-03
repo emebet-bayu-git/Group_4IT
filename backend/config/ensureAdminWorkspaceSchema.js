@@ -710,6 +710,7 @@ export async function ensureAdminWorkspaceSchema() {
     academic_year_id INT NOT NULL,
     academic_term_id INT NOT NULL,
     section_id INT NOT NULL,
+    shift ENUM('Morning', 'Afternoon') NOT NULL DEFAULT 'Morning',
     status ENUM('Draft', 'Published') NOT NULL DEFAULT 'Draft',
     created_by INT NOT NULL,
     updated_by INT NOT NULL,
@@ -717,7 +718,7 @@ export async function ensureAdminWorkspaceSchema() {
     published_at DATETIME NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    UNIQUE KEY uq_class_schedule_section_period (school_id, academic_year_id, academic_term_id, section_id),
+    UNIQUE KEY uq_class_schedule_section_period (school_id, academic_year_id, academic_term_id, section_id, shift),
     INDEX idx_class_schedule_period_status (school_id, academic_year_id, academic_term_id, status),
     CONSTRAINT fk_class_schedule_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
     CONSTRAINT fk_class_schedule_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
@@ -727,6 +728,13 @@ export async function ensureAdminWorkspaceSchema() {
     CONSTRAINT fk_class_schedule_updater FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE RESTRICT,
     CONSTRAINT fk_class_schedule_publisher FOREIGN KEY (published_by) REFERENCES users(id) ON DELETE SET NULL
   )`)
+  await ensureColumn('class_schedules', 'shift', "ENUM('Morning', 'Afternoon') NOT NULL DEFAULT 'Morning'")
+  await ensureSchoolScopedUniqueIndex(
+    'class_schedules',
+    'uq_class_schedule_section_period',
+    ['school_id', 'academic_year_id', 'academic_term_id', 'section_id', 'shift'],
+    ['school_id', 'academic_year_id', 'academic_term_id', 'section_id']
+  )
   await ensureColumn('class_schedules', 'status', "ENUM('Draft', 'Published') NOT NULL DEFAULT 'Draft'")
   await ensureColumn('class_schedules', 'published_by', 'INT NULL')
   await ensureColumn('class_schedules', 'published_at', 'DATETIME NULL')
@@ -744,11 +752,12 @@ export async function ensureAdminWorkspaceSchema() {
     section_id INT NOT NULL,
     day_of_week ENUM('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday') NOT NULL,
     period_number TINYINT UNSIGNED NOT NULL,
+    shift ENUM('Morning', 'Afternoon') NOT NULL DEFAULT 'Morning',
     subject_id INT NOT NULL,
     teacher_id INT NOT NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE KEY uq_class_schedule_section_slot (schedule_id, day_of_week, period_number),
-    UNIQUE KEY uq_class_schedule_teacher_slot (school_id, academic_year_id, academic_term_id, day_of_week, period_number, teacher_id),
+    UNIQUE KEY uq_class_schedule_teacher_slot (school_id, academic_year_id, academic_term_id, day_of_week, period_number, teacher_id, shift),
     INDEX idx_class_schedule_entry_period (school_id, academic_year_id, academic_term_id, section_id, day_of_week, period_number),
     CONSTRAINT fk_class_schedule_entry_schedule FOREIGN KEY (schedule_id) REFERENCES class_schedules(id) ON DELETE CASCADE,
     CONSTRAINT fk_class_schedule_entry_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
@@ -758,6 +767,13 @@ export async function ensureAdminWorkspaceSchema() {
     CONSTRAINT fk_class_schedule_entry_subject FOREIGN KEY (subject_id) REFERENCES school_subjects(id) ON DELETE CASCADE,
     CONSTRAINT fk_class_schedule_entry_teacher FOREIGN KEY (teacher_id) REFERENCES users(id) ON DELETE CASCADE
   )`)
+  await ensureColumn('class_schedule_entries', 'shift', "ENUM('Morning', 'Afternoon') NOT NULL DEFAULT 'Morning'")
+  await ensureSchoolScopedUniqueIndex(
+    'class_schedule_entries',
+    'uq_class_schedule_teacher_slot',
+    ['school_id', 'academic_year_id', 'academic_term_id', 'day_of_week', 'period_number', 'teacher_id', 'shift'],
+    ['school_id', 'academic_year_id', 'academic_term_id', 'day_of_week', 'period_number', 'teacher_id']
+  )
   await ensureNullableColumn('section_subject_teachers', 'teacher_id', 'INT NULL')
   await pool.query(
     `UPDATE school_grade_curriculum

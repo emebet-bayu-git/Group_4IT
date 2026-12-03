@@ -61,6 +61,7 @@ export function findClassScheduleTeacherConflict(candidateEntries, existingEntri
       && Number(existing.termId) === Number(candidate.termId)
       && Number(existing.sectionId) !== Number(candidate.sectionId)
       && Number(existing.teacherId) === Number(candidate.teacherId)
+      && (existing.shift ?? 'Morning') === (candidate.shift ?? 'Morning')
       && existing.dayOfWeek === candidate.dayOfWeek
       && Number(existing.periodNumber) === Number(candidate.periodNumber)
     ))

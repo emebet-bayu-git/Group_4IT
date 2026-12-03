@@ -2,7 +2,7 @@ import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
 import { pool } from '../config/db.js'
 import { recordActivity } from '../utils/activityLog.js'
-import { getEffectiveRoles, normalizeRole } from '../utils/effectiveRoles.js'
+import { getAssignedRoles, normalizeRole } from '../utils/effectiveRoles.js'
 import { hasActingPrincipalAuthority as checkActingPrincipalAuthority } from './resultApprovalController.js'
 
 const rolePriority = ['Super Admin', 'School Admin', 'Principal', 'Vice Principal', 'Supervisor', 'Registrar', 'Unit Leader', 'Teacher', 'Student']
@@ -116,11 +116,11 @@ export async function login(req, res, next) {
       return res.status(401).json({ message: 'Invalid email or school ID and password.' })
     }
     await pool.execute('UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?', [user.id])
-    const effectiveRoles = await getEffectiveRoles(user)
-    if (!effectiveRoles.length) {
+    const assignedRoles = await getAssignedRoles(user)
+    if (!assignedRoles.length) {
       return res.status(403).json({ message: 'This account role cannot access the SIMS dashboard.' })
     }
-    const role = getDefaultRole(effectiveRoles)
+    const role = getDefaultRole(assignedRoles)
     const hasActingPrincipalAuthority = role === 'Vice Principal'
       ? await checkActingPrincipalAuthority(pool, user.schoolId, user.id)
       : false
@@ -140,8 +140,8 @@ export async function login(req, res, next) {
       token,
       role,
       systemRole: role,
-      effectiveRoles,
-      assignedRoles: effectiveRoles,
+      effectiveRoles: assignedRoles,
+      assignedRoles,
       hasActingPrincipalAuthority,
       name: user.full_name,
       identifier: String(user.id),
@@ -155,7 +155,8 @@ export async function login(req, res, next) {
 
 export async function activateRole(req, res, next) {
   const role = normalizeRole(req.body?.role)
-  if (!role || !req.user.effectiveRoles.includes(role)) {
+  const assignedRoles = Array.isArray(req.user.assignedRoles) ? req.user.assignedRoles : []
+  if (!role || !assignedRoles.includes(role)) {
     return res.status(403).json({ message: 'You cannot switch to a role that is not assigned to your account.' })
   }
   try {
@@ -175,8 +176,8 @@ export async function activateRole(req, res, next) {
       token: createSessionToken(user, sessionTimeoutMinutes, role),
       role,
       systemRole: role,
-      effectiveRoles: req.user.effectiveRoles,
-      assignedRoles: req.user.effectiveRoles,
+      effectiveRoles: assignedRoles,
+      assignedRoles,
       hasActingPrincipalAuthority,
     })
   } catch (error) {

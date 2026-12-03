@@ -1,7 +1,6 @@
 import jwt from 'jsonwebtoken'
 import { pool } from '../config/db.js'
-import { getEffectiveRoles, normalizeRole } from '../utils/effectiveRoles.js'
-import { getAcademicPeriodHint } from '../utils/activeAcademicPeriod.js'
+import { getAssignedRoles, normalizeRole } from '../utils/effectiveRoles.js'
 
 export async function authenticateUser(req, res, next) {
   const authorization = req.get('authorization') || ''
@@ -38,19 +37,19 @@ export async function authenticateUser(req, res, next) {
       || Date.now() >= (payload.iat + Number(users[0].session_timeout_minutes) * 60) * 1000) {
       return res.status(401).json({ message: 'Your session has expired. Sign in again.' })
     }
-    const effectiveRoles = await getEffectiveRoles({ id: userId }, pool, getAcademicPeriodHint(req))
+    const assignedRoles = await getAssignedRoles({ id: userId }, pool)
     const activeRole = normalizeRole(payload.role) || normalizeRole(users[0].role)
     const canResolveRole = req.baseUrl === '/api/auth'
       && ['/me', '/activate-role'].includes(req.path)
-    if (!effectiveRoles.includes(activeRole) && !canResolveRole) {
+    if (!assignedRoles.includes(activeRole) && !canResolveRole) {
       return res.status(401).json({ message: 'Your active role is no longer assigned. Sign in again.' })
     }
     req.user = {
       id: users[0].id,
       role: activeRole,
       schoolId: users[0].schoolId,
-      effectiveRoles,
-      assignedRoles: effectiveRoles,
+      effectiveRoles: assignedRoles,
+      assignedRoles,
       name: users[0].full_name,
       mustChangePassword: Boolean(users[0].must_change_password),
     }
