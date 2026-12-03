@@ -6,7 +6,11 @@ import Button from './ui/Button.jsx'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 import { formatAcademicYearEc } from '../utils/academicYearFormat.js'
-import { calculateStudentAge, normalizeStudentBirthDetails } from '../../../shared/studentAge.js'
+import {
+  calculateStudentAge,
+  deriveStudentDateOfBirth,
+  normalizeStudentBirthDetails,
+} from '../../../shared/studentAge.js'
 import { formatEthiopianDate, parseFlexibleDate } from '../../../shared/ethiopianCalendar.js'
 
 const steps = [
@@ -50,20 +54,60 @@ function Field({ name, label, type = 'text', requiredField = true, placeholder, 
   )
 }
 
-export default function RegisterStudent({ onCancel, onComplete, student = null, allowUnassigned = false }) {
+export default function RegisterStudent({
+  onCancel,
+  onComplete,
+  student = null,
+  allowUnassigned = false,
+  transferRegistration = null,
+}) {
   const { t } = useTranslation()
-  const [step, setStep] = useState(0)
-  const [data, setData] = useState(() => student ? {
-    ...initialData,
-    ...student,
-    dob: formatEthiopianDate(student.dob || student.dateOfBirth || ''),
-    birthYear: String(student.birthYear || ''),
-    registrationDate: formatEthiopianDate(student.registrationDate || ''),
-    photoFile: null,
-    parentPhoto: null,
-  } : initialData)
+  const transferMode = Boolean(transferRegistration)
+  const transferIdentity = transferRegistration || {}
+  const transferDateOfBirth = deriveStudentDateOfBirth(
+    transferIdentity.sourceStudentDateOfBirth,
+    transferIdentity.sourceStudentBirthYear,
+    transferIdentity.sourceStudentAge
+  )
+  const transferDate = parseFlexibleDate(transferDateOfBirth || '')
+  const transferPhone = String(transferIdentity.sourceStudentPhone || '').trim()
+  const transferPhoneIsValid = transferPhone.length <= 40 && transferPhone.replace(/\D/g, '').length >= 7
+  const transferHasCompleteIdentity = Boolean(
+    transferIdentity.sourceStudentName
+    && transferIdentity.sourceStudentGender
+    && transferDateOfBirth
+  )
+  const studentDateOfBirth = deriveStudentDateOfBirth(
+    student?.dob || student?.dateOfBirth || student?.birth_date,
+    student?.birthYear,
+    student?.age
+  )
+  const studentBirthDate = parseFlexibleDate(studentDateOfBirth || '')
+  const [step, setStep] = useState(transferHasCompleteIdentity ? 1 : 0)
+  const [data, setData] = useState(() => {
+    if (transferMode) {
+      return {
+        ...initialData,
+        fullName: transferIdentity.sourceStudentName || '',
+        dob: formatEthiopianDate(transferDateOfBirth || ''),
+        birthYear: String(transferDate.ethiopianYear || transferIdentity.sourceStudentBirthYear || ''),
+        gender: transferIdentity.sourceStudentGender || '',
+        phoneNumber: transferPhoneIsValid ? transferPhone : '',
+        previousSchool: transferIdentity.sourceSchoolName || '',
+      }
+    }
+    return student ? {
+      ...initialData,
+      ...student,
+      dob: formatEthiopianDate(studentDateOfBirth || ''),
+      birthYear: String(studentBirthDate.ethiopianYear || student.birthYear || ''),
+      registrationDate: formatEthiopianDate(student.registrationDate || ''),
+      photoFile: null,
+      parentPhoto: null,
+    } : initialData
+  })
   const [touched, setTouched] = useState({})
-  const [photoPreview, setPhotoPreview] = useState(student?.photoUrl || '')
+  const [photoPreview, setPhotoPreview] = useState(student?.photoUrl || transferIdentity.sourceStudentPhotoUrl || '')
   const [parentPhotoPreview, setParentPhotoPreview] = useState(student?.parentPhotoUrl || '')
   const [saving, setSaving] = useState(false)
   const [studentId, setStudentId] = useState('')
@@ -82,6 +126,7 @@ export default function RegisterStudent({ onCancel, onComplete, student = null, 
   const touch = (field) => setTouched((current) => ({ ...current, [field]: true }))
   const age = calculateStudentAge(data.dob, data.birthYear)
   useEffect(() => {
+    if (transferMode) return undefined
     let active = true
     axios.get('/api/academic-options', {
       headers: { Authorization: `Bearer ${readSessionToken()}` },
@@ -123,7 +168,7 @@ export default function RegisterStudent({ onCancel, onComplete, student = null, 
   }, [])
   useEffect(() => {
     const refreshActiveAcademicContext = async () => {
-      if (student) return
+      if (student || transferMode) return
       try {
         const token = readSessionToken()
         const [{ data: activePeriod }, { data: options }] = await Promise.all([
@@ -154,18 +199,18 @@ export default function RegisterStudent({ onCancel, onComplete, student = null, 
       window.removeEventListener('academic-context-changed', refreshActiveAcademicContext)
       channel?.close()
     }
-  }, [student, t])
+  }, [student, transferMode, t])
   useEffect(() => {
-    if (!data.photoFile) return undefined
+    if (!data.photoFile || typeof URL.createObjectURL !== 'function') return undefined
     const previewUrl = URL.createObjectURL(data.photoFile)
     setPhotoPreview(previewUrl)
-    return () => URL.revokeObjectURL(previewUrl)
+    return () => URL.revokeObjectURL?.(previewUrl)
   }, [data.photoFile])
   useEffect(() => {
-    if (!data.parentPhoto) return undefined
+    if (!data.parentPhoto || typeof URL.createObjectURL !== 'function') return undefined
     const previewUrl = URL.createObjectURL(data.parentPhoto)
     setParentPhotoPreview(previewUrl)
-    return () => URL.revokeObjectURL(previewUrl)
+    return () => URL.revokeObjectURL?.(previewUrl)
   }, [data.parentPhoto])
   const isValid = (field) => {
     const value = data[field]?.trim?.() ?? data[field]
@@ -186,16 +231,25 @@ export default function RegisterStudent({ onCancel, onComplete, student = null, 
     2: ['grade', 'academicYear', 'registrationDate'],
   }
   const hasError = (field) => touched[field] && !isValid(field)
-  const stepValid = () => required[step].every((field) => isValid(field))
-    && (step !== 0 || (data.dob
-      ? isValid('dob') && isValid('birthYear')
-      : isValid('birthYear') && Boolean(data.birthYear)))
+  const requiredFields = transferMode
+    ? step === 0
+      ? required[0].filter((field) => field !== 'phoneNumber')
+      : required[step]
+    : required[step]
+  const stepValid = () => requiredFields.every((field) => isValid(field))
+    && (!transferMode || !data.phoneNumber || isValid('phoneNumber'))
+    && (step !== 0 || (transferMode
+      ? Boolean(data.dob) && isValid('dob')
+      : data.dob
+        ? isValid('dob') && isValid('birthYear')
+        : isValid('birthYear') && Boolean(data.birthYear)))
   const next = () => {
-    required[step].forEach(touch)
+    requiredFields.forEach(touch)
     if (step === 0) {
       touch('dob')
       touch('birthYear')
     }
+    if (transferMode && data.phoneNumber) touch('phoneNumber')
     if (stepValid()) setStep((current) => Math.min(2, current + 1))
   }
   const inputClass = (field) => `mt-1.5 h-10 w-full rounded-md border bg-white px-3 text-sm outline-none transition ${hasError(field) ? 'border-danger-500 ring-2 ring-danger-100' : touched[field] && isValid(field) ? 'border-success-500 ring-2 ring-success-100' : 'border-slate-300 focus:border-primary-500 focus:ring-2 focus:ring-primary-100'}`
@@ -204,11 +258,12 @@ export default function RegisterStudent({ onCancel, onComplete, student = null, 
     if (file && /^image\/(jpeg|png|webp)$/.test(file.type)) setField('parentPhoto', file)
   }
   const completeRegistration = async () => {
-    required[2].forEach(touch)
+    requiredFields.forEach(touch)
     if (!stepValid()) return
     setSaving(true)
     try {
       const createdStudent = await onComplete?.(data)
+      if (transferMode) return
       setStudentId(createdStudent.studentId)
       toast.success(t(student ? 'Student details updated successfully.' : 'Student registration saved successfully.'))
     } catch (error) {
@@ -234,16 +289,30 @@ export default function RegisterStudent({ onCancel, onComplete, student = null, 
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field {...fieldProps} name="fullName" label="Full name" placeholder="Student full name" />
-            <Field {...fieldProps} name="dob" label="Date of birth" requiredField={false} placeholder="DD/MM/YYYY or 1 Meskerem YYYY" />
+            <Field {...fieldProps} name="dob" label="Date of birth" requiredField={transferMode} placeholder="DD/MM/YYYY or 1 Meskerem YYYY" />
             <Field {...fieldProps} name="birthYear" label="Birth year" type="number" requiredField={false} placeholder="Birth year" />
             <Field {...fieldProps} name="age" label="Age" requiredField={false} readOnly valueOverride={age ?? ''} hint="Automatically calculated from date of birth or birth year." />
             <Field {...fieldProps} name="gender" label="Gender" options={["Female", "Male"]} />
-            <Field {...fieldProps} name="phoneNumber" label="Phone number" type="tel" placeholder="Student phone number" />
+            <Field {...fieldProps} name="phoneNumber" label="Phone number" requiredField={!transferMode} type="tel" placeholder="Student phone number" />
             <Field {...fieldProps} name="previousSchool" label="Previous school" placeholder="Previous school" />
             <Field {...fieldProps} name="email" label="Email (optional)" type="email" requiredField={false} placeholder="student@example.com" />
           </div>
         </div>}
         {!student && <p className="mt-4 rounded-md bg-slate-50 p-3 text-sm text-slate-600">{t('New student accounts receive temporary password 12345678 and must change it at first sign-in.')}</p>}
+        {transferMode && step === 1 && <div className="mb-5 flex flex-wrap items-center gap-4 rounded-md border border-primary-100 bg-primary-50 p-4">
+          <div className="grid h-20 w-20 shrink-0 place-items-center overflow-hidden rounded-md border border-slate-200 bg-white text-slate-400">
+            {photoPreview
+              ? <img src={photoPreview} alt={t('Student preview')} className="h-full w-full object-cover" />
+              : <UserRound className="h-8 w-8" />}
+          </div>
+          <div className="min-w-0 text-sm text-primary-900">
+            <p className="font-semibold">{data.fullName}</p>
+            <p className="mt-1">{t(data.gender)} · {t('Date of birth')}: {data.dob}</p>
+            {data.birthYear && <p className="mt-1">{t('Birth year')}: {data.birthYear} · {t('Age')}: {age ?? ''}</p>}
+            {data.phoneNumber && <p className="mt-1">{t('Phone number')}: {data.phoneNumber}</p>}
+            <p className="mt-1 text-xs text-primary-700">{t('Previous school')}: {transferIdentity.sourceSchoolName || ''}</p>
+          </div>
+        </div>}
         {step === 1 && <div className="grid gap-6 md:grid-cols-[180px_minmax(0,1fr)]">
           <div>
             <p className="mb-2 text-sm font-semibold text-slate-700">{t('Parent photo')}</p>
@@ -259,7 +328,7 @@ export default function RegisterStudent({ onCancel, onComplete, student = null, 
             <Field {...fieldProps} name="kebele" label="Kebele" placeholder="Kebele" />
             <Field {...fieldProps} name="houseNo" label="House number (optional)" requiredField={false} placeholder="House number" />
             <Field {...fieldProps} name="guardianName" label="Guardian name" placeholder="Parent or guardian full name" />
-            <Field {...fieldProps} name="guardianRelation" label="Guardian relation" options={["Mother", "Father", "Guardian", "Other"]} />
+            <Field {...fieldProps} name="guardianRelation" label="Guardian relation" options={["Mother", "Father", "Parent", "Uncle", "Aunt", "Sibling", "Guardian", "Other"]} />
             <Field {...fieldProps} name="guardianPhone" label="Guardian phone" type="tel" placeholder="Guardian phone number" />
             <Field {...fieldProps} name="guardianEmail" label="Guardian email (optional)" requiredField={false} type="email" placeholder="guardian@example.com" />
             <Field {...fieldProps} name="emergencyContactName" label="Emergency contact name" placeholder="Emergency contact full name" />
@@ -280,7 +349,23 @@ export default function RegisterStudent({ onCancel, onComplete, student = null, 
           <Field {...fieldProps} name="registrationDate" label="Registration date" placeholder="DD/MM/YYYY or 1 Meskerem YYYY" />
           <div className="rounded-md border border-primary-100 bg-primary-50 p-4 sm:col-span-2"><p className="text-sm font-semibold text-primary-900">{t('Registration summary')}</p><p className="mt-1 text-sm text-primary-700">{data.fullName || t('Student')} will be assigned to {data.grade || t('a grade')} · {data.section || t('Unassigned — assign a section later')} for {formatAcademicYearEc(data.academicYear)}.</p></div>
         </div>}
-      </div><div className="flex items-center justify-between border-t border-slate-200 px-5 py-4"><Button variant="secondary" disabled={saving} onClick={step === 0 ? onCancel : () => setStep((current) => current - 1)}><ChevronLeft className="h-4 w-4" />{step === 0 ? 'Cancel' : t('Previous')}</Button>{step < 2 ? <Button onClick={next}>{t('Continue')}<ChevronRight className="h-4 w-4" /></Button> : <Button variant="success" loading={saving} onClick={completeRegistration}><Check className="h-4 w-4" />{t('Complete registration')}</Button>}</div></section>
+      </div><div className="flex items-center justify-between border-t border-slate-200 px-5 py-4">
+        <Button
+          variant="secondary"
+          disabled={saving}
+          onClick={step === 0 || (transferMode && step === 1)
+            ? onCancel
+            : () => setStep((current) => current - 1)}
+        >
+          <ChevronLeft className="h-4 w-4" />
+          {step === 0 || (transferMode && step === 1) ? t('Cancel') : t('Previous')}
+        </Button>
+        {step < 2 && !(transferMode && step === 1)
+          ? <Button disabled={transferMode && !stepValid()} onClick={next}>{t('Continue')}<ChevronRight className="h-4 w-4" /></Button>
+          : <Button variant="success" disabled={transferMode && !stepValid()} loading={saving} onClick={completeRegistration}>
+            <Check className="h-4 w-4" />{t(transferMode ? 'Accept and add to transcript' : 'Complete registration')}
+          </Button>}
+      </div></section>
       </>}
     </div>
   )

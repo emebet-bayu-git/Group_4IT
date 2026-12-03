@@ -15,6 +15,7 @@ import {
   getRegistrarResultTransferStudentPeriods,
   sendRegistrarStudentResults,
   listRegistrarIncomingResultTransfers,
+  deleteRegistrarIncomingResultTransfer,
   acceptRegistrarIncomingResultTransfer,
   saveRegistrarPriorSchoolTranscriptRecord,
   deleteRegistrarPriorSchoolTranscriptRecord,
@@ -174,9 +175,9 @@ router.get('/student/academic-records', authenticateUser, authorizeRoles('Studen
 router.get('/registrar/transcripts/search', authenticateUser, authorizeRoles('Registrar'), searchRegistrarTranscriptStudents)
 router.get('/registrar/result-transfers/options', authenticateUser, authorizeRoles('Registrar'), getRegistrarResultTransferOptions)
 router.get('/registrar/result-transfers/incoming', authenticateUser, authorizeRoles('Registrar'), listRegistrarIncomingResultTransfers)
+router.delete('/registrar/result-transfers/:transferId', authenticateUser, authorizeRoles('Registrar'), deleteRegistrarIncomingResultTransfer)
 router.get('/registrar/result-transfers/students/:studentId/periods', authenticateUser, authorizeRoles('Registrar'), getRegistrarResultTransferStudentPeriods)
 router.post('/registrar/result-transfers', authenticateUser, authorizeRoles('Registrar'), sendRegistrarStudentResults)
-router.post('/registrar/result-transfers/:transferId/accept', authenticateUser, authorizeRoles('Registrar'), acceptRegistrarIncomingResultTransfer)
 router.get('/registrar/academic-records/:studentId', authenticateUser, authorizeRoles('Registrar'), getRegistrarStudentAcademicRecords)
 router.put('/registrar/academic-records/:studentId/prior-records', authenticateUser, authorizeRoles('Registrar'), priorTranscriptUpload.single('attachment'), saveRegistrarPriorSchoolTranscriptRecord)
 router.delete('/registrar/academic-records/:studentId/prior-records/:recordId', authenticateUser, authorizeRoles('Registrar'), deleteRegistrarPriorSchoolTranscriptRecord)
@@ -242,6 +243,7 @@ const attachStudentPhotos = (req, _res, next) => {
   req.parentPhotoFile = req.files?.parent_photo?.[0] || req.files?.parentPhoto?.[0] || null
   next()
 }
+router.post('/registrar/result-transfers/:transferId/accept', authenticateUser, authorizeRoles('Registrar'), studentPhotoFields, attachStudentPhotos, acceptRegistrarIncomingResultTransfer)
 router.post('/students', authenticateUser, authorizeRoles('Registrar'), studentPhotoFields, attachStudentPhotos, registerStudent)
 router.get('/students/:id', authenticateUser, authorizeRoles('School Admin', 'Registrar'), getStudent)
 router.put('/students/:id', authenticateUser, authorizeRoles('Registrar'), studentPhotoFields, attachStudentPhotos, updateStudent)

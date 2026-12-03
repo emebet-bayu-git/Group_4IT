@@ -50,6 +50,7 @@ export default function RegistrarResultsView({ reportCardsMode = false }) {
   const [submissions, setSubmissions] = useState([])
   const [academicYears, setAcademicYears] = useState([])
   const [selectedId, setSelectedId] = useState('')
+  const [selectedStatus, setSelectedStatus] = useState('pending')
   const [selectedYearId, setSelectedYearId] = useState('')
   const [selectedTermId, setSelectedTermId] = useState('')
   const [selectedGrade, setSelectedGrade] = useState('')
@@ -74,7 +75,12 @@ export default function RegistrarResultsView({ reportCardsMode = false }) {
     ? submissions.filter((submission) => (
       ['approved_by_principal', 'published'].includes(String(submission.status || '').toLowerCase())
     ))
-    : submissions
+    : submissions.filter((submission) => (
+      selectedStatus === 'all'
+      || (selectedStatus === 'archived'
+        ? String(submission.status || '').toLowerCase() === 'published'
+        : String(submission.status || '').toLowerCase() !== 'published')
+    ))
   const yearSubmissions = availableSubmissions.filter((submission) => (
     !selectedYearId
     || normalizeAcademicYear(submission.academicYear) === normalizeAcademicYear(selectedYearId)
@@ -96,10 +102,16 @@ export default function RegistrarResultsView({ reportCardsMode = false }) {
   const filteredSubmissions = gradeSubmissions.filter((submission) => (
     !selectedSectionId || String(submission.sectionId) === selectedSectionId
   ))
-  const selectedSubmission = filteredSubmissions.find((submission) => String(submission.id) === selectedId)
-    || filteredSubmissions[0]
-  const detailsAreCurrent = String(details?.submission?.id || '') === String(selectedSubmission?.id || '')
   const normalizedStudentSearch = studentSearch.trim().toLocaleLowerCase()
+  const hasReportCardFilter = Boolean(
+    selectedYearId || selectedTermId || selectedGrade || selectedSectionId
+    || selectedStudentId || normalizedStudentSearch
+  )
+  const selectedSubmission = reportCardsMode && !hasReportCardFilter
+    ? null
+    : filteredSubmissions.find((submission) => String(submission.id) === selectedId)
+      || filteredSubmissions[0]
+  const detailsAreCurrent = String(details?.submission?.id || '') === String(selectedSubmission?.id || '')
   const visibleStudents = detailStudents.filter((student) => (
     (!selectedStudentId || String(student.id) === selectedStudentId)
     && (!normalizedStudentSearch || [
@@ -163,6 +175,7 @@ export default function RegistrarResultsView({ reportCardsMode = false }) {
   }
 
   useEffect(() => {
+    setSelectedStatus('pending')
     setSelectedYearId('')
     setSelectedTermId('')
     setSelectedGrade('')
@@ -292,7 +305,7 @@ export default function RegistrarResultsView({ reportCardsMode = false }) {
       {loading ? <p role="status" className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-500">{t('Loading submitted results…')}</p>
         : !availableSubmissions.length && !academicYears.length ? <p className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">{t(reportCardsMode ? 'No approved or archived report cards match these filters.' : 'No section results have been submitted.')}</p>
           : <div className="space-y-4">
-            <div className="grid gap-3 rounded-lg border border-slate-200 bg-white p-4 shadow-panel sm:grid-cols-2 lg:grid-cols-5">
+            <div className={`grid gap-3 rounded-lg border border-slate-200 bg-white p-4 shadow-panel sm:grid-cols-2 ${reportCardsMode ? 'lg:grid-cols-5' : 'lg:grid-cols-6'}`}>
               <label className="block text-sm font-medium text-slate-700">{t('Academic Year')}
                 <select value={selectedYearId} onChange={(event) => {
                   setSelectedYearId(event.target.value)
@@ -352,8 +365,25 @@ export default function RegistrarResultsView({ reportCardsMode = false }) {
                   setSelectedStudentId('')
                 }} disabled={!detailsAreCurrent || !detailStudents.length} className="mt-2 block h-10 w-full rounded-md border border-slate-300 bg-white px-2 text-sm disabled:bg-slate-100" />
               </label>
+              {!reportCardsMode && <label className="block text-sm font-medium text-slate-700">{t('Status')}
+                <select
+                  aria-label={t('Status')}
+                  value={selectedStatus}
+                  onChange={(event) => {
+                    setSelectedStatus(event.target.value)
+                    setSelectedId('')
+                  }}
+                  className="mt-1 block h-10 w-full rounded-md border border-slate-300 bg-white px-2 text-sm"
+                >
+                  <option value="pending">{t('Pending')}</option>
+                  <option value="archived">{t('Archived')}</option>
+                  <option value="all">{t('All statuses')}</option>
+                </select>
+              </label>}
             </div>
-            {filteredSubmissions.length === 0
+            {reportCardsMode && !hasReportCardFilter
+              ? <p className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">{t('Choose an academic year, semester, grade, section, or student to view report cards.')}</p>
+              : filteredSubmissions.length === 0
               ? <p className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">{t(reportCardsMode
                 ? 'No approved or archived report cards match these filters.'
                 : selectedYearId ? 'No section results have been submitted for this academic year.' : 'No submissions match these filters.')}</p>

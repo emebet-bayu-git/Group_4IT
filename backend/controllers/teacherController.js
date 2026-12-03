@@ -11,6 +11,8 @@ import { getCurrentYearSectionAssignments, isSameSectionAssignment } from '../ut
 import { getActiveSections } from './academicVicePrincipalController.js'
 import { getResultApprovalAuthority } from './resultApprovalController.js'
 import { evaluateAnnualPromotion, evaluatePromotion } from '../../shared/promotionRules.js'
+import { parseFlexibleDate } from '../../shared/ethiopianCalendar.js'
+import { deriveStudentDateOfBirth } from '../../shared/studentAge.js'
 import { recordActivity } from '../utils/activityLog.js'
 import { canTransitionSectionResultStatus } from '../utils/sectionResultWorkflow.js'
 import {
@@ -25,6 +27,7 @@ import {
 } from '../utils/priorSchoolTranscript.js'
 import {
   validateResultTransferPayload,
+  validateReceivingTransferGuardian,
   validateTransferStudentProfile,
 } from '../utils/resultTransfer.js'
 
@@ -3334,8 +3337,15 @@ export async function getRegistrarResultTransferOptions(req, res, next) {
                 COALESCE(student.grade, student.grade_level) AS gradeLevel,
                 student.section, account.student_number AS studentCode
          FROM students student
-         JOIN users account ON account.id = student.user_id AND account.role = 'Student'
+         JOIN users account ON account.id = student.user_id
+           AND account.school_id = student.school_id AND account.role = 'Student'
          WHERE student.school_id = ?
+           AND student.status IN ('Active', 'Unassigned')
+           AND account.is_active = TRUE
+           AND LOWER(TRIM(COALESCE(student.academic_status, '')))
+             NOT IN ('transferred', 'transferred out')
+           AND LOWER(TRIM(COALESCE(student.section_status, '')))
+             NOT IN ('transferred', 'transferred out')
          ORDER BY student.full_name, account.student_number, student.id`,
         [schoolId]
       ),
@@ -3357,9 +3367,18 @@ export async function getRegistrarResultTransferStudentPeriods(req, res, next) {
               COALESCE(student.grade, student.grade_level) AS gradeLevel,
               account.student_number AS studentCode
        FROM students student
-       JOIN users account ON account.id = student.user_id AND account.role = 'Student'
-       WHERE student.id = ? AND student.school_id = ? LIMIT 1`,
-      [req.params.studentId, schoolId]
+       JOIN users account ON account.id = student.user_id
+         AND account.school_id = student.school_id AND account.role = 'Student'
+       WHERE student.school_id = ? AND (student.id = ? OR student.user_id = ?)
+         AND student.status IN ('Active', 'Unassigned')
+         AND account.is_active = TRUE
+         AND LOWER(TRIM(COALESCE(student.academic_status, '')))
+           NOT IN ('transferred', 'transferred out')
+         AND LOWER(TRIM(COALESCE(student.section_status, '')))
+           NOT IN ('transferred', 'transferred out')
+       ORDER BY (student.id = ?) DESC
+       LIMIT 1`,
+      [schoolId, req.params.studentId, req.params.studentId, req.params.studentId]
     )
     if (!student) return res.status(404).json({ message: 'Student record not found.' })
     const periods = await loadResultTransferSourcePeriods(pool, schoolId, student.id)
@@ -3368,6 +3387,53 @@ export async function getRegistrarResultTransferStudentPeriods(req, res, next) {
     console.error('Unable to load archived marks for transfer:', error.message)
     return next(error)
   }
+}
+
+async function markStudentTransferredOut(connection, schoolId, student) {
+  const studentEmail = String(student.email || '').trim()
+  const studentUsername = String(student.username || '').trim()
+  const studentNumber = String(student.studentNumber || '').trim()
+  const accountMatch = `(
+    account.id = ?
+    OR (NULLIF(TRIM(?), '') IS NOT NULL
+      AND LOWER(TRIM(account.email)) = LOWER(TRIM(?)))
+    OR (NULLIF(TRIM(?), '') IS NOT NULL
+      AND LOWER(TRIM(account.username)) = LOWER(TRIM(?)))
+    OR (NULLIF(TRIM(?), '') IS NOT NULL
+      AND LOWER(TRIM(account.student_number)) = LOWER(TRIM(?)))
+    OR (NULLIF(TRIM(?), '') IS NOT NULL
+      AND LOWER(TRIM(account.username)) = LOWER(TRIM(?)))
+  )`
+  const accountMatchValues = [
+    student.userId || 0,
+    studentEmail, studentEmail,
+    studentUsername, studentUsername,
+    studentNumber, studentNumber,
+    studentNumber, studentNumber,
+  ]
+  await connection.execute(
+    `UPDATE students
+     SET academic_status = 'Transferred', status = 'Archived', section = NULL,
+         section_id = NULL, section_status = 'Transferred Out', enrollment_year_id = NULL
+     WHERE id = ? AND school_id = ?`,
+    [student.id, schoolId]
+  )
+  await connection.execute(
+    `UPDATE student_records profile
+     JOIN users account ON account.id = profile.user_id
+     SET profile.status = 'Archived', profile.section = NULL
+     WHERE account.school_id = ? AND LOWER(TRIM(account.role)) = 'student'
+       AND ${accountMatch}`,
+    [schoolId, ...accountMatchValues]
+  )
+  await connection.execute(
+    `UPDATE users
+     SET is_active = FALSE, token_version = token_version + 1,
+         failed_login_attempts = 0, locked_until = NULL
+     WHERE school_id = ? AND LOWER(TRIM(role)) = 'student'
+       AND ${accountMatch.replace(/\baccount\./g, '')}`,
+    [schoolId, ...accountMatchValues]
+  )
 }
 
 export async function sendRegistrarStudentResults(req, res, next) {
@@ -3399,17 +3465,29 @@ export async function sendRegistrarStudentResults(req, res, next) {
       [schoolId]
     )
     const [[student]] = await connection.execute(
-      `SELECT student.id, student.full_name AS fullName,
+      `SELECT student.id, student.user_id AS userId, student.full_name AS fullName,
+              student.email, account.username,
               account.student_number AS studentNumber,
               student.photo_path AS photoUrl, student.gender,
-              COALESCE(student.date_of_birth, student.dob) AS dateOfBirth,
+              COALESCE(student.date_of_birth, student.dob, student.birth_date) AS dateOfBirth,
+              student.birth_year AS birthYear, student.age,
+              COALESCE(NULLIF(student.phone_number, ''), student.phone) AS phone,
               student.address, student.guardian_name AS guardianName,
               student.guardian_phone AS guardianPhone,
               student.registration_date AS initialAdmissionDate
        FROM students student
-       JOIN users account ON account.id = student.user_id AND account.role = 'Student'
-       WHERE student.id = ? AND student.school_id = ? LIMIT 1 FOR UPDATE`,
-      [payload.studentId, schoolId]
+       JOIN users account ON account.id = student.user_id
+         AND account.school_id = student.school_id AND account.role = 'Student'
+       WHERE student.school_id = ? AND (student.id = ? OR student.user_id = ?)
+         AND student.status IN ('Active', 'Unassigned')
+         AND account.is_active = TRUE
+         AND LOWER(TRIM(COALESCE(student.academic_status, '')))
+           NOT IN ('transferred', 'transferred out')
+         AND LOWER(TRIM(COALESCE(student.section_status, '')))
+           NOT IN ('transferred', 'transferred out')
+       ORDER BY (student.id = ?) DESC
+       LIMIT 1 FOR UPDATE`,
+      [schoolId, payload.studentId, payload.studentId, payload.studentId]
     )
     if (!student) {
       await connection.rollback()
@@ -3427,17 +3505,29 @@ export async function sendRegistrarStudentResults(req, res, next) {
     }
     const photoSnapshot = await copyTransferStudentPhoto(student.photoUrl, 'transfer')
     transferPhotoFilePath = photoSnapshot.filePath
+    const storedBirthYear = Number(student.birthYear)
+    let birthYear = Number.isSafeInteger(storedBirthYear) && storedBirthYear > 0
+      ? storedBirthYear
+      : parseFlexibleDate(student.dateOfBirth).ethiopianYear
+    const storedAge = Number(student.age)
+    const age = student.age !== null && student.age !== undefined
+      && Number.isSafeInteger(storedAge) && storedAge >= 0
+      ? storedAge
+      : getStudentAge(student.dateOfBirth)
+    const sourceDateOfBirth = deriveStudentDateOfBirth(student.dateOfBirth, birthYear, age)
+    if (!birthYear) birthYear = parseFlexibleDate(sourceDateOfBirth).ethiopianYear
     const [transferInsert] = await connection.execute(
       `INSERT INTO registrar_student_result_transfers
         (sender_school_id, recipient_school_id, source_student_id,
          source_student_name, source_student_number, source_student_photo_url,
-         source_student_gender, source_student_date_of_birth, source_student_age,
+         source_student_gender, source_student_date_of_birth, source_student_phone,
+         source_student_birth_year, source_student_age,
          source_student_address, source_student_guardian_name, source_student_guardian_phone,
          source_student_initial_admission_date, source_school_name, source_school_identifier, sent_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [schoolId, recipientSchool.id, student.id, student.fullName,
         student.studentNumber || null, photoSnapshot.url, student.gender || null,
-        student.dateOfBirth || null, getStudentAge(student.dateOfBirth),
+        sourceDateOfBirth, student.phone || null, birthYear, age,
         student.address || null, student.guardianName || null, student.guardianPhone || null,
         student.initialAdmissionDate || null, sourceSchool.name,
         sourceSchool.code || null, req.user.id]
@@ -3459,6 +3549,7 @@ export async function sendRegistrarStudentResults(req, res, next) {
         )
       }
     }
+    await markStudentTransferredOut(connection, schoolId, student)
     await connection.commit()
     committed = true
     return res.status(201).json({
@@ -3492,6 +3583,8 @@ export async function listRegistrarIncomingResultTransfers(req, res, next) {
               transfer.source_student_photo_url AS sourceStudentPhotoUrl,
               transfer.source_student_gender AS sourceStudentGender,
               transfer.source_student_date_of_birth AS sourceStudentDateOfBirth,
+              transfer.source_student_phone AS sourceStudentPhone,
+              transfer.source_student_birth_year AS sourceStudentBirthYear,
               transfer.source_student_age AS sourceStudentAge,
               transfer.source_student_address AS sourceStudentAddress,
               transfer.source_student_guardian_name AS sourceStudentGuardianName,
@@ -3525,6 +3618,13 @@ export async function listRegistrarIncomingResultTransfers(req, res, next) {
     for (const row of rows) {
       const transferId = Number(row.transferId)
       if (!transfers.has(transferId)) {
+        const sourceStudentBirthYear = row.sourceStudentBirthYear === null
+          || row.sourceStudentBirthYear === undefined
+          ? null
+          : Number(row.sourceStudentBirthYear)
+        const sourceStudentAge = row.sourceStudentAge === null || row.sourceStudentAge === undefined
+          ? null
+          : Number(row.sourceStudentAge)
         transfers.set(transferId, {
           id: transferId,
           status: row.status,
@@ -3532,8 +3632,14 @@ export async function listRegistrarIncomingResultTransfers(req, res, next) {
           sourceStudentNumber: row.sourceStudentNumber || '',
           sourceStudentPhotoUrl: row.sourceStudentPhotoUrl || '',
           sourceStudentGender: row.sourceStudentGender || '',
-          sourceStudentDateOfBirth: row.sourceStudentDateOfBirth,
-          sourceStudentAge: row.sourceStudentAge === null ? null : Number(row.sourceStudentAge),
+          sourceStudentDateOfBirth: deriveStudentDateOfBirth(
+            row.sourceStudentDateOfBirth,
+            sourceStudentBirthYear,
+            sourceStudentAge
+          ),
+          sourceStudentPhone: row.sourceStudentPhone || '',
+          sourceStudentBirthYear,
+          sourceStudentAge,
           sourceStudentAddress: row.sourceStudentAddress || '',
           sourceStudentGuardianName: row.sourceStudentGuardianName || '',
           sourceStudentGuardianPhone: row.sourceStudentGuardianPhone || '',
@@ -3579,7 +3685,77 @@ export async function listRegistrarIncomingResultTransfers(req, res, next) {
   }
 }
 
-async function createIncomingTransferStudent(connection, schoolId, profile, transfer, periods, createdBy) {
+export async function deleteRegistrarIncomingResultTransfer(req, res, next) {
+  let connection
+  let transactionStarted = false
+  let committed = false
+  try {
+    if (!validId(req.params.transferId)) {
+      return res.status(400).json({ message: 'Choose a valid incoming transfer request.' })
+    }
+    const schoolId = await getRegistrarSchoolId(req.user.id)
+    if (!schoolId) return res.status(403).json({ message: 'Your Registrar account is not assigned to a school.' })
+    connection = await pool.getConnection()
+    await connection.beginTransaction()
+    transactionStarted = true
+    const [[transfer]] = await connection.execute(
+      `SELECT id, status FROM registrar_student_result_transfers
+       WHERE id = ? AND recipient_school_id = ? LIMIT 1 FOR UPDATE`,
+      [req.params.transferId, schoolId]
+    )
+    if (!transfer) {
+      await connection.rollback()
+      transactionStarted = false
+      return res.status(404).json({ message: 'Incoming result transfer not found.' })
+    }
+    if (transfer.status !== 'Pending') {
+      await connection.rollback()
+      transactionStarted = false
+      return res.status(409).json({ message: 'Only pending incoming transfer requests can be deleted.' })
+    }
+    const [result] = await connection.execute(
+      `DELETE FROM registrar_student_result_transfers
+       WHERE id = ? AND recipient_school_id = ? AND status = 'Pending'`,
+      [req.params.transferId, schoolId]
+    )
+    if (result.affectedRows !== 1) {
+      await connection.rollback()
+      transactionStarted = false
+      return res.status(409).json({ message: 'The incoming transfer request could not be deleted.' })
+    }
+    await connection.commit()
+    committed = true
+    transactionStarted = false
+    return res.json({
+      message: 'Pending incoming transfer request deleted.',
+      transferId: Number(transfer.id),
+    })
+  } catch (error) {
+    if (connection && transactionStarted && !committed) {
+      try {
+        await connection.rollback()
+      } catch (rollbackError) {
+        console.error('Unable to roll back incoming transfer deletion:', rollbackError.message)
+      }
+    }
+    console.error('Unable to delete incoming Registrar result transfer:', error.message)
+    return next(error)
+  } finally {
+    connection?.release()
+  }
+}
+
+async function createIncomingTransferStudent(
+  connection,
+  schoolId,
+  profile,
+  localGuardian,
+  photoUrl,
+  parentPhotoUrl,
+  transfer,
+  periods,
+  createdBy
+) {
   const academicPeriod = await getActiveAcademicPeriod(
     connection,
     schoolId,
@@ -3620,42 +3796,54 @@ async function createIncomingTransferStudent(connection, schoolId, profile, tran
     [profile.fullName, loginEmail, passwordHash, grade, createdBy, schoolId, studentCode]
   )
   const registrationDate = profile.initialAdmissionDate || new Date().toISOString().slice(0, 10)
-  const photoUrl = typeof transfer.sourceStudentPhotoUrl === 'string'
-    && transfer.sourceStudentPhotoUrl.length <= 500
-    ? transfer.sourceStudentPhotoUrl
-    : null
   const academicStatus = grade === 'Grade 9' ? 'Active' : 'Enrolled'
   const [studentInsert] = await connection.execute(
     `INSERT INTO students (
-       user_id, school_id, full_name, email, dob, date_of_birth, gender, grade,
+       user_id, school_id, full_name, email, dob, date_of_birth, gender, age, birth_year, grade,
        grade_level, section, section_id, previous_school, region, zone, woreda, kebele, house_no,
        phone_number, phone, guardian_name, guardian_relation, relationship,
        guardian_phone, guardian_email, emergency_contact_name, emergency_contact_phone,
        emergency_contact, address, photo_path, parent_photo_url, academic_year, registration_date, status,
        academic_status, section_status, enrollment_year_id
-     ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, NULL, NULL, ?, NULL, NULL, NULL, NULL, NULL,
-       NULL, NULL, ?, 'Guardian', 'Guardian', ?, NULL, ?, ?, ?, ?, ?, NULL, ?, ?, 'Unassigned',
-       ?, 'Pending Check-In', ?)`,
+     ) VALUES (${Array(38).fill('?').join(', ')})`,
     [
       userInsert.insertId,
       schoolId,
       profile.fullName,
+      profile.email || null,
       profile.dateOfBirth,
       profile.dateOfBirth,
       profile.gender,
+      profile.age ?? getStudentAge(profile.dateOfBirth),
+      profile.birthYear || null,
       grade,
       grade,
+      null,
+      null,
       profile.sourceSchoolName,
-      profile.guardianName,
-      profile.guardianPhone,
-      profile.guardianName,
-      profile.guardianPhone,
-      profile.guardianPhone,
-      profile.address,
+      profile.region,
+      profile.zone,
+      profile.woreda,
+      profile.kebele,
+      profile.houseNo || null,
+      profile.phone,
+      profile.phone,
+      localGuardian.guardianName,
+      localGuardian.relationship,
+      localGuardian.relationship,
+      localGuardian.guardianPhone,
+      profile.guardianEmail || null,
+      profile.emergencyContactName,
+      profile.emergencyContactPhone,
+      localGuardian.guardianPhone,
+      localGuardian.address,
       photoUrl,
+      parentPhotoUrl,
       academicPeriod.academicYear,
       registrationDate,
+      'Unassigned',
       academicStatus,
+      'Pending Check-In',
       academicPeriod.academicYearId,
     ]
   )
@@ -3663,14 +3851,17 @@ async function createIncomingTransferStudent(connection, schoolId, profile, tran
     `INSERT INTO student_records (
        user_id, date_of_birth, gender, phone, guardian_name, relationship,
        guardian_phone, guardian_email, address, section, academic_year, photo_path, status
-     ) VALUES (?, ?, ?, NULL, ?, 'Guardian', ?, NULL, ?, NULL, ?, ?, 'Unassigned')`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'Unassigned')`,
     [
       userInsert.insertId,
       profile.dateOfBirth,
       profile.gender,
-      profile.guardianName,
-      profile.guardianPhone,
-      profile.address,
+      profile.phone,
+      localGuardian.guardianName,
+      localGuardian.relationship,
+      localGuardian.guardianPhone,
+      profile.guardianEmail || null,
+      localGuardian.address,
       academicPeriod.academicYear,
       photoUrl,
     ]
@@ -3686,26 +3877,55 @@ async function createIncomingTransferStudent(connection, schoolId, profile, tran
   }
 }
 
-export async function acceptRegistrarIncomingResultTransfer(req, res, next) {
-  const mode = req.body?.mode || 'match'
-  if (!validId(req.params.transferId)
-    || !['match', 'register'].includes(mode)
-    || (mode === 'match' && !validId(req.body?.studentId))) {
-    return res.status(400).json({ message: 'Choose a valid incoming transfer and acceptance mode.' })
+function parseTransferAcceptanceBody(body) {
+  let value = body
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value)
+    } catch {
+      return null
+    }
   }
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : null
+}
+
+export async function acceptRegistrarIncomingResultTransfer(req, res, next) {
   let connection
   let committed = false
+  let keepStudentPhoto = false
+  let keepParentPhoto = false
+  let transferPhotoFilePath = null
   try {
+    const body = parseTransferAcceptanceBody(req.body)
+    if (!body) return res.status(400).json({ message: 'Provide valid transfer acceptance details.' })
+    const mode = body.mode || 'match'
+    if (!validId(req.params.transferId)
+      || !['match', 'register'].includes(mode)
+      || (mode === 'match' && !validId(body.studentId))) {
+      return res.status(400).json({ message: 'Choose a valid incoming transfer and acceptance mode.' })
+    }
+    const localGuardian = mode === 'register'
+      ? validateReceivingTransferGuardian({
+        guardianName: body.guardianName,
+        guardianPhone: body.guardianPhone,
+        relationship: body.guardianRelationship,
+        address: body.localAddress,
+      })
+      : null
+    if (localGuardian?.error) return res.status(400).json({ message: localGuardian.error })
     const schoolId = await getRegistrarSchoolId(req.user.id)
     if (!schoolId) return res.status(403).json({ message: 'Your Registrar account is not assigned to a school.' })
     connection = await pool.getConnection()
     await connection.beginTransaction()
     const [[transfer]] = await connection.execute(
       `SELECT id, sender_school_id AS senderSchoolId,
+              source_student_id AS sourceStudentId,
               source_student_name AS sourceStudentName,
               source_student_photo_url AS sourceStudentPhotoUrl,
               source_student_gender AS sourceStudentGender,
               source_student_date_of_birth AS sourceStudentDateOfBirth,
+              source_student_phone AS sourceStudentPhone,
+              source_student_birth_year AS sourceStudentBirthYear,
               source_student_address AS sourceStudentAddress,
               source_student_guardian_name AS sourceStudentGuardianName,
               source_student_guardian_phone AS sourceStudentGuardianPhone,
@@ -3766,7 +3986,7 @@ export async function acceptRegistrarIncomingResultTransfer(req, res, next) {
          FROM students student
          JOIN users account ON account.id = student.user_id AND account.role = 'Student'
          WHERE student.id = ? AND student.school_id = ? LIMIT 1 FOR UPDATE`,
-        [req.body.studentId, schoolId]
+        [body.studentId, schoolId]
       )
       if (!matchedStudent) {
         await connection.rollback()
@@ -3775,23 +3995,42 @@ export async function acceptRegistrarIncomingResultTransfer(req, res, next) {
       student = matchedStudent
     } else {
       const profile = validateTransferStudentProfile({
-        fullName: transfer.sourceStudentName,
-        gender: transfer.sourceStudentGender,
-        dateOfBirth: transfer.sourceStudentDateOfBirth,
-        address: transfer.sourceStudentAddress,
-        guardianName: transfer.sourceStudentGuardianName,
-        guardianPhone: transfer.sourceStudentGuardianPhone,
+        fullName: transfer.sourceStudentName || body.fullName,
+        gender: transfer.sourceStudentGender || body.gender,
+        dateOfBirth: transfer.sourceStudentDateOfBirth || body.dateOfBirth,
+        phone: body.studentPhone || transfer.sourceStudentPhone,
+        birthYear: transfer.sourceStudentBirthYear,
+        age: transfer.sourceStudentAge,
+        email: body.email,
+        guardianEmail: body.guardianEmail,
+        region: body.region,
+        zone: body.zone,
+        woreda: body.woreda,
+        kebele: body.kebele,
+        houseNo: body.houseNo,
+        emergencyContactName: body.emergencyContactName,
+        emergencyContactPhone: body.emergencyContactPhone,
         sourceSchoolName: transfer.sourceSchoolName,
         initialAdmissionDate: transfer.sourceStudentInitialAdmissionDate,
       })
       if (profile.error) {
         await connection.rollback()
-        return res.status(409).json({ message: profile.error })
+        return res.status(400).json({ message: profile.error })
       }
+      const photoSnapshot = req.file?.filename
+        ? { url: `/uploads/students/${path.basename(req.file.filename)}`, filePath: null }
+        : await copyTransferStudentPhoto(transfer.sourceStudentPhotoUrl, 'incoming')
+      transferPhotoFilePath = photoSnapshot.filePath
+      const parentPhotoUrl = req.parentPhotoFile?.filename
+        ? `/uploads/students/${path.basename(req.parentPhotoFile.filename)}`
+        : null
       const created = await createIncomingTransferStudent(
         connection,
         schoolId,
         profile.value,
+        localGuardian.value,
+        photoSnapshot.url,
+        parentPhotoUrl,
         transfer,
         [...periods.values()],
         req.user.id
@@ -3846,8 +4085,29 @@ export async function acceptRegistrarIncomingResultTransfer(req, res, next) {
        WHERE id = ? AND recipient_school_id = ? AND status = 'Pending'`,
       [student.id, req.user.id, transfer.id, schoolId]
     )
+    if (validId(transfer.sourceStudentId)) {
+      const [[sourceStudent]] = await connection.execute(
+          `SELECT student.id, student.user_id AS userId, student.email,
+                  account.username, account.student_number AS studentNumber
+           FROM students student
+           LEFT JOIN users account ON account.id = student.user_id
+             AND account.school_id = student.school_id
+             AND LOWER(TRIM(account.role)) = 'student'
+           WHERE student.school_id = ?
+             AND (student.id = ? OR student.user_id = ?)
+           ORDER BY (student.id = ?) DESC
+           LIMIT 1 FOR UPDATE`,
+            [transfer.senderSchoolId, transfer.sourceStudentId,
+              transfer.sourceStudentId, transfer.sourceStudentId]
+      )
+      if (sourceStudent) {
+        await markStudentTransferredOut(connection, transfer.senderSchoolId, sourceStudent)
+      }
+    }
     await connection.commit()
     committed = true
+    keepStudentPhoto = mode === 'register' && Boolean(req.file || transferPhotoFilePath)
+    keepParentPhoto = mode === 'register' && Boolean(req.parentPhotoFile)
     return res.json({
       message: mode === 'register'
         ? 'The new student was registered and transferred marks were added to the transcript.'
@@ -3872,6 +4132,11 @@ export async function acceptRegistrarIncomingResultTransfer(req, res, next) {
     return next(error)
   } finally {
     connection?.release()
+    if (!keepStudentPhoto) {
+      await removeTransferStudentPhoto(req.file?.path)
+      await removeTransferStudentPhoto(transferPhotoFilePath)
+    }
+    if (!keepParentPhoto) await removeTransferStudentPhoto(req.parentPhotoFile?.path)
   }
 }
 
@@ -4393,27 +4658,19 @@ export async function markRegistrarStudentTransferredOut(req, res, next) {
     connection = await pool.getConnection()
     await connection.beginTransaction()
     const [[student]] = await connection.execute(
-      `SELECT id, user_id AS userId FROM students
-       WHERE school_id = ? AND (id = ? OR user_id = ?)
-       ORDER BY (user_id = ?) DESC LIMIT 1 FOR UPDATE`,
+      `SELECT student.id, student.user_id AS userId
+       FROM students student
+       JOIN users account ON account.id = student.user_id
+         AND account.school_id = student.school_id AND account.role = 'Student'
+       WHERE student.school_id = ? AND (student.id = ? OR student.user_id = ?)
+       ORDER BY (student.id = ?) DESC LIMIT 1 FOR UPDATE`,
       [schoolId, req.params.studentId, req.params.studentId, req.params.studentId]
     )
     if (!student) {
       await connection.rollback()
       return res.status(404).json({ message: 'Student record not found.' })
     }
-    await connection.execute(
-      `UPDATE students
-       SET academic_status = 'Transferred', status = 'Archived', section = NULL,
-           section_id = NULL, section_status = 'Transferred Out', enrollment_year_id = NULL
-       WHERE id = ? AND school_id = ?`,
-      [student.id, schoolId]
-    )
-    await connection.execute(
-      `UPDATE student_records SET status = 'Archived', section = NULL
-       WHERE user_id = ?`,
-      [student.userId]
-    )
+    await markStudentTransferredOut(connection, schoolId, student)
     await connection.commit()
     return res.json({ message: 'Student marked as officially transferred out.' })
   } catch (error) {

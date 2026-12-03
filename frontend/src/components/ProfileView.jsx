@@ -51,6 +51,9 @@ export default function ProfileView({ open, onClose, onProfileUpdated }) {
     setPhotoPreview('')
     setSelectedSignature(null)
     setSignaturePreview('')
+    setCurrentPassword('')
+    setNewPassword('')
+    setConfirmPassword('')
     axios.get('/api/auth/profile', authConfig())
       .then(({ data }) => {
         if (active) {
@@ -115,13 +118,17 @@ export default function ProfileView({ open, onClose, onProfileUpdated }) {
 
   const save = async (event) => {
     event.preventDefault()
-    if (newPassword && newPassword !== confirmPassword) {
-      toast.error(t('The new passwords do not match.'))
-      return
-    }
-    if (!newPassword && currentPassword) {
-      toast.error(t('Enter a new password or clear the current password field.'))
-      return
+    const changingPassword = [currentPassword, newPassword, confirmPassword]
+      .some((value) => value.trim() !== '')
+    if (changingPassword) {
+      if (!currentPassword.trim() || !newPassword.trim() || !confirmPassword.trim()) {
+        toast.error(t('Enter your current password, new password, and confirmation to change your password.'))
+        return
+      }
+      if (newPassword !== confirmPassword) {
+        toast.error(t('The new passwords do not match.'))
+        return
+      }
     }
     setSaving(true)
     try {
@@ -132,7 +139,7 @@ export default function ProfileView({ open, onClose, onProfileUpdated }) {
       request.append('department', profile.department || '')
       if (selectedPhoto) request.append('profilePhoto', selectedPhoto)
       if (selectedSignature) request.append('profileSignature', selectedSignature)
-      if (newPassword) {
+      if (changingPassword) {
         request.append('currentPassword', currentPassword)
         request.append('newPassword', newPassword)
       }
@@ -176,7 +183,7 @@ export default function ProfileView({ open, onClose, onProfileUpdated }) {
         ) : !profileLoaded ? (
           <p className="py-6 text-center text-sm text-slate-600">{t('Unable to load your profile.')}</p>
         ) : (
-          <form id="staff-profile-form" onSubmit={save} className="space-y-4">
+          <form id="staff-profile-form" onSubmit={save} autoComplete="off" className="space-y-4">
             <div className="flex flex-col items-center gap-3 border-b border-slate-200 pb-4">
               <div className="grid h-24 w-24 place-items-center overflow-hidden rounded-full bg-primary-100 text-2xl font-bold text-primary-800 ring-4 ring-slate-100">
                 {photoPreview || profile.avatarPath
@@ -231,7 +238,7 @@ export default function ProfileView({ open, onClose, onProfileUpdated }) {
               <p className="text-sm font-semibold text-slate-800">{t('Change password')} <span className="font-normal text-slate-500">{t('(optional)')}</span></p>
               <div className="mt-3 grid gap-4 sm:grid-cols-2">
                 <label className="block text-sm font-medium text-slate-700 sm:col-span-2">{t('Current password')}
-                  <input type="password" autoComplete="current-password" className={fieldClass} value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} />
+                  <input type="password" autoComplete="off" className={fieldClass} value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} />
                 </label>
                 <label className="block text-sm font-medium text-slate-700">{t('New password')}
                   <input type="password" autoComplete="new-password" minLength={8} maxLength={72} className={fieldClass} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} />

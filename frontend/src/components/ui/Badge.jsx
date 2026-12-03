@@ -11,6 +11,9 @@ const styles = {
   Pending: 'bg-warning-50 text-warning-700 ring-warning-500/20',
   Approved: 'bg-primary-50 text-primary-700 ring-primary-500/20',
   Failed: 'bg-danger-50 text-danger-700 ring-danger-500/20',
+  Archived: 'bg-slate-100 text-slate-700 ring-slate-500/20',
+  Transferred: 'bg-slate-100 text-slate-700 ring-slate-500/20',
+  'Transferred out': 'bg-slate-100 text-slate-700 ring-slate-500/20',
 }
 
 export default function StatusBadge({ status }) {

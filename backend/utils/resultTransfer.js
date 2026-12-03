@@ -1,3 +1,6 @@
+import { parseFlexibleDate } from '../../shared/ethiopianCalendar.js'
+import { deriveStudentDateOfBirth } from '../../shared/studentAge.js'
+
 const transcriptGrades = new Set(['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12'])
 
 function positiveInteger(value) {
@@ -6,12 +9,8 @@ function positiveInteger(value) {
 }
 
 function dateOnly(value) {
-  const date = value instanceof Date
-    ? `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
-    : String(value ?? '').slice(0, 10)
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null
-  const parsed = new Date(`${date}T00:00:00Z`)
-  return Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date ? null : date
+  const parsed = parseFlexibleDate(value)
+  return parsed.valid ? parsed.date : null
 }
 
 export function validateResultTransferPayload(input) {
@@ -50,23 +49,50 @@ export function validateTransferStudentProfile(input) {
   const value = input && typeof input === 'object' && !Array.isArray(input) ? input : {}
   const fullName = String(value.fullName ?? '').trim()
   const gender = String(value.gender ?? '').trim()
-  const dateOfBirth = dateOnly(value.dateOfBirth)
+  const resolvedDateOfBirth = deriveStudentDateOfBirth(value.dateOfBirth, value.birthYear, value.age)
+  const dateOfBirth = dateOnly(resolvedDateOfBirth)
+  const parsedBirthDate = parseFlexibleDate(resolvedDateOfBirth)
+  const suppliedBirthYear = value.birthYear === null || value.birthYear === undefined || value.birthYear === ''
+    ? Number.NaN
+    : Number(value.birthYear)
+  const suppliedAge = value.age === null || value.age === undefined || value.age === ''
+    ? Number.NaN
+    : Number(value.age)
   const address = String(value.address ?? '').trim()
-  const guardianName = String(value.guardianName ?? '').trim()
-  const guardianPhone = String(value.guardianPhone ?? '').trim()
+  const phone = String(value.phone ?? '').trim()
+  const region = String(value.region ?? '').trim()
+  const zone = String(value.zone ?? '').trim()
+  const woreda = String(value.woreda ?? '').trim()
+  const kebele = String(value.kebele ?? '').trim()
+  const houseNo = String(value.houseNo ?? '').trim()
+  const emergencyContactName = String(value.emergencyContactName ?? '').trim()
+  const emergencyContactPhone = String(value.emergencyContactPhone ?? '').trim()
+  const email = String(value.email ?? '').trim()
+  const guardianEmail = String(value.guardianEmail ?? '').trim()
   const sourceSchoolName = String(value.sourceSchoolName ?? '').trim()
   const initialAdmissionDate = dateOnly(value.initialAdmissionDate)
 
   if (!fullName || fullName.length > 100
     || !['Female', 'Male'].includes(gender)
     || !dateOfBirth
-    || !address || address.length > 1000
-    || !guardianName || guardianName.length > 150
-    || !guardianPhone || guardianPhone.length > 40 || guardianPhone.replace(/\D/g, '').length < 7
+    || address.length > 1000
+    || (email && (email.length > 100 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))
+    || (guardianEmail && (guardianEmail.length > 100 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(guardianEmail)))
     || !sourceSchoolName || sourceSchoolName.length > 150) {
     return {
-      error: 'The transfer needs a valid full name, gender, date of birth, address, guardian name, guardian phone, and source school to register a new student.',
+      error: 'Enter a valid student name, gender, and date of birth to register a new student.',
     }
+  }
+
+  if (phone && (phone.length > 40 || phone.replace(/\D/g, '').length < 7)) {
+    return { error: 'Enter a valid student phone number or leave it blank.' }
+  }
+
+  if ([region, zone, woreda, kebele, emergencyContactName].some((field) => !field || field.length > 100)
+    || houseNo.length > 40
+    || !emergencyContactPhone || emergencyContactPhone.length > 40
+    || emergencyContactPhone.replace(/\D/g, '').length < 7) {
+    return { error: 'Complete the required receiving-school address and emergency contact details.' }
   }
 
   return {
@@ -74,11 +100,46 @@ export function validateTransferStudentProfile(input) {
       fullName,
       gender,
       dateOfBirth,
+      birthYear: Number.isSafeInteger(suppliedBirthYear) && suppliedBirthYear > 0
+        ? suppliedBirthYear
+        : parsedBirthDate.ethiopianYear,
+      age: Number.isSafeInteger(suppliedAge) && suppliedAge >= 0 && suppliedAge <= 150
+        ? suppliedAge
+        : null,
       address,
-      guardianName,
-      guardianPhone,
+      phone: phone || null,
+      email,
+      guardianEmail,
+      region,
+      zone,
+      woreda,
+      kebele,
+      houseNo,
+      emergencyContactName,
+      emergencyContactPhone,
       sourceSchoolName,
       initialAdmissionDate,
     },
+  }
+}
+
+export function validateReceivingTransferGuardian(input) {
+  const value = input && typeof input === 'object' && !Array.isArray(input) ? input : {}
+  const guardianName = typeof value.guardianName === 'string' ? value.guardianName.trim() : ''
+  const guardianPhone = typeof value.guardianPhone === 'string' ? value.guardianPhone.trim() : ''
+  const relationship = typeof value.relationship === 'string' ? value.relationship.trim() : ''
+  const address = typeof value.address === 'string' ? value.address.trim() : ''
+
+  if (!guardianName || guardianName.length > 150
+    || !guardianPhone || guardianPhone.length > 40 || guardianPhone.replace(/\D/g, '').length < 7
+    || !relationship || relationship.length > 50
+    || !address || address.length > 1000) {
+    return {
+      error: 'Enter a valid local guardian name, phone number, relationship, and address.',
+    }
+  }
+
+  return {
+    value: { guardianName, guardianPhone, relationship, address },
   }
 }

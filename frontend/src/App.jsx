@@ -38,6 +38,36 @@ function AppContent() {
   const [authUser, setAuthUser] = useState(readSessionUser)
   const [publicView, setPublicView] = useState(readPublicView)
   const [assignedRolesVerified, setAssignedRolesVerified] = useState(false)
+  const [loginNotice, setLoginNotice] = useState('')
+
+  useEffect(() => {
+    const interceptorId = axios.interceptors.response.use(
+      (response) => response,
+      (error) => {
+        const code = error.response?.data?.code
+        const invalidSessionCodes = [
+          'STUDENT_TRANSFERRED_OUT',
+          'STUDENT_ACCOUNT_INACTIVE',
+          'ACCOUNT_INACTIVE',
+        ]
+        const requestHeaders = error.config?.headers
+        const hasAuthHeader = Boolean(requestHeaders?.Authorization || requestHeaders?.authorization)
+        if (hasAuthHeader && readSessionToken() && invalidSessionCodes.includes(code)) {
+          clearSession()
+          setAuthUser(null)
+          setAssignedRolesVerified(false)
+          setLoginNotice(error.response?.data?.message
+            || 'This account is inactive or has been transferred to another school.')
+          if (window.location.pathname !== publicPaths.login) {
+            window.history.replaceState({}, '', publicPaths.login)
+          }
+          setPublicView('login')
+        }
+        return Promise.reject(error)
+      }
+    )
+    return () => axios.interceptors.response.eject(interceptorId)
+  }, [])
 
   useEffect(() => {
     if (!authUser || authUser.mustChangePassword || assignedRolesVerified) return undefined
@@ -243,7 +273,12 @@ function AppContent() {
 
   return (
     <MainLayout onNavigate={navigate}>
-      {publicView === 'login' && <LoginPage onBack={() => navigate('home')} onLogin={completeLogin} />}
+      {publicView === 'login' && <LoginPage
+        notice={loginNotice}
+        onNoticeDismiss={() => setLoginNotice('')}
+        onBack={() => navigate('home')}
+        onLogin={completeLogin}
+      />}
       {publicView === 'about' && <AboutPage onHome={() => navigate('home')} />}
       {publicView === 'contact' && <ContactPage />}
       {publicView === 'home' && <HomePage />}

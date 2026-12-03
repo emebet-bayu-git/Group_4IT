@@ -30,8 +30,20 @@ const studentPhotoDirectory = path.resolve(path.dirname(fileURLToPath(import.met
 const studentGrades = ['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12']
 const confirmedEnrollmentSql = `LOWER(TRIM(CONVERT(section_status USING utf8mb4) COLLATE utf8mb4_unicode_ci))
   COLLATE utf8mb4_unicode_ci IN ('confirmed / enrolled', 'confirmed', 'enrolled')`
+const transferredOutStatusSql = `LOWER(TRIM(COALESCE(CONVERT(student.academic_status USING utf8mb4)
+  COLLATE utf8mb4_unicode_ci, ''))) IN ('transferred', 'transferred out')
+  OR LOWER(TRIM(COALESCE(CONVERT(student.section_status USING utf8mb4)
+  COLLATE utf8mb4_unicode_ci, ''))) IN ('transferred', 'transferred out')`
 const academicTransitionWarning = 'School Admin must first set and activate the new Academic Year and Semester 1 in Academic Infrastructure before student re-enrollment or section allocation can proceed.'
 const semesterOneWorkflowMessage = 'New student check-in and section allocation are available in Semester 1. Existing section assignments remain active across semesters in the same academic year.'
+
+function isTransferredOut(student) {
+  return ['transferred', 'transferred out'].includes(
+    String(student?.academicStatus || '').trim().toLowerCase()
+  ) || ['transferred', 'transferred out'].includes(
+    String(student?.sectionStatus || '').trim().toLowerCase()
+  )
+}
 
 function normalizedGradeSql(expression) {
   const value = `CONVERT(${expression} USING utf8mb4) COLLATE utf8mb4_unicode_ci`
@@ -524,6 +536,18 @@ export async function listStudents(req, res, next) {
       const assignment = assignmentByUserId.get(Number(row.id))
       const { studentId, sectionGradeLevel, ...directoryRow } = row
       const decision = priorYearDecisions.get(Number(studentId))
+      const isTransferred = isTransferredOut(row)
+      if (isTransferred) {
+        return {
+          ...directoryRow,
+          status: 'Archived',
+          academicStatus: 'Transferred',
+          sectionStatus: 'Transferred Out',
+          section: null,
+          sectionId: null,
+          homeroomTeacherName: null,
+        }
+      }
       const canApplyDecision = decision
         && ['Active', 'Unassigned'].includes(String(row.status))
         && !['Transferred', 'Withdrawn'].includes(String(row.academicStatus || ''))
@@ -597,6 +621,7 @@ export async function getRegistrarSectionAllocation(req, res, next) {
               account.student_number AS studentNumber,
               student.full_name AS name, student.gender,
               ${candidateGrade} AS gradeLevel,
+              student.academic_status AS academicStatus,
               student.section_status AS sectionStatus,
               student.promoted_from_year_id AS promotedFromYearId
        FROM students student
@@ -604,6 +629,8 @@ export async function getRegistrarSectionAllocation(req, res, next) {
          AND account.school_id = student.school_id
        WHERE student.school_id = ?
          AND ${collatedTextSql('student.status')} = 'Unassigned' COLLATE utf8mb4_unicode_ci
+         AND account.is_active = TRUE
+         AND NOT (${transferredOutStatusSql})
          AND (student.enrollment_year_id = ?
            OR (student.enrollment_year_id IS NULL
              AND ${collatedTextSql('student.academic_year')} = ${collatedTextSql('?')}))
@@ -614,7 +641,8 @@ export async function getRegistrarSectionAllocation(req, res, next) {
       [schoolId, period.academicYearId, period.academicYear, period.academicYearId]
     )
     const unassignedCandidates = candidateRows.filter((student) => (
-      !assignmentsByUserId.has(Number(student.userId))
+      !isTransferredOut(student)
+      && !assignmentsByUserId.has(Number(student.userId))
       && (student.gradeLevel === 'Grade 9' || hasConfirmedCurrentYearCheckIn(student, period))
     ))
     for (const student of unassignedCandidates) {
@@ -1109,6 +1137,7 @@ export async function previewRegistrarSections(req, res, next) {
       `SELECT student.id, student.user_id AS userId,
               account.student_number AS studentNumber, student.full_name AS name, student.gender,
               ${candidateGrade} AS gradeLevel,
+              student.academic_status AS academicStatus,
               student.section_status AS sectionStatus,
               student.promoted_from_year_id AS promotedFromYearId
        FROM students student
@@ -1118,6 +1147,8 @@ export async function previewRegistrarSections(req, res, next) {
            OR (student.enrollment_year_id IS NULL
              AND ${collatedTextSql('student.academic_year')} = ${collatedTextSql('?')}))
          AND ${collatedTextSql('student.status')} = 'Unassigned' COLLATE utf8mb4_unicode_ci
+         AND account.is_active = TRUE
+         AND NOT (${transferredOutStatusSql})
          AND (${candidateGrade} = 'Grade 9'
            OR (${confirmedEnrollmentSql}
              AND (student.promoted_from_year_id IS NULL
@@ -1126,7 +1157,8 @@ export async function previewRegistrarSections(req, res, next) {
       [schoolId, period.academicYearId, period.academicYear, period.academicYearId]
     )
     const students = candidateRows.filter((student) => (
-      student.gradeLevel === grade
+      !isTransferredOut(student)
+      && student.gradeLevel === grade
       && !assignmentByUserId.has(Number(student.userId))
       && (grade === 'Grade 9' || hasConfirmedCurrentYearCheckIn(student, period))
     ))
@@ -1505,6 +1537,7 @@ export async function assignRegistrarSections(req, res, next) {
       `SELECT student.id, student.user_id AS userId,
              account.student_number AS studentNumber, student.full_name AS name, student.gender,
              ${candidateGrade} AS gradeLevel,
+             student.academic_status AS academicStatus,
              student.section_status AS sectionStatus,
              student.promoted_from_year_id AS promotedFromYearId
       FROM students student
@@ -1514,6 +1547,8 @@ export async function assignRegistrarSections(req, res, next) {
          OR (student.enrollment_year_id IS NULL
            AND ${collatedTextSql('student.academic_year')} = ${collatedTextSql('?')}))
        AND ${collatedTextSql('student.status')} = 'Unassigned' COLLATE utf8mb4_unicode_ci
+       AND account.is_active = TRUE
+       AND NOT (${transferredOutStatusSql})
        AND (${candidateGrade} = 'Grade 9'
          OR (${confirmedEnrollmentSql}
            AND (student.promoted_from_year_id IS NULL
@@ -1523,7 +1558,8 @@ export async function assignRegistrarSections(req, res, next) {
       [schoolId, period.academicYearId, period.academicYear, period.academicYearId, grade]
     )
     const students = candidateRows.filter((student) => (
-      !assignmentByUserId.has(Number(student.userId))
+      !isTransferredOut(student)
+      && !assignmentByUserId.has(Number(student.userId))
       && (grade === 'Grade 9' || hasConfirmedCurrentYearCheckIn(student, period))
     ))
     const byId = new Map(students.map((student) => [Number(student.id), student]))

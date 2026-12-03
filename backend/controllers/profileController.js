@@ -88,21 +88,23 @@ export async function updateStaffProfile(req, res, next) {
     return res.status(400).json({ message: 'Upload a valid JPEG, PNG, or WebP signature image.' })
   }
 
-  const changingPassword = Object.hasOwn(body, 'newPassword')
-  if (changingPassword !== Object.hasOwn(body, 'currentPassword')) {
+  const passwordFields = ['currentPassword', 'newPassword']
+  if (passwordFields.some((field) => Object.hasOwn(body, field) && typeof body[field] !== 'string')) {
+    return res.status(400).json({ message: 'Password fields must be text.' })
+  }
+  const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : ''
+  const newPassword = typeof body.newPassword === 'string' ? body.newPassword : ''
+  const changingPassword = currentPassword.trim() !== '' || newPassword.trim() !== ''
+  if (changingPassword && (!currentPassword.trim() || !newPassword.trim())) {
     return res.status(400).json({ message: 'Enter your current password and a new password to change credentials.' })
   }
   if (changingPassword) {
-    if (typeof body.currentPassword !== 'string' || !body.currentPassword
-      || typeof body.newPassword !== 'string' || !body.newPassword) {
-      return res.status(400).json({ message: 'Enter your current password and a new password to change credentials.' })
-    }
     try {
       const [[account]] = await pool.execute(
         'SELECT password FROM users WHERE id = ? LIMIT 1',
         [req.user.id]
       )
-      if (!account || !(await bcrypt.compare(body.currentPassword, account.password))) {
+      if (!account || !(await bcrypt.compare(currentPassword, account.password))) {
         return res.status(401).json({ message: 'Your current password is incorrect.' })
       }
 
@@ -113,7 +115,6 @@ export async function updateStaffProfile(req, res, next) {
          FROM system_security_policy WHERE id = 1`
       )
       if (!policy) throw new Error('The system security policy is missing.')
-      const newPassword = body.newPassword
       const meetsPolicy = newPassword.length >= Number(policy.minPasswordLength)
         && newPassword.length <= 72
         && (!policy.requireMixedCase || (/[a-z]/.test(newPassword) && /[A-Z]/.test(newPassword)))

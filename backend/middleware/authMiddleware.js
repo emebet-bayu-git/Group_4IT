@@ -24,13 +24,47 @@ export async function authenticateUser(req, res, next) {
     const [users] = await pool.execute(
       `SELECT u.id, u.full_name, u.role, u.school_id AS schoolId, u.is_active, u.token_version,
               u.must_change_password,
+              EXISTS (
+                SELECT 1 FROM students transferredStudent
+                WHERE transferredStudent.school_id = u.school_id
+                  AND (
+                    transferredStudent.user_id = u.id
+                    OR (NULLIF(TRIM(transferredStudent.email), '') IS NOT NULL
+                      AND (LOWER(TRIM(u.email)) = LOWER(TRIM(transferredStudent.email))
+                        OR LOWER(TRIM(u.username)) = LOWER(TRIM(transferredStudent.email))))
+                  )
+                  AND (LOWER(TRIM(COALESCE(transferredStudent.academic_status, '')))
+                       IN ('transferred', 'transferred out')
+                    OR LOWER(TRIM(COALESCE(transferredStudent.section_status, '')))
+                       IN ('transferred', 'transferred out')
+                    OR LOWER(TRIM(COALESCE(transferredStudent.status, '')))
+                       IN ('transferred', 'transferred out', 'archived'))
+              ) AS is_transferred_out,
               p.session_timeout_minutes
        FROM users u CROSS JOIN system_security_policy p
        WHERE u.id = ? AND p.id = 1 LIMIT 1`,
       [userId]
     )
-    if (!users.length || !users[0].is_active) {
+    if (!users.length) {
       return res.status(401).json({ message: 'This account is unavailable. Sign in again or contact your administrator.' })
+    }
+    if (Number(users[0].is_transferred_out) === 1) {
+      return res.status(401).json({
+        message: 'This student record has been transferred to another school and can no longer access this school account.',
+        code: 'STUDENT_TRANSFERRED_OUT',
+      })
+    }
+    if (Number(users[0].is_active) !== 1) {
+      const isStudent = normalizeRole(users[0].role) === 'Student'
+      return res.status(401).json(isStudent
+        ? {
+          message: 'This student account is inactive or has been transferred out and cannot access this school.',
+          code: 'STUDENT_ACCOUNT_INACTIVE',
+        }
+        : {
+          message: 'This account is inactive. Sign in again or contact your administrator.',
+          code: 'ACCOUNT_INACTIVE',
+        })
     }
     if (Number(payload.ver) !== Number(users[0].token_version)
       || !Number.isInteger(payload.iat)

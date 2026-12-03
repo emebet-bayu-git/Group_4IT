@@ -64,15 +64,25 @@ export default function StudentList({ onRegisterStudent, onAction: onExternalAct
     axios.get('/api/students', {
       headers: { Authorization: `Bearer ${readSessionToken()}` },
     }).then(({ data }) => {
-      if (active) setStudents((Array.isArray(data) ? data : []).map((student) => ({
-        ...student,
-        gender: normalizeStudentGender(student),
-        roll: String(student.id),
-        section: student.section || '—',
-        status: student.status || '',
-        academicStatus: student.academicStatus || '',
-        initials: String(student.name || '').split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase(),
-      })))
+      if (active) setStudents((Array.isArray(data) ? data : []).map((student) => {
+        const transferred = ['transferred', 'transferred out'].includes(
+          String(student.academicStatus || '').trim().toLowerCase()
+        ) || ['transferred', 'transferred out'].includes(
+          String(student.sectionStatus || '').trim().toLowerCase()
+        )
+        return {
+          ...student,
+          gender: normalizeStudentGender(student),
+          roll: String(student.id),
+          section: transferred ? '—' : student.section || '—',
+          sectionId: transferred ? null : student.sectionId,
+          homeroomTeacherName: transferred ? null : student.homeroomTeacherName,
+          status: transferred ? 'Archived' : student.status || '',
+          academicStatus: transferred ? 'Transferred' : student.academicStatus || '',
+          transferredOut: transferred,
+          initials: String(student.name || '').split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase(),
+        }
+      }))
     }).catch((error) => {
       if (active) {
         setStudents([])
@@ -85,7 +95,9 @@ export default function StudentList({ onRegisterStudent, onAction: onExternalAct
   }, [refreshKey])
   const filtered = useMemo(() => students.filter((student) => {
     const matchesQuery = `${student.name} ${student.roll}`.toLowerCase().includes(query.toLowerCase())
-    return matchesQuery && (!className || student.className === className) && (!section || student.section === section) && (!gender || student.gender === gender) && (!status || student.status === status || student.academicStatus === status || student.promotionStatus === status)
+    const isTransferred = ['transferred', 'transferred out'].includes(String(student.academicStatus || '').trim().toLowerCase())
+      || ['transferred', 'transferred out'].includes(String(student.sectionStatus || '').trim().toLowerCase())
+    return matchesQuery && (!className || student.className === className) && (!section || student.section === section) && (!gender || student.gender === gender) && (!status || student.status === status || student.academicStatus === status || student.promotionStatus === status || (status === 'Transferred Out' && isTransferred))
   }), [students, query, className, section, gender, status])
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize))
   const visible = filtered.slice((page - 1) * pageSize, page * pageSize)
@@ -262,7 +274,7 @@ export default function StudentList({ onRegisterStudent, onAction: onExternalAct
           {canManageStudents && onRegisterStudent && <Button onClick={() => setRegistrationOpen(true)}><UserPlus className="h-4 w-4" />{t('Register student')}</Button>}
         </div>
       </div>
-      <section className="mb-4 rounded-lg border border-slate-200 bg-white p-4 shadow-panel"><div className="grid gap-3 lg:grid-cols-[minmax(240px,1fr)_repeat(4,minmax(130px,auto))]"><label className="relative"><span className="sr-only">{t('Search students')}</span><Search className="absolute left-3 top-3 h-4 w-4 text-slate-400" /><input value={query} onChange={resetPage(setQuery)} placeholder={t('Search name or Student ID')} className="h-10 w-full rounded-md border border-slate-300 pl-9 pr-3 text-sm outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100" /></label><select aria-label={t('Filter by class')} value={className} onChange={resetPage(setClassName)} className={selectClass}><option value="">{t('All classes')}</option>{['Grade 9','Grade 10','Grade 11','Grade 12'].map((item) => <option key={item}>{t(item)}</option>)}</select><select aria-label={t('Filter by section')} value={section} onChange={resetPage(setSection)} className={selectClass}><option value="">{t('All sections')}</option>{sectionOptions.map((item) => <option key={item}>{t(item)}</option>)}</select><select aria-label={t('Filter by gender')} value={gender} onChange={resetPage(setGender)} className={selectClass}><option value="">{t('All genders')}</option><option value="Female">{t('Female')}</option><option value="Male">{t('Male')}</option></select><select aria-label={t('Filter by status')} value={status} onChange={resetPage(setStatus)} className={selectClass}><option value="">{t('All statuses')}</option><option value="Active">{t('Active')}</option><option value="Pending">{t('Pending')}</option><option value="Archived">{t('Archived')}</option><option value="Promoted">{t('Promoted')}</option><option value="Retained">{t('Retained')}</option></select></div></section>
+      <section className="mb-4 rounded-lg border border-slate-200 bg-white p-4 shadow-panel"><div className="grid gap-3 lg:grid-cols-[minmax(240px,1fr)_repeat(4,minmax(130px,auto))]"><label className="relative"><span className="sr-only">{t('Search students')}</span><Search className="absolute left-3 top-3 h-4 w-4 text-slate-400" /><input value={query} onChange={resetPage(setQuery)} placeholder={t('Search name or Student ID')} className="h-10 w-full rounded-md border border-slate-300 pl-9 pr-3 text-sm outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100" /></label><select aria-label={t('Filter by class')} value={className} onChange={resetPage(setClassName)} className={selectClass}><option value="">{t('All classes')}</option>{['Grade 9','Grade 10','Grade 11','Grade 12'].map((item) => <option key={item}>{t(item)}</option>)}</select><select aria-label={t('Filter by section')} value={section} onChange={resetPage(setSection)} className={selectClass}><option value="">{t('All sections')}</option>{sectionOptions.map((item) => <option key={item}>{t(item)}</option>)}</select><select aria-label={t('Filter by gender')} value={gender} onChange={resetPage(setGender)} className={selectClass}><option value="">{t('All genders')}</option><option value="Female">{t('Female')}</option><option value="Male">{t('Male')}</option></select><select aria-label={t('Filter by status')} value={status} onChange={resetPage(setStatus)} className={selectClass}><option value="">{t('All statuses')}</option><option value="Active">{t('Active')}</option><option value="Pending">{t('Pending')}</option><option value="Archived">{t('Archived')}</option><option value="Transferred Out">{t('Transferred Out')}</option><option value="Promoted">{t('Promoted')}</option><option value="Retained">{t('Retained')}</option></select></div></section>
       <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-panel">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[900px] text-left text-sm">
@@ -286,7 +298,17 @@ export default function StudentList({ onRegisterStudent, onAction: onExternalAct
                     <td className="px-4 py-4"><span className="font-medium text-slate-700">{t(student.className || '—')}</span><span className="text-slate-400"> · {t(student.section || '—')}</span>{student.sectionId && <span className="block pt-1 text-xs text-slate-500">{t('Homeroom Teacher')}: {student.homeroomTeacherName || t('Unassigned')}</span>}</td>
                     <td className="px-4 py-4 text-slate-600">{getStudentAgeDisplay(student)}</td>
                     <td className="px-4 py-4 text-slate-600">{student.gender ? t(student.gender) : '—'}</td>
-                    <td className="px-4 py-4"><div className="flex flex-wrap items-center gap-1.5">{student.promotionStatus ? <><StatusBadge status={student.promotionStatus} /><span className="text-xs text-slate-600">{t(student.academicStatus || '')}</span></> : student.academicStatus && <StatusBadge status={student.academicStatus} />}<StatusBadge status={student.sectionId ? 'Assigned' : 'Unassigned'} />{student.sectionId && <span className="text-xs font-medium text-slate-600">{t(student.className || '')} · {t(student.section || '')}</span>}</div></td>
+                    <td className="px-4 py-4"><div className="flex flex-wrap items-center gap-1.5">
+                      {student.transferredOut
+                        ? <StatusBadge status="Transferred Out" />
+                        : <>
+                          {student.promotionStatus
+                            ? <><StatusBadge status={student.promotionStatus} /><span className="text-xs text-slate-600">{t(student.academicStatus || '')}</span></>
+                            : student.academicStatus && <StatusBadge status={student.academicStatus} />}
+                          <StatusBadge status={student.sectionId ? 'Assigned' : 'Unassigned'} />
+                          {student.sectionId && <span className="text-xs font-medium text-slate-600">{t(student.className || '')} · {t(student.section || '')}</span>}
+                        </>}
+                    </div></td>
                     <td className="px-5 py-4"><div className="flex justify-end gap-1">{canResetPasswords && <ResetPasswordInput user={student} busy={actionBusy} onReset={(password) => resetStudentPassword(student, password)} />}<button onClick={() => onAction('View Profile', student)} disabled={actionBusy} className="rounded-md p-2 text-slate-500 hover:bg-primary-50 hover:text-primary-700 disabled:opacity-50" title={t('View profile')} aria-label={t('View {name}', { name: student.name })}><Eye className="h-4 w-4" /></button>{!viewOnly && <><button onClick={() => onAction('Edit', student)} disabled={actionBusy} className="rounded-md p-2 text-slate-500 hover:bg-warning-50 hover:text-warning-700 disabled:opacity-50" title={t('Edit student')} aria-label={t('Edit {name}', { name: student.name })}><Pencil className="h-4 w-4" /></button><button onClick={() => onAction('Archive', student)} disabled={actionBusy} className="rounded-md p-2 text-slate-500 hover:bg-danger-50 hover:text-danger-700 disabled:opacity-50" title={t('Delete student')} aria-label={t('Delete {name}', { name: student.name })}><Archive className="h-4 w-4" /></button></>}</div></td>
                   </tr>
                 )) : <tr><td colSpan="7" className="px-5 py-12 text-center text-slate-500"><SlidersHorizontal className="mx-auto mb-2 h-6 w-6 text-slate-300" />{t('No students match these filters.')}</td></tr>}

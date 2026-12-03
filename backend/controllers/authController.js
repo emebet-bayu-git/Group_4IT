@@ -43,6 +43,22 @@ export async function login(req, res, next) {
               avatar_path, is_active, failed_login_attempts,
               locked_until, locked_until IS NOT NULL AND locked_until > NOW() AS is_locked,
               email = ? AS matched_by_email,
+              EXISTS (
+                SELECT 1 FROM students transferredStudent
+                WHERE transferredStudent.school_id = users.school_id
+                  AND (
+                    transferredStudent.user_id = users.id
+                    OR (NULLIF(TRIM(transferredStudent.email), '') IS NOT NULL
+                      AND (LOWER(TRIM(users.email)) = LOWER(TRIM(transferredStudent.email))
+                        OR LOWER(TRIM(users.username)) = LOWER(TRIM(transferredStudent.email))))
+                  )
+                  AND (LOWER(TRIM(COALESCE(transferredStudent.academic_status, '')))
+                       IN ('transferred', 'transferred out')
+                    OR LOWER(TRIM(COALESCE(transferredStudent.section_status, '')))
+                       IN ('transferred', 'transferred out')
+                    OR LOWER(TRIM(COALESCE(transferredStudent.status, '')))
+                       IN ('transferred', 'transferred out', 'archived'))
+              ) AS is_transferred_out,
               token_version, registration_source, must_change_password
        FROM users
        WHERE email = ? OR username = ? OR (? = TRUE AND id = ?)
@@ -55,7 +71,28 @@ export async function login(req, res, next) {
     console.info('[auth.login] account lookup', {
       foundByEmail: Number(user?.matched_by_email) === 1,
     })
-    if (!user || !user.is_active || !['admin', 'registrar'].includes(user.registration_source)) {
+    if (Number(user?.is_transferred_out) === 1) {
+      return res.status(403).json({
+        message: 'This student record has been transferred to another school and can no longer access this school account.',
+        code: 'STUDENT_TRANSFERRED_OUT',
+      })
+    }
+    if (!user) {
+      return res.status(403).json({ message: 'Account not authorized or pending admin registration' })
+    }
+    if (Number(user.is_active) !== 1) {
+      const isStudent = normalizeRole(user.role) === 'Student'
+      return res.status(403).json(isStudent
+        ? {
+          message: 'This student account is inactive or has been transferred out and cannot access this school.',
+          code: 'STUDENT_ACCOUNT_INACTIVE',
+        }
+        : {
+          message: 'This account is inactive and cannot sign in.',
+          code: 'ACCOUNT_INACTIVE',
+        })
+    }
+    if (!['admin', 'registrar'].includes(user.registration_source)) {
       return res.status(403).json({ message: 'Account not authorized or pending admin registration' })
     }
     if (normalizeRole(user.role) !== 'Super Admin') {

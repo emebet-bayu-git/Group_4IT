@@ -27,6 +27,7 @@ export async function getCurrentYearSectionAssignments(executor, schoolId, perio
             student.full_name AS name, student.gender,
             ${studentGrade} AS gradeLevel,
             student.section_status AS sectionStatus,
+            student.academic_status AS academicStatus,
             student.promoted_from_year_id AS promotedFromYearId,
             student.status AS studentStatus,
             section.id AS sectionId, section.section_name AS sectionName,
@@ -113,13 +114,22 @@ export async function getCurrentYearSectionAssignments(executor, schoolId, perio
      LEFT JOIN users homeroom ON homeroom.id = section.homeroom_teacher_id
        AND homeroom.school_id = student.school_id
      WHERE student.school_id = ? AND student.status IN ('Active', 'Unassigned')
+       AND LOWER(TRIM(COALESCE(student.academic_status, '')))
+         NOT IN ('transferred', 'transferred out')
+       AND LOWER(TRIM(COALESCE(student.section_status, '')))
+         NOT IN ('transferred', 'transferred out')
        AND section.id IS NOT NULL
      ORDER BY section.section_name, student.full_name, student.user_id`,
     [period.academicYearId, period.academicYearId, period.termId,
       period.academicYearId, period.academicYearId, period.termId,
       period.academicYearId, period.academicYearId, period.termId, schoolId]
   )
-  return rows
+  return rows.filter((row) => {
+    const academicStatus = String(row.academicStatus || '').trim().toLowerCase()
+    const sectionStatus = String(row.sectionStatus || '').trim().toLowerCase()
+    return !['transferred', 'transferred out'].includes(academicStatus)
+      && !['transferred', 'transferred out'].includes(sectionStatus)
+  })
 }
 
 function normalizedGrade(value) {

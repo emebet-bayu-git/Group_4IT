@@ -1144,6 +1144,7 @@ export async function ensureAdminWorkspaceSchema() {
   await ensureColumn('students', 'email', 'VARCHAR(100) NULL')
   await ensureColumn('students', 'dob', 'DATE NULL')
   await ensureColumn('students', 'date_of_birth', 'DATE NULL')
+  await ensureColumn('students', 'birth_date', 'DATE NULL')
   await ensureNullableColumn('students', 'date_of_birth', 'DATE NULL')
   await ensureColumn('students', 'grade', "ENUM('Grade 9', 'Grade 10', 'Grade 11', 'Grade 12') NULL")
   await ensureColumn('students', 'grade_level', 'VARCHAR(20) NULL')
@@ -1208,7 +1209,9 @@ export async function ensureAdminWorkspaceSchema() {
   await ensureColumn('students', 'created_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP')
   await pool.query(
     `UPDATE students
-     SET dob = COALESCE(dob, date_of_birth),
+     SET dob = COALESCE(dob, date_of_birth, birth_date),
+         date_of_birth = COALESCE(date_of_birth, dob, birth_date),
+         birth_date = COALESCE(birth_date, date_of_birth, dob),
          grade = COALESCE(grade, grade_level),
          phone_number = COALESCE(phone_number, phone),
          guardian_relation = COALESCE(guardian_relation, relationship),
@@ -1803,6 +1806,8 @@ export async function ensureAdminWorkspaceSchema() {
     source_student_photo_url VARCHAR(500) NULL,
     source_student_gender VARCHAR(20) NULL,
     source_student_date_of_birth DATE NULL,
+    source_student_phone VARCHAR(40) NULL,
+    source_student_birth_year SMALLINT NULL,
     source_student_age SMALLINT NULL,
     source_student_address VARCHAR(1000) NULL,
     source_student_guardian_name VARCHAR(150) NULL,
@@ -1828,6 +1833,8 @@ export async function ensureAdminWorkspaceSchema() {
   await ensureColumn('registrar_student_result_transfers', 'source_student_photo_url', 'VARCHAR(500) NULL')
   await ensureColumn('registrar_student_result_transfers', 'source_student_gender', 'VARCHAR(20) NULL')
   await ensureColumn('registrar_student_result_transfers', 'source_student_date_of_birth', 'DATE NULL')
+  await ensureColumn('registrar_student_result_transfers', 'source_student_phone', 'VARCHAR(40) NULL')
+  await ensureColumn('registrar_student_result_transfers', 'source_student_birth_year', 'SMALLINT NULL')
   await ensureColumn('registrar_student_result_transfers', 'source_student_age', 'SMALLINT NULL')
   await ensureColumn('registrar_student_result_transfers', 'source_student_address', 'VARCHAR(1000) NULL')
   await ensureColumn('registrar_student_result_transfers', 'source_student_guardian_name', 'VARCHAR(150) NULL')

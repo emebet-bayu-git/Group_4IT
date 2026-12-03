@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "vitest run src/components/RegistrarTransferResultsView.test.jsx src/components/RegisterStudent.test.jsx src/components/RegistrarResultsView.test.jsx src/pages/LoginPage.test.jsx --maxWorkers=1 --minWorkers=1"
   },
   "dependencies": {
     "axios": "latest",
@@ -17,10 +18,14 @@
     "recharts": "latest"
   },
   "devDependencies": {
+    "@testing-library/react": "^16.3.0",
+    "@testing-library/user-event": "^14.6.1",
     "@vitejs/plugin-react": "^4.7.0",
     "autoprefixer": "latest",
+    "jsdom": "^26.1.0",
     "postcss": "latest",
     "tailwindcss": "^3.4.17",
-    "vite": "^6.4.1"
+    "vite": "^6.4.1",
+    "vitest": "^3.2.4"
   }
 }

@@ -56,6 +56,28 @@ export function normalizeStudentBirthDetails(dateOfBirth, birthYear, asOf = new 
   }
 }
 
+export function deriveStudentDateOfBirth(dateOfBirth, birthYear, age, asOf = new Date()) {
+  const parsedDate = parseFlexibleDate(dateOfBirth)
+  if (!parsedDate.valid) return null
+  if (parsedDate.date) return parsedDate.date
+
+  const currentDate = asOf instanceof Date ? asOf : new Date(asOf)
+  if (Number.isNaN(currentDate.getTime())) return null
+  const currentEthiopianYear = getEthiopianDateParts(currentDate.toISOString().slice(0, 10))?.year
+  const suppliedAge = age === null || age === undefined || String(age).trim() === ''
+    ? Number.NaN
+    : Number(age)
+  const year = parsedDate.ethiopianYear
+    ?? parseBirthYear(birthYear)
+    ?? (Number.isSafeInteger(suppliedAge) && suppliedAge >= 0 && suppliedAge <= 120
+      ? currentEthiopianYear - suppliedAge
+      : null)
+  if (!Number.isInteger(year) || year < 1 || year > currentEthiopianYear) return null
+
+  // Use the Ethiopian new year as a stable fallback when only the year or age is known.
+  return parseFlexibleDate(`1 Meskerem ${year}`).date
+}
+
 export function calculateStudentAge(dateOfBirth, birthYear, asOf = new Date()) {
   return normalizeStudentBirthDetails(dateOfBirth, birthYear, asOf).age
 }

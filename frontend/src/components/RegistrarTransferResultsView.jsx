@@ -8,6 +8,8 @@ import { toastApiError } from '../utils/toast.jsx'
 import { transcriptNumber } from '../utils/transcriptData.js'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 import { formatAcademicYearEc } from '../utils/academicYearFormat.js'
+import { deriveStudentDateOfBirth } from '../../../shared/studentAge.js'
+import RegisterStudent from './RegisterStudent.jsx'
 
 const transferPeriodKey = (period) => [
   period.academicYearId,
@@ -44,24 +46,6 @@ function formatTransferDate(value) {
   const date = String(value).slice(0, 10)
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return ''
   return new Date(`${date}T00:00:00`).toLocaleDateString()
-}
-
-function canRegisterTransferStudent(transfer) {
-  const dateOfBirth = String(transfer.sourceStudentDateOfBirth || '').slice(0, 10)
-  const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)
-    ? new Date(`${dateOfBirth}T00:00:00Z`)
-    : null
-  const validDate = parsedDate && !Number.isNaN(parsedDate.getTime())
-    && parsedDate.toISOString().slice(0, 10) === dateOfBirth
-  return Boolean(
-    transfer.sourceStudentName
-    && transfer.sourceSchoolName
-    && ['Female', 'Male'].includes(transfer.sourceStudentGender)
-    && validDate
-    && transfer.sourceStudentAddress?.trim()
-    && transfer.sourceStudentGuardianName?.trim()
-    && transfer.sourceStudentGuardianPhone?.replace(/\D/g, '').length >= 7
-  )
 }
 
 function TransferStudentPhoto({ src, t }) {
@@ -107,6 +91,7 @@ export default function RegistrarTransferResultsView() {
   const [periodsLoading, setPeriodsLoading] = useState(false)
   const [sending, setSending] = useState(false)
   const [acceptingTransferId, setAcceptingTransferId] = useState('')
+  const [deletingTransferId, setDeletingTransferId] = useState('')
   const [receivingStudentIds, setReceivingStudentIds] = useState({})
   const [acceptModes, setAcceptModes] = useState({})
 
@@ -141,6 +126,7 @@ export default function RegistrarTransferResultsView() {
   useEffect(() => {
     if (!selectedStudentId) {
       setSourcePeriods([])
+      setSelectedPeriods(new Set())
       setPeriodsLoading(false)
       return undefined
     }
@@ -172,6 +158,14 @@ export default function RegistrarTransferResultsView() {
     })
   }
 
+  const changeSelectedStudent = (event) => {
+    const nextStudentId = event.target.value
+    setSelectedStudentId(nextStudentId)
+    setSourcePeriods([])
+    setSelectedPeriods(new Set())
+    setPeriodsLoading(Boolean(nextStudentId))
+  }
+
   const sendSelectedResults = async (event) => {
     event.preventDefault()
     if (!recipientSchoolId || !selectedStudentId || !selectedPeriods.size) return
@@ -197,18 +191,47 @@ export default function RegistrarTransferResultsView() {
     }
   }
 
-  const acceptTransfer = async (transfer) => {
+  const acceptTransfer = async (transfer, registrationData = null) => {
     const mode = acceptModes[transfer.id] || 'match'
     const studentId = receivingStudentIds[transfer.id]
     if (mode === 'match' && !studentId) return
-    if (mode === 'register' && !canRegisterTransferStudent(transfer)) return
     setAcceptingTransferId(String(transfer.id))
     try {
+      const requestBody = mode === 'match'
+        ? { mode, studentId: Number(studentId) }
+        : new FormData()
+      if (mode === 'register') {
+        requestBody.append('mode', mode)
+        const append = (field, value) => requestBody.append(field, String(value ?? ''))
+        append('fullName', transfer.sourceStudentName || registrationData.fullName)
+        append('gender', transfer.sourceStudentGender || registrationData.gender)
+        append('dateOfBirth', transfer.sourceStudentDateOfBirth || registrationData.dob)
+        append('studentPhone', registrationData.phoneNumber)
+        append('email', registrationData.email)
+        append('region', registrationData.region)
+        append('zone', registrationData.zone)
+        append('woreda', registrationData.woreda)
+        append('kebele', registrationData.kebele)
+        append('houseNo', registrationData.houseNo)
+        append('guardianName', registrationData.guardianName)
+        append('guardianPhone', registrationData.guardianPhone)
+        append('guardianEmail', registrationData.guardianEmail)
+        append('guardianRelationship', registrationData.guardianRelation)
+        append('localAddress', [
+          registrationData.region,
+          registrationData.zone,
+          registrationData.woreda,
+          registrationData.kebele,
+          registrationData.houseNo,
+        ].filter(Boolean).join(', '))
+        append('emergencyContactName', registrationData.emergencyContactName)
+        append('emergencyContactPhone', registrationData.emergencyContactPhone)
+        if (registrationData.photoFile) requestBody.append('photo', registrationData.photoFile)
+        if (registrationData.parentPhoto) requestBody.append('parent_photo', registrationData.parentPhoto)
+      }
       const { data } = await axios.post(
         `/api/registrar/result-transfers/${encodeURIComponent(transfer.id)}/accept`,
-        mode === 'match'
-          ? { mode, studentId: Number(studentId) }
-          : { mode },
+        requestBody,
         { headers: { Authorization: 'Bearer ' + readSessionToken() } }
       )
       const recipient = data?.student || students.find((student) => String(student.id) === String(studentId))
@@ -231,9 +254,27 @@ export default function RegistrarTransferResultsView() {
         : item))
       toast.success(t(data?.message || 'Transferred marks were added to the student transcript.'))
     } catch (error) {
+      if (mode === 'register') throw error
       toastApiError(error, 'Unable to accept transferred marks.', t)
     } finally {
       setAcceptingTransferId('')
+    }
+  }
+
+  const deleteTransfer = async (transfer) => {
+    if (!window.confirm(t('Delete this pending transfer request?'))) return
+    setDeletingTransferId(String(transfer.id))
+    try {
+      const { data } = await axios.delete(
+        `/api/registrar/result-transfers/${encodeURIComponent(transfer.id)}`,
+        { headers: { Authorization: 'Bearer ' + readSessionToken() } }
+      )
+      setIncomingTransfers((current) => current.filter((item) => item.id !== transfer.id))
+      toast.success(t(data?.message || 'Pending incoming transfer request deleted.'))
+    } catch (error) {
+      toastApiError(error, 'Unable to delete incoming transfer request.', t)
+    } finally {
+      setDeletingTransferId('')
     }
   }
 
@@ -282,7 +323,7 @@ export default function RegistrarTransferResultsView() {
               required
               value={selectedStudentId}
               disabled={optionsLoading || !students.length}
-              onChange={(event) => setSelectedStudentId(event.target.value)}
+              onChange={changeSelectedStudent}
               className="mt-1 h-10 w-full rounded-md border border-slate-300 px-3 disabled:bg-slate-100"
             >
               <option value="">{t('Select a student')}</option>
@@ -351,8 +392,11 @@ export default function RegistrarTransferResultsView() {
             {incomingTransfers.map((transfer) => {
               const isPending = transfer.status === 'Pending'
               const acceptMode = acceptModes[transfer.id] || 'match'
-              const canRegister = canRegisterTransferStudent(transfer)
-              const dateOfBirth = formatTransferDate(transfer.sourceStudentDateOfBirth)
+              const dateOfBirth = formatTransferDate(deriveStudentDateOfBirth(
+                transfer.sourceStudentDateOfBirth,
+                transfer.sourceStudentBirthYear,
+                transfer.sourceStudentAge
+              ))
               return <li key={transfer.id} className="rounded-lg border border-slate-200 p-4">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
@@ -365,9 +409,21 @@ export default function RegistrarTransferResultsView() {
                       {transfer.sourceStudentNumber ? ` · ${t('ID/Code')} ${transfer.sourceStudentNumber}` : ''}
                     </p>
                   </div>
-                  <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${isPending ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
-                    {t(transfer.status)}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {isPending && <Button
+                      type="button"
+                      variant="danger"
+                      className="h-8 px-3"
+                      loading={deletingTransferId === String(transfer.id)}
+                      disabled={Boolean(deletingTransferId) || Boolean(acceptingTransferId)}
+                      onClick={() => deleteTransfer(transfer)}
+                    >
+                      {t('Delete')}
+                    </Button>}
+                    <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${isPending ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
+                      {t(transfer.status)}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="mt-4 grid gap-3 sm:grid-cols-[6rem_minmax(0,1fr)]">
@@ -385,11 +441,11 @@ export default function RegistrarTransferResultsView() {
                         .filter(Boolean).join(' · ') || t('Profile details unavailable')}
                     </p>
                     {transfer.sourceStudentAddress && <p className="mt-1 break-words">
-                      {t('Address')}: {transfer.sourceStudentAddress}
+                      {t('Sending-school address (reference)')}: {transfer.sourceStudentAddress}
                     </p>}
                     {(transfer.sourceStudentGuardianName || transfer.sourceStudentGuardianPhone)
                       && <p className="mt-1">
-                        {t('Guardian')}: {[transfer.sourceStudentGuardianName, transfer.sourceStudentGuardianPhone]
+                        {t('Sending-school guardian (reference)')}: {[transfer.sourceStudentGuardianName, transfer.sourceStudentGuardianPhone]
                           .filter(Boolean).join(' · ')}
                       </p>}
                     {transfer.sourceStudentInitialAdmissionDate && <p className="mt-1">
@@ -420,7 +476,6 @@ export default function RegistrarTransferResultsView() {
                           type="radio"
                           name={`accept-mode-${transfer.id}`}
                           checked={acceptMode === 'register'}
-                          disabled={!canRegister}
                           onChange={() => setAcceptModes((current) => ({ ...current, [transfer.id]: 'register' }))}
                         />
                         {t('Register as new student & Accept')}
@@ -442,21 +497,20 @@ export default function RegistrarTransferResultsView() {
                         </option>)}
                       </select>
                     </label>}
-                    {!canRegister && <p className="text-sm text-amber-700">
-                      {t('New-student registration needs complete profile details from the sending school. You can still match an existing student.')}
-                    </p>}
-                    <Button
+                    {acceptMode === 'register' && <RegisterStudent
+                      key={`transfer-registration-${transfer.id}`}
+                      transferRegistration={transfer}
+                      onCancel={() => setAcceptModes((current) => ({ ...current, [transfer.id]: 'match' }))}
+                      onComplete={(registrationData) => acceptTransfer(transfer, registrationData)}
+                    />}
+                    {acceptMode === 'match' && <Button
                       type="button"
                       loading={acceptingTransferId === String(transfer.id)}
-                      disabled={(acceptMode === 'match' && !receivingStudentIds[transfer.id])
-                        || (acceptMode === 'register' && !canRegister)
-                        || Boolean(acceptingTransferId)}
+                      disabled={!receivingStudentIds[transfer.id] || Boolean(acceptingTransferId)}
                       onClick={() => acceptTransfer(transfer)}
                     >
-                      {acceptMode === 'register'
-                        ? t('Register as new student & Accept')
-                        : t('Accept and add to transcript')}
-                    </Button>
+                      {t('Accept and add to transcript')}
+                    </Button>}
                   </div>
                   : <p className="mt-3 text-sm text-emerald-800">
                     {t('Added to')}: {transfer.recipientStudentName}
