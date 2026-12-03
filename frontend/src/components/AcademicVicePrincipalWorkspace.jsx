@@ -10,6 +10,7 @@ import { formatAcademicPeriodEc, formatAcademicYearEc } from '../utils/academicY
 
 const grades = ['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12']
 const streams = ['Natural Science', 'Social Science']
+const departmentCategories = ['Natural', 'Social', 'Both']
 const requiresStream = (gradeLevel) => gradeLevel === 'Grade 11' || gradeLevel === 'Grade 12'
 const isValidWeeklyPeriodCount = (value) => {
   const count = Number(value)
@@ -20,6 +21,23 @@ const normalizeStream = (value) => {
   if (normalized === 'natural science') return 'Natural Science'
   if (normalized === 'social science') return 'Social Science'
   return ''
+}
+const streamForDepartment = (department) => ({
+  Natural: 'Natural Science',
+  Social: 'Social Science',
+  Both: 'Both',
+}[department] || '')
+const departmentForStream = (stream) => ({
+  'Natural Science': 'Natural',
+  'Social Science': 'Social',
+  Both: 'Both',
+}[stream] || '')
+const displayCurriculumStream = (subject) => {
+  if (subject.stream === 'General') {
+    return departmentCategories.includes(subject.department) ? subject.department : '—'
+  }
+  if (subject.stream === 'Both') return 'Both'
+  return departmentForStream(subject.stream) || subject.stream || '—'
 }
 const isLegacySectionStream = (stream) => !streams.includes(String(stream || '').trim())
 const inputClass = 'mt-1 h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100'
@@ -54,7 +72,7 @@ export default function AcademicVicePrincipalWorkspace({
   const [curriculumStream, setCurriculumStream] = useState('General')
   const [sectionStream, setSectionStream] = useState('')
   const [curriculumForm, setCurriculumForm] = useState({
-    subjectName: '', department: '', weeklyPeriods: '4',
+    subjectName: '', departmentType: '', department: '', weeklyPeriods: '4',
   })
   const [editingSubjectId, setEditingSubjectId] = useState(null)
   const [weeklyPeriodDrafts, setWeeklyPeriodDrafts] = useState({})
@@ -71,7 +89,7 @@ export default function AcademicVicePrincipalWorkspace({
     streamValue = '',
   ) => {
     const requestStream = requiresStream(nextGrade)
-      ? normalizeStream(streamValue) || normalizeStream(sectionStream) || streams[0]
+      ? streamValue === 'Both' ? 'Both' : normalizeStream(streamValue) || normalizeStream(sectionStream) || streams[0]
       : 'General'
     const requestSectionName = workspace?.sections.find(
       (section) => String(section.id) === String(nextSectionId),
@@ -92,7 +110,7 @@ export default function AcademicVicePrincipalWorkspace({
             ...(isSubjectAssignments && requestSectionName ? { section: requestSectionName } : {}),
             ...(isWorkload && academicYearId ? { academicYearId } : {}),
             ...(isWorkload ? { termId: termId || 'all' } : {}),
-            ...(isSubjectRegister && (!requiresStream(nextGrade) || streams.includes(streamValue))
+            ...(isSubjectRegister && (!requiresStream(nextGrade) || streams.includes(streamValue) || streamValue === 'Both')
               ? { stream: requestStream }
               : {}),
             ...(!isSubjectRegister && includeAssignmentCurriculum
@@ -405,7 +423,10 @@ export default function AcademicVicePrincipalWorkspace({
       toast.error(t('Weekly periods must be between 1 and 7.'))
       return
     }
-    if (requiresStream(grade) && !streams.includes(curriculumStream)) {
+    const selectedStream = departmentCategories.includes(curriculumForm.departmentType)
+      ? streamForDepartment(curriculumForm.departmentType)
+      : curriculumStream
+    if (requiresStream(grade) && ![...streams, 'Both'].includes(selectedStream)) {
       toast.error(t('Select a stream before registering or viewing Grade 11 or Grade 12 subjects.'))
       return
     }
@@ -413,7 +434,7 @@ export default function AcademicVicePrincipalWorkspace({
     try {
       const payload = {
         gradeLevel: grade,
-        stream: requiresStream(grade) ? curriculumStream : 'General',
+        stream: requiresStream(grade) ? selectedStream : 'General',
         subjectName: curriculumForm.subjectName,
         department: curriculumForm.department,
         weeklyPeriods: Number(curriculumForm.weeklyPeriods),
@@ -424,7 +445,7 @@ export default function AcademicVicePrincipalWorkspace({
         await axios.post(`${curriculumApiBase}/curriculum`, payload, authConfig())
       }
       toast.success(t('Curriculum subject saved.'))
-      setCurriculumForm({ subjectName: '', department: '', weeklyPeriods: '4' })
+      setCurriculumForm({ subjectName: '', departmentType: '', department: '', weeklyPeriods: '4' })
       setEditingSubjectId(null)
       await load(grade, '', false, '', '', curriculumStream)
     } catch (error) {
@@ -442,7 +463,7 @@ export default function AcademicVicePrincipalWorkspace({
         ...authConfig(),
         data: {
           gradeLevel: grade,
-          stream: requiresStream(grade) ? curriculumStream : 'General',
+          stream: requiresStream(grade) ? subject.stream : 'General',
         },
       })
       toast.success(t('Curriculum subject deleted.'))
@@ -480,15 +501,23 @@ export default function AcademicVicePrincipalWorkspace({
         : 'View Teacher Assignments'
   const editCurriculumSubject = (subject) => {
     setEditingSubjectId(subject.subjectId)
+    if (requiresStream(grade)) {
+      setCurriculumStream(subject.stream === 'Both' ? 'Both' : normalizeStream(subject.stream) || curriculumStream)
+    }
+    const category = departmentCategories.includes(subject.department)
+      ? subject.department
+      : departmentForStream(subject.stream)
+    const isCustomDepartment = Boolean(subject.department) && !departmentCategories.includes(subject.department)
     setCurriculumForm({
       subjectName: subject.name,
-      department: subject.department || '',
+      departmentType: category || (isCustomDepartment ? 'Custom' : ''),
+      department: isCustomDepartment ? subject.department : category,
       weeklyPeriods: String(subject.weeklyPeriods),
     })
   }
   const cancelCurriculumEdit = () => {
     setEditingSubjectId(null)
-    setCurriculumForm({ subjectName: '', department: '', weeklyPeriods: '4' })
+    setCurriculumForm({ subjectName: '', departmentType: '', department: '', weeklyPeriods: '4' })
   }
 
   return (
@@ -548,9 +577,19 @@ export default function AcademicVicePrincipalWorkspace({
           </label>
           {isSubjectRegister && requiresStream(grade) && <label className="block text-sm font-semibold text-slate-700">
             <span className="mb-1.5 flex items-center gap-2"><BookOpen className="h-4 w-4 text-primary-700" aria-hidden="true" />{t('Stream')}</span>
-            <select required value={curriculumStream} disabled={loading || busy === 'curriculum'} onChange={(event) => { cancelCurriculumEdit(); setCurriculumStream(event.target.value) }} className={`${inputClass} h-12 rounded-xl transition focus:border-primary-500 focus:ring-4 focus:ring-primary-100 disabled:cursor-not-allowed disabled:bg-slate-50`}>
+            <select required value={curriculumStream} disabled={loading || busy === 'curriculum'} onChange={(event) => {
+              const nextStream = event.target.value
+              cancelCurriculumEdit()
+              setCurriculumStream(nextStream)
+              setCurriculumForm((current) => {
+                if (!departmentCategories.includes(current.departmentType)) return current
+                const departmentType = departmentForStream(nextStream)
+                return { ...current, departmentType, department: departmentType }
+              })
+            }} className={`${inputClass} h-12 rounded-xl transition focus:border-primary-500 focus:ring-4 focus:ring-primary-100 disabled:cursor-not-allowed disabled:bg-slate-50`}>
               <option value="">{t('Select a stream')}</option>
               {streams.map((stream) => <option key={stream} value={stream}>{t(stream)}</option>)}
+              <option value="Both">{t('Both')}</option>
             </select>
           </label>}
           {isSubjectAssignments && requiresStream(grade) && <label className="block text-sm font-semibold text-slate-700">
@@ -748,7 +787,34 @@ export default function AcademicVicePrincipalWorkspace({
                       </label>
                       <label className="block text-sm font-semibold text-slate-700">
                         {t('Department / Specialization')}
-                        <input maxLength={100} value={curriculumForm.department} onChange={(event) => setCurriculumForm((current) => ({ ...current, department: event.target.value }))} className={`${inputClass} h-11 rounded-xl`} />
+                        <select
+                          value={curriculumForm.departmentType}
+                          onChange={(event) => {
+                            const departmentType = event.target.value
+                            setCurriculumForm((current) => ({
+                              ...current,
+                              departmentType,
+                              department: departmentCategories.includes(departmentType) ? departmentType : '',
+                            }))
+                            const stream = streamForDepartment(departmentType)
+                            if (requiresStream(grade) && stream) setCurriculumStream(stream)
+                          }}
+                          className={`${inputClass} h-11 rounded-xl`}
+                        >
+                          <option value="">{t('Select a department / stream')}</option>
+                          {departmentCategories.map((category) => (
+                            <option key={category} value={category}>{t(category)}</option>
+                          ))}
+                          <option value="Custom">{t('Custom department / specialization')}</option>
+                        </select>
+                        {curriculumForm.departmentType === 'Custom' && <input
+                          maxLength={100}
+                          aria-label={t('Custom department / specialization')}
+                          placeholder={t('Enter a department or specialization')}
+                          value={curriculumForm.department}
+                          onChange={(event) => setCurriculumForm((current) => ({ ...current, department: event.target.value }))}
+                          className={`${inputClass} h-11 rounded-xl`}
+                        />}
                       </label>
                       <label className="block text-sm font-semibold text-slate-700">
                         {t('Weekly Periods')}
@@ -759,7 +825,11 @@ export default function AcademicVicePrincipalWorkspace({
                       <div className="flex items-center gap-2">
                         <button disabled={busy === 'curriculum' || loading
                           || !isValidWeeklyPeriodCount(curriculumForm.weeklyPeriods)
-                          || requiresStream(grade) && !streams.includes(curriculumStream)} className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-primary-800 px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-primary-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50">
+                          || requiresStream(grade) && ![...streams, 'Both'].includes(
+                            departmentCategories.includes(curriculumForm.departmentType)
+                              ? streamForDepartment(curriculumForm.departmentType)
+                              : curriculumStream,
+                          )} className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-primary-800 px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-primary-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50">
                           {busy === 'curriculum' ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <BookOpen className="h-4 w-4" />}
                           {t(busy === 'curriculum' ? 'Saving…' : editingSubjectId ? 'Save changes' : 'Register Subject')}
                         </button>
@@ -773,7 +843,7 @@ export default function AcademicVicePrincipalWorkspace({
                   <article className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                     <div className="border-b border-slate-200 bg-slate-50/70 px-5 py-4 sm:px-6">
                       <h2 className="font-bold text-slate-900">{t('Registered curriculum subjects')}</h2>
-                      <p className="mt-1 text-sm text-slate-600">{t(grade)}{requiresStream(grade) && streams.includes(curriculumStream) ? ` · ${t(curriculumStream)}` : ''} · {curriculumSubjects.length} {t('subjects')}</p>
+                      <p className="mt-1 text-sm text-slate-600">{t(grade)}{requiresStream(grade) && [...streams, 'Both'].includes(curriculumStream) ? ` · ${t(curriculumStream)}` : ''} · {curriculumSubjects.length} {t('subjects')}</p>
                     </div>
                     <div className="overflow-x-auto">
                       <table className="w-full min-w-[840px] text-left text-sm">
@@ -793,7 +863,7 @@ export default function AcademicVicePrincipalWorkspace({
                               <td className="px-5 py-4 text-slate-600">{subject.department || '—'}</td>
                               <td className="px-5 py-4">
                                 <span className="inline-flex rounded-full bg-primary-50 px-2.5 py-1 text-xs font-medium text-primary-800">
-                                  {requiresStream(grade) ? t(subject.stream) : '—'}
+                                  {t(displayCurriculumStream(subject))}
                                 </span>
                               </td>
                               <td className="px-5 py-4 tabular-nums text-slate-600">{subject.weeklyPeriods}</td>
@@ -827,7 +897,7 @@ export default function AcademicVicePrincipalWorkspace({
                           ))}
                           {!curriculumSubjects.length && <tr>
                             <td colSpan="5" className="px-5 py-10 text-center text-slate-500">
-                              {requiresStream(grade) && !streams.includes(curriculumStream)
+                              {requiresStream(grade) && ![...streams, 'Both'].includes(curriculumStream)
                                 ? t('Select a stream before registering or viewing Grade 11 or Grade 12 subjects.')
                                 : t('No curriculum subjects are configured for this grade.')}
                             </td>

@@ -12,6 +12,12 @@ const normalizeStream = (value) => {
   if (normalized === 'social science') return 'Social Science'
   return ''
 }
+const normalizeCurriculumStream = (value) =>
+  String(value || '').trim().toLowerCase() === 'both' ? 'Both' : normalizeStream(value)
+const curriculumStreamsFor = (gradeLevel, stream) => {
+  if (!requiresStream(gradeLevel)) return ['General']
+  return stream === 'Both' ? streams : [stream]
+}
 const isLegacyStream = (stream) => !normalizeStream(stream)
 const validId = (value) => /^\d+$/.test(String(value)) && Number.isSafeInteger(Number(value)) && Number(value) > 0
 const collatedTextSql = (expression) =>
@@ -440,20 +446,19 @@ export async function getAcademicVicePrincipalWorkspace(req, res, next) {
 
 export async function getSchoolAdminCurriculum(req, res, next) {
   const gradeLevel = typeof req.query.grade === 'string' ? req.query.grade : ''
-  const requestedStream = normalizeStream(req.query.stream)
+  const requestedStream = normalizeCurriculumStream(req.query.stream)
   if (!grades.includes(gradeLevel)) {
     return res.status(400).json({ message: 'Choose a valid grade level.' })
   }
-  const curriculumStream = requiresStream(gradeLevel)
-    ? requestedStream
-    : 'General'
+  const curriculumStream = requiresStream(gradeLevel) ? requestedStream : 'General'
   try {
     const schoolId = await getSchoolId(req.user.id, req.user.role)
     if (!validId(schoolId)) {
       return res.status(403).json({ message: 'Your School Admin account is not assigned to a school.' })
     }
     const activePeriod = await getActiveAcademicYear(pool, schoolId)
-    const [curriculumSubjects] = curriculumStream
+    const streamValues = curriculumStream === 'Both' ? streams : [curriculumStream]
+    const [curriculumRows] = curriculumStream
       ? await pool.execute(
         `SELECT curriculum.subject_id AS subjectId, subject.name,
                 subject.department, curriculum.weekly_periods AS weeklyPeriods,
@@ -462,11 +467,26 @@ export async function getSchoolAdminCurriculum(req, res, next) {
          JOIN school_subjects subject ON subject.id = curriculum.subject_id
            AND subject.school_id = curriculum.school_id
          WHERE curriculum.school_id = ? AND curriculum.grade_level = ?
-           AND curriculum.stream = ?
+           AND curriculum.stream IN (${streamValues.map(() => '?').join(', ')})
          ORDER BY subject.name`,
-        [schoolId, gradeLevel, curriculumStream]
+        [schoolId, gradeLevel, ...streamValues]
       )
       : [[]]
+    const curriculumSubjects = curriculumStream === 'Both'
+      ? [...curriculumRows.reduce((subjects, subject) => {
+        const key = Number(subject.subjectId)
+        const existing = subjects.get(key)
+        if (existing) {
+          existing.streams.add(subject.stream)
+        } else {
+          subjects.set(key, { ...subject, streams: new Set([subject.stream]) })
+        }
+        return subjects
+      }, new Map()).values()].map(({ streams: subjectStreams, ...subject }) => ({
+        ...subject,
+        stream: subjectStreams.size > 1 ? 'Both' : [...subjectStreams][0],
+      }))
+      : curriculumRows
     return res.json({
       academicYearId: activePeriod ? Number(activePeriod.academicYearId) : null,
       academicYear: activePeriod?.academicYear || '',
@@ -670,13 +690,14 @@ export async function saveAcademicSectionStream(req, res, next) {
 export async function saveAcademicCurriculumSubject(req, res, next) {
   const { gradeLevel, subjectName, department } = req.body ?? {}
   const rawStream = typeof req.body?.stream === 'string' ? req.body.stream : ''
-  const requestedStream = normalizeStream(rawStream)
+  const requestedStream = normalizeCurriculumStream(rawStream)
   const curriculumStream = requiresStream(gradeLevel) ? requestedStream : 'General'
+  const targetStreams = curriculumStreamsFor(gradeLevel, curriculumStream)
   const weeklyPeriods = Number(req.body?.weeklyPeriods)
   if (!grades.includes(gradeLevel) || typeof subjectName !== 'string'
     || !subjectName.trim() || subjectName.trim().length > 100
     || !isValidWeeklyPeriodCount(weeklyPeriods)
-    || requiresStream(gradeLevel) && !streams.includes(curriculumStream)
+    || requiresStream(gradeLevel) && ![...streams, 'Both'].includes(curriculumStream)
     || !requiresStream(gradeLevel) && rawStream && rawStream.trim().toLowerCase() !== 'general'
     || department != null && (typeof department !== 'string' || department.trim().length > 100)) {
     return res.status(400).json({ message: 'Weekly periods must be an integer between 1 and 7, with valid grade, stream, subject, and department.' })
@@ -698,33 +719,43 @@ export async function saveAcademicCurriculumSubject(req, res, next) {
       [schoolId, subjectName.trim(), department?.trim() || null]
     )
     const subjectId = Number(subjectRows.insertId)
-    await connection.execute(
-      `INSERT INTO school_grade_curriculum
-         (school_id, grade_level, stream, subject_id, weekly_periods)
-       VALUES (?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE weekly_periods = VALUES(weekly_periods)`,
-      [schoolId, gradeLevel, curriculumStream, subjectId, weeklyPeriods]
-    )
-    if (period) {
+    for (const stream of targetStreams) {
       await connection.execute(
-        `UPDATE section_subject_teachers assignment
-         JOIN school_sections section ON section.id = assignment.section_id
-           AND section.school_id = assignment.school_id
-         SET assignment.weekly_periods = ?
-         WHERE assignment.school_id = ? AND assignment.academic_year_id = ?
-           AND section.academic_year_label = ?
-           AND assignment.subject_id = ? AND section.grade_level = ?
-           AND (
-             (section.grade_level IN ('Grade 9', 'Grade 10') AND ? = 'General')
-             OR (section.grade_level IN ('Grade 11', 'Grade 12') AND section.stream = ?)
-           )`,
-        [weeklyPeriods, schoolId, period.academicYearId, period.academicYear,
-          subjectId, gradeLevel,
-          curriculumStream, curriculumStream]
+        `INSERT INTO school_grade_curriculum
+           (school_id, grade_level, stream, subject_id, weekly_periods)
+         VALUES (?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE weekly_periods = VALUES(weekly_periods)`,
+        [schoolId, gradeLevel, stream, subjectId, weeklyPeriods]
       )
     }
+    if (period) {
+      for (const stream of targetStreams) {
+        await connection.execute(
+          `UPDATE section_subject_teachers assignment
+           JOIN school_sections section ON section.id = assignment.section_id
+             AND section.school_id = assignment.school_id
+           SET assignment.weekly_periods = ?
+           WHERE assignment.school_id = ? AND assignment.academic_year_id = ?
+             AND section.academic_year_label = ?
+             AND assignment.subject_id = ? AND section.grade_level = ?
+             AND (
+               (section.grade_level IN ('Grade 9', 'Grade 10') AND ? = 'General')
+               OR (section.grade_level IN ('Grade 11', 'Grade 12') AND section.stream = ?)
+             )`,
+          [weeklyPeriods, schoolId, period.academicYearId, period.academicYear,
+            subjectId, gradeLevel, stream, stream]
+        )
+      }
+    }
     await connection.commit()
-    return res.json({ message: 'Curriculum subject saved.' })
+    return res.json({
+      message: 'Curriculum subject saved.',
+      subjectId,
+      name: subjectName.trim(),
+      department: department?.trim() || null,
+      stream: curriculumStream,
+      weeklyPeriods,
+    })
   } catch (error) {
     if (connection) await connection.rollback()
     return next(error)
@@ -737,13 +768,14 @@ export async function updateAcademicCurriculumSubject(req, res, next) {
   const subjectId = Number(req.params.subjectId)
   const { gradeLevel, subjectName, department } = req.body ?? {}
   const rawStream = typeof req.body?.stream === 'string' ? req.body.stream : ''
-  const requestedStream = normalizeStream(rawStream)
+  const requestedStream = normalizeCurriculumStream(rawStream)
   const curriculumStream = requiresStream(gradeLevel) ? requestedStream : 'General'
+  const targetStreams = curriculumStreamsFor(gradeLevel, curriculumStream)
   const weeklyPeriods = Number(req.body?.weeklyPeriods)
   if (!validId(subjectId) || !grades.includes(gradeLevel)
     || typeof subjectName !== 'string' || !subjectName.trim() || subjectName.trim().length > 100
     || !isValidWeeklyPeriodCount(weeklyPeriods)
-    || requiresStream(gradeLevel) && !streams.includes(curriculumStream)
+    || requiresStream(gradeLevel) && ![...streams, 'Both'].includes(curriculumStream)
     || !requiresStream(gradeLevel) && rawStream && rawStream.trim().toLowerCase() !== 'general'
     || department != null && (typeof department !== 'string' || department.trim().length > 100)) {
     return res.status(400).json({ message: 'Weekly periods must be an integer between 1 and 7, with valid grade, stream, subject, and department.' })
@@ -756,17 +788,17 @@ export async function updateAcademicCurriculumSubject(req, res, next) {
     }
     connection = await pool.getConnection()
     await connection.beginTransaction()
-    const [[curriculum]] = await connection.execute(
-      `SELECT curriculum.subject_id AS subjectId
+    const [curriculumRows] = await connection.execute(
+      `SELECT curriculum.subject_id AS subjectId, curriculum.stream
        FROM school_grade_curriculum curriculum
        JOIN school_subjects subject ON subject.id = curriculum.subject_id
          AND subject.school_id = curriculum.school_id
        WHERE curriculum.school_id = ? AND curriculum.grade_level = ?
-         AND curriculum.stream = ? AND curriculum.subject_id = ?
+         AND curriculum.subject_id = ?
        FOR UPDATE`,
-      [schoolId, gradeLevel, curriculumStream, subjectId]
+      [schoolId, gradeLevel, subjectId]
     )
-    if (!curriculum) {
+    if (!curriculumRows.length) {
       await connection.rollback()
       return res.status(404).json({ message: 'The curriculum subject was not found for this grade and stream.' })
     }
@@ -784,33 +816,78 @@ export async function updateAcademicCurriculumSubject(req, res, next) {
        WHERE id = ? AND school_id = ?`,
       [subjectName.trim(), department?.trim() || null, subjectId, schoolId]
     )
-    await connection.execute(
-      `UPDATE school_grade_curriculum
-       SET weekly_periods = ?
-       WHERE school_id = ? AND grade_level = ? AND stream = ? AND subject_id = ?`,
-      [weeklyPeriods, schoolId, gradeLevel, curriculumStream, subjectId]
-    )
     const period = await getActiveAcademicYear(connection, schoolId)
-    if (period) {
+    const obsoleteStreams = curriculumRows
+      .map((row) => row.stream)
+      .filter((stream) => !targetStreams.includes(stream))
+    if (obsoleteStreams.length && period) {
+      const placeholders = obsoleteStreams.map(() => '?').join(', ')
       await connection.execute(
-        `UPDATE section_subject_teachers assignment
+        `DELETE assignment FROM section_subject_teachers assignment
          JOIN school_sections section ON section.id = assignment.section_id
            AND section.school_id = assignment.school_id
-         SET assignment.weekly_periods = ?
          WHERE assignment.school_id = ? AND assignment.academic_year_id = ?
-           AND section.academic_year_label = ?
-           AND assignment.subject_id = ? AND section.grade_level = ?
-           AND (
-             (section.grade_level IN ('Grade 9', 'Grade 10') AND ? = 'General')
-             OR (section.grade_level IN ('Grade 11', 'Grade 12') AND section.stream = ?)
-           )`,
-        [weeklyPeriods, schoolId, period.academicYearId, period.academicYear,
-          subjectId, gradeLevel,
-          curriculumStream, curriculumStream]
+           AND section.academic_year_label = ? AND section.grade_level = ?
+           AND section.stream IN (${placeholders}) AND assignment.subject_id = ?`,
+        [schoolId, period.academicYearId, period.academicYear, gradeLevel,
+          ...obsoleteStreams, subjectId]
+      )
+      await connection.execute(
+        `DELETE assignment FROM teacher_subject_assignments assignment
+         JOIN school_sections section ON section.id = assignment.section_id
+           AND section.school_id = assignment.school_id
+         WHERE assignment.school_id = ? AND section.academic_year_label = ?
+           AND section.grade_level = ? AND section.stream IN (${placeholders})
+           AND assignment.subject_id = ?`,
+        [schoolId, period.academicYear, gradeLevel, ...obsoleteStreams, subjectId]
       )
     }
+    if (obsoleteStreams.length) {
+      const placeholders = obsoleteStreams.map(() => '?').join(', ')
+      await connection.execute(
+        `DELETE FROM school_grade_curriculum
+         WHERE school_id = ? AND grade_level = ? AND subject_id = ?
+           AND stream IN (${placeholders})`,
+        [schoolId, gradeLevel, subjectId, ...obsoleteStreams]
+      )
+    }
+    for (const stream of targetStreams) {
+      await connection.execute(
+        `INSERT INTO school_grade_curriculum
+           (school_id, grade_level, stream, subject_id, weekly_periods)
+         VALUES (?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE weekly_periods = VALUES(weekly_periods)`,
+        [schoolId, gradeLevel, stream, subjectId, weeklyPeriods]
+      )
+    }
+    if (period) {
+      for (const stream of targetStreams) {
+        await connection.execute(
+          `UPDATE section_subject_teachers assignment
+           JOIN school_sections section ON section.id = assignment.section_id
+             AND section.school_id = assignment.school_id
+           SET assignment.weekly_periods = ?
+           WHERE assignment.school_id = ? AND assignment.academic_year_id = ?
+             AND section.academic_year_label = ?
+             AND assignment.subject_id = ? AND section.grade_level = ?
+             AND (
+               (section.grade_level IN ('Grade 9', 'Grade 10') AND ? = 'General')
+               OR (section.grade_level IN ('Grade 11', 'Grade 12') AND section.stream = ?)
+             )`,
+          [weeklyPeriods, schoolId, period.academicYearId, period.academicYear,
+            subjectId, gradeLevel, stream, stream]
+        )
+      }
+    }
     await connection.commit()
-    return res.json({ message: 'Curriculum subject saved.' })
+    return res.json({
+      message: 'Curriculum subject saved.',
+      subjectId,
+      name: subjectName.trim(),
+      department: department?.trim() || null,
+      stream: curriculumStream,
+      weeklyPeriods,
+    })
   } catch (error) {
     if (connection) await connection.rollback()
     if (error.code === 'ER_DUP_ENTRY') {
@@ -826,10 +903,11 @@ export async function deleteAcademicCurriculumSubject(req, res, next) {
   const subjectId = Number(req.params.subjectId)
   const gradeLevel = req.body?.gradeLevel
   const rawStream = typeof req.body?.stream === 'string' ? req.body.stream : ''
-  const requestedStream = normalizeStream(rawStream)
+  const requestedStream = normalizeCurriculumStream(rawStream)
   const curriculumStream = requiresStream(gradeLevel) ? requestedStream : 'General'
+  const targetStreams = curriculumStreamsFor(gradeLevel, curriculumStream)
   if (!validId(subjectId) || !grades.includes(gradeLevel)
-    || requiresStream(gradeLevel) && !streams.includes(curriculumStream)
+    || requiresStream(gradeLevel) && ![...streams, 'Both'].includes(curriculumStream)
     || !requiresStream(gradeLevel) && rawStream && rawStream.trim().toLowerCase() !== 'general') {
     return res.status(400).json({ message: 'Provide a valid curriculum subject, grade, and stream.' })
   }
@@ -841,80 +919,81 @@ export async function deleteAcademicCurriculumSubject(req, res, next) {
     }
     connection = await pool.getConnection()
     await connection.beginTransaction()
-    const [[curriculum]] = await connection.execute(
+    const streamPlaceholders = targetStreams.map(() => '?').join(', ')
+    const [curriculumRows] = await connection.execute(
       `SELECT curriculum.subject_id AS subjectId, subject.name
        FROM school_grade_curriculum curriculum
        JOIN school_subjects subject ON subject.id = curriculum.subject_id
          AND subject.school_id = curriculum.school_id
        WHERE curriculum.school_id = ? AND curriculum.grade_level = ?
-         AND curriculum.stream = ? AND curriculum.subject_id = ?
+         AND curriculum.stream IN (${streamPlaceholders}) AND curriculum.subject_id = ?
        FOR UPDATE`,
-      [schoolId, gradeLevel, curriculumStream, subjectId]
+      [schoolId, gradeLevel, ...targetStreams, subjectId]
     )
-    if (!curriculum) {
+    if (!curriculumRows.length) {
       await connection.rollback()
       return res.status(404).json({ message: 'The curriculum subject was not found for this grade and stream.' })
     }
+    const curriculum = curriculumRows[0]
     const period = await getActiveAcademicYear(connection, schoolId)
-    let sectionIds = []
-    let legacyAssignments = []
     if (period) {
-      const [sections] = await connection.execute(
-        `SELECT id FROM school_sections
-         WHERE school_id = ? AND is_active = TRUE AND grade_level = ?
-           AND academic_year_label = ?
-           AND (academic_year_id = ? OR academic_year_id IS NULL)
-           AND (? = 'General' OR stream = ?)
-         ORDER BY id FOR UPDATE`,
-        [schoolId, gradeLevel, period.academicYear, period.academicYearId,
-          curriculumStream, curriculumStream]
-      )
-      sectionIds = sections.map((section) => Number(section.id))
-      if (sectionIds.length) {
-        const sectionPlaceholders = sectionIds.map(() => '?').join(', ')
-        const [assignments] = await connection.execute(
-          `SELECT id FROM teacher_class_assignments
-           WHERE school_id = ? AND section_id IN (${sectionPlaceholders}) AND subject = ?
+      for (const stream of targetStreams) {
+        const [sections] = await connection.execute(
+          `SELECT id FROM school_sections
+           WHERE school_id = ? AND is_active = TRUE AND grade_level = ?
+             AND academic_year_label = ?
+             AND (academic_year_id = ? OR academic_year_id IS NULL)
+             AND (? = 'General' OR stream = ?)
            ORDER BY id FOR UPDATE`,
-          [schoolId, ...sectionIds, curriculum.name]
+          [schoolId, gradeLevel, period.academicYear, period.academicYearId, stream, stream]
         )
-        legacyAssignments = assignments
-        for (const assignment of legacyAssignments) {
-          const [[unarchivedGrade]] = await connection.execute(
-            `SELECT grade.id FROM student_grades grade
-             LEFT JOIN permanent_academic_records archived
-               ON archived.assignment_id = grade.assignment_id
-               AND archived.student_id = grade.student_id
-               AND archived.academic_year_id = grade.academic_year_id
-               AND archived.term_id = grade.term_id
-             WHERE grade.assignment_id = ? AND grade.academic_year_id = ?
-               AND archived.id IS NULL LIMIT 1`,
-            [assignment.id, period.academicYearId]
+        const sectionIds = sections.map((section) => Number(section.id))
+        if (sectionIds.length) {
+          const sectionIdPlaceholders = sectionIds.map(() => '?').join(', ')
+          const [assignments] = await connection.execute(
+            `SELECT id FROM teacher_class_assignments
+             WHERE school_id = ? AND section_id IN (${sectionIdPlaceholders}) AND subject = ?
+             ORDER BY id FOR UPDATE`,
+            [schoolId, ...sectionIds, curriculum.name]
           )
-          if (unarchivedGrade) {
-            await connection.rollback()
-            return res.status(409).json({
-              message: 'Finalize unarchived results for this subject before deleting it from the curriculum.',
-            })
+          for (const assignment of assignments) {
+            const [[unarchivedGrade]] = await connection.execute(
+              `SELECT grade.id FROM student_grades grade
+               LEFT JOIN permanent_academic_records archived
+                 ON archived.assignment_id = grade.assignment_id
+                 AND archived.student_id = grade.student_id
+                 AND archived.academic_year_id = grade.academic_year_id
+                 AND archived.term_id = grade.term_id
+               WHERE grade.assignment_id = ? AND grade.academic_year_id = ?
+                 AND archived.id IS NULL LIMIT 1`,
+              [assignment.id, period.academicYearId]
+            )
+            if (unarchivedGrade) {
+              await connection.rollback()
+              return res.status(409).json({
+                message: 'Finalize unarchived results for this subject before deleting it from the curriculum.',
+              })
+            }
           }
+          await connection.execute(
+            `DELETE FROM section_subject_teachers
+             WHERE school_id = ? AND academic_year_id = ?
+               AND section_id IN (${sectionIdPlaceholders}) AND subject_id = ?`,
+            [schoolId, period.academicYearId, ...sectionIds, subjectId]
+          )
+          await connection.execute(
+            `DELETE FROM teacher_subject_assignments
+             WHERE school_id = ? AND section_id IN (${sectionIdPlaceholders}) AND subject_id = ?`,
+            [schoolId, ...sectionIds, subjectId]
+          )
         }
-        await connection.execute(
-          `DELETE FROM section_subject_teachers
-           WHERE school_id = ? AND academic_year_id = ?
-             AND section_id IN (${sectionPlaceholders}) AND subject_id = ?`,
-          [schoolId, period.academicYearId, ...sectionIds, subjectId]
-        )
-        await connection.execute(
-          `DELETE FROM teacher_subject_assignments
-           WHERE school_id = ? AND section_id IN (${sectionPlaceholders}) AND subject_id = ?`,
-          [schoolId, ...sectionIds, subjectId]
-        )
       }
     }
     await connection.execute(
       `DELETE FROM school_grade_curriculum
-       WHERE school_id = ? AND grade_level = ? AND stream = ? AND subject_id = ?`,
-      [schoolId, gradeLevel, curriculumStream, subjectId]
+       WHERE school_id = ? AND grade_level = ? AND stream IN (${streamPlaceholders})
+         AND subject_id = ?`,
+      [schoolId, gradeLevel, ...targetStreams, subjectId]
     )
     await connection.execute(
       `INSERT INTO activity_logs
