@@ -4,11 +4,9 @@ import {
   attendanceSemesterNumber,
   attendanceReportRange,
   buildAttendanceReportSummary,
-  buildEffectiveAttendanceTotals,
   canReadAttendanceReports,
   canRecordAttendance,
   normalizeDailyAttendanceEntries,
-  normalizeSemesterAbsenceEntries,
 } from './attendanceData.js'
 
 test('parses semester labels while rejecting unrelated academic terms', () => {
@@ -45,14 +43,15 @@ test('monthly and semester reports resolve scoped date ranges', () => {
   assert.throws(() => attendanceReportRange('Monthly', '2026-13', term), /valid month/)
 })
 
-test('report summary preserves blank unrecorded counts and semester overrides', () => {
+test('semester report summaries calculate status totals from saved daily attendance', () => {
   const scope = { schoolId: 4, academicYearId: 10, termId: 21, semester: 1, sectionId: 7 }
   const summary = buildAttendanceReportSummary(
     [{ id: 1, fullName: 'Ada Student' }, { id: 2, fullName: 'Ben Student' }],
-    [{ studentId: 1, ...scope, dailyRecordCount: 2, presentDays: 1, absentDays: 1, lateDays: 0, excusedDays: 0 }],
-    [{ studentId: 1, ...scope, absentDays: 0 }],
-    scope,
-    'Semester'
+    [
+      { studentId: 1, ...scope, dailyRecordCount: 4, presentDays: 1, absentDays: 1, lateDays: 1, excusedDays: 1 },
+      { studentId: 1, ...scope, academicYearId: 11, dailyRecordCount: 90, presentDays: 0, absentDays: 90, lateDays: 0, excusedDays: 0 },
+    ],
+    scope
   )
   assert.deepEqual(summary.map((student) => [
     student.presentDays,
@@ -60,19 +59,22 @@ test('report summary preserves blank unrecorded counts and semester overrides', 
     student.lateDays,
     student.excusedDays,
   ]), [
-    [1, 0, 0, 0],
+    [1, 1, 1, 1],
     [null, null, null, null],
   ])
+  assert.deepEqual(summary.map((student) => student.attendanceSource), ['daily', 'unrecorded'])
 })
 
-test('monthly report counts come from daily logs instead of semester overrides', () => {
+test('monthly report counts include only attendance records in the matching school and section', () => {
   const scope = { schoolId: 4, academicYearId: 10, termId: 21, semester: 1, sectionId: 7 }
   const [student] = buildAttendanceReportSummary(
     [{ id: 1, fullName: 'Ada Student' }],
-    [{ studentId: 1, ...scope, dailyRecordCount: 3, presentDays: 1, absentDays: 1, lateDays: 1, excusedDays: 0 }],
-    [{ studentId: 1, ...scope, absentDays: 8 }],
-    scope,
-    'Monthly'
+    [
+      { studentId: 1, ...scope, dailyRecordCount: 3, presentDays: 1, absentDays: 1, lateDays: 1, excusedDays: 0 },
+      { studentId: 1, ...scope, schoolId: 5, dailyRecordCount: 30, presentDays: 0, absentDays: 30, lateDays: 0, excusedDays: 0 },
+      { studentId: 1, ...scope, sectionId: 8, dailyRecordCount: 30, presentDays: 0, absentDays: 30, lateDays: 0, excusedDays: 0 },
+    ],
+    scope
   )
   assert.deepEqual([
     student.presentDays,
@@ -95,7 +97,7 @@ test('daily batch defaults omitted roster students to Present and preserves sele
   ])
 })
 
-test('rejects duplicate or out-of-section daily and semester entries', () => {
+test('rejects duplicate or out-of-section daily entries', () => {
   assert.throws(
     () => normalizeDailyAttendanceEntries([{ id: 1 }], [
       { studentId: 1, status: 'Absent' },
@@ -106,40 +108,5 @@ test('rejects duplicate or out-of-section daily and semester entries', () => {
   assert.throws(
     () => normalizeDailyAttendanceEntries([{ id: 1 }], [{ studentId: 2 }]),
     /outside the selected section/
-  )
-  assert.throws(
-    () => normalizeSemesterAbsenceEntries([{ id: 1 }], [{ studentId: 1, absentDays: -1 }]),
-    /whole number/
-  )
-})
-
-test('manual semester zero overrides daily counts and period mismatches never leak', () => {
-  const scope = { schoolId: 4, academicYearId: 10, termId: 21, semester: 1, sectionId: 7 }
-  const totals = buildEffectiveAttendanceTotals(
-    [{ id: 1 }, { id: 2 }, { id: 3 }],
-    [
-      { studentId: 1, ...scope, dailyAbsentCount: 3, dailyRecordCount: 20 },
-      { studentId: 2, ...scope, dailyAbsentCount: 2, dailyRecordCount: 20 },
-      { studentId: 3, ...scope, dailyAbsentCount: 0, dailyRecordCount: 0 },
-      { studentId: 1, ...scope, academicYearId: 11, dailyAbsentCount: 99, dailyRecordCount: 99 },
-      { studentId: 1, ...scope, semester: 2, termId: 22, dailyAbsentCount: 99, dailyRecordCount: 99 },
-    ],
-    [{ studentId: 1, ...scope, absentDays: 0 }],
-    scope
-  )
-  assert.deepEqual(totals.map(({ absentDays, attendanceSource }) => [absentDays, attendanceSource]), [
-    [0, 'manual'],
-    [2, 'daily'],
-    [null, 'unrecorded'],
-  ])
-})
-
-test('blank semester totals clear overrides while explicit zero remains valid', () => {
-  assert.deepEqual(
-    normalizeSemesterAbsenceEntries([{ id: 1 }, { id: 2 }], [
-      { studentId: 1, absentDays: 0 },
-      { studentId: 2, absentDays: '' },
-    ]),
-    [{ studentId: 1, absentDays: 0 }, { studentId: 2, absentDays: null }]
   )
 })

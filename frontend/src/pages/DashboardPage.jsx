@@ -66,7 +66,7 @@ const taskDetails = {
     'grade-entry': ['Marks Entry', 'Enter and review marks for your assigned classes.'],
     roster: ['Student Roster', 'View students assigned to your classes.'],
     'section-results': ['Section Results Review', 'Review marks for every subject in your homeroom section and submit them to the Registrar.'],
-    attendance: ['Attendance Management', 'Take daily attendance or enter semester absence totals for your assigned homeroom section.'],
+    attendance: ['Attendance Management', 'Record daily attendance and submit calculated monthly or semester reports for your assigned homeroom sections.'],
     'attendance-reports': ['Submitted Attendance Reports', 'Inspect submitted monthly and semester attendance summaries.'],
   },
   Principal: {

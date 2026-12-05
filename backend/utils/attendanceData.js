@@ -72,7 +72,7 @@ export function attendanceReportRange(reportType, month, term) {
   return { from, to, month }
 }
 
-export function buildAttendanceReportSummary(roster, dailyRows, manualRows, scope, reportType) {
+export function buildAttendanceReportSummary(roster, dailyRows, scope) {
   const dailyByStudent = new Map()
   for (const row of Array.isArray(dailyRows) ? dailyRows : []) {
     if (!samePeriod(row, scope)) continue
@@ -86,36 +86,19 @@ export function buildAttendanceReportSummary(roster, dailyRows, manualRows, scop
       excusedDays: Number(row.excusedDays) || 0,
     })
   }
-  const manualByStudent = new Map()
-  if (reportType === 'Semester') {
-    for (const row of Array.isArray(manualRows) ? manualRows : []) {
-      if (!samePeriod(row, scope)) continue
-      const studentId = positiveId(row.studentId)
-      if (studentId && row.absentDays !== null && row.absentDays !== undefined) {
-        manualByStudent.set(studentId, Number(row.absentDays))
-      }
-    }
-  }
   return (Array.isArray(roster) ? roster : []).map((student) => {
     const studentId = positiveId(student.id)
     const daily = dailyByStudent.get(studentId)
-    const manualAbsentDays = manualByStudent.has(studentId)
-      ? manualByStudent.get(studentId)
-      : null
     const hasDailyRecords = Boolean(daily?.recordCount)
     return {
       studentId,
       studentCode: student.studentCode || null,
       fullName: student.fullName || '',
       presentDays: hasDailyRecords ? daily.presentDays : null,
-      absentDays: manualAbsentDays !== null
-        ? manualAbsentDays
-        : hasDailyRecords ? daily.absentDays : null,
+      absentDays: hasDailyRecords ? daily.absentDays : null,
       lateDays: hasDailyRecords ? daily.lateDays : null,
       excusedDays: hasDailyRecords ? daily.excusedDays : null,
-      attendanceSource: manualAbsentDays !== null
-        ? 'manual'
-        : hasDailyRecords ? 'daily' : 'unrecorded',
+      attendanceSource: hasDailyRecords ? 'daily' : 'unrecorded',
     }
   })
 }
@@ -154,71 +137,7 @@ export function normalizeDailyAttendanceEntries(roster, entries) {
   }))
 }
 
-export function normalizeSemesterAbsenceEntries(roster, entries) {
-  if (!Array.isArray(entries)) throw validationError('Semester absence totals must be an array.')
-  const rosterIds = new Set((Array.isArray(roster) ? roster : [])
-    .map((student) => positiveId(student.id))
-    .filter((id) => id !== null))
-  const seen = new Set()
-  return entries.map((entry) => {
-    const studentId = positiveId(entry?.studentId)
-    if (!studentId || !rosterIds.has(studentId)) {
-      throw validationError('Semester totals include a student outside the selected section.')
-    }
-    if (seen.has(studentId)) throw validationError('Semester totals contain a duplicate student.')
-    seen.add(studentId)
-    if (entry.absentDays === null || entry.absentDays === undefined || entry.absentDays === '') {
-      return { studentId, absentDays: null }
-    }
-    const absentDays = Number(entry.absentDays)
-    if (!Number.isSafeInteger(absentDays) || absentDays < 0 || absentDays > 366) {
-      throw validationError('Absent days must be a whole number between 0 and 366, or blank to use daily records.')
-    }
-    return { studentId, absentDays }
-  })
-}
-
 function samePeriod(row, scope) {
   return ['schoolId', 'academicYearId', 'termId', 'semester', 'sectionId']
     .every((field) => Number(row[field]) === Number(scope[field]))
-}
-
-export function buildEffectiveAttendanceTotals(roster, dailyRows, manualRows, scope) {
-  const dailyByStudent = new Map()
-  for (const row of Array.isArray(dailyRows) ? dailyRows : []) {
-    if (!samePeriod(row, scope)) continue
-    const studentId = positiveId(row.studentId)
-    if (!studentId) continue
-    dailyByStudent.set(studentId, {
-      absentDays: Number(row.dailyAbsentCount) || 0,
-      recordCount: Number(row.dailyRecordCount) || 0,
-    })
-  }
-  const manualByStudent = new Map()
-  for (const row of Array.isArray(manualRows) ? manualRows : []) {
-    if (!samePeriod(row, scope)) continue
-    const studentId = positiveId(row.studentId)
-    if (studentId && row.absentDays !== null && row.absentDays !== undefined) {
-      manualByStudent.set(studentId, Number(row.absentDays))
-    }
-  }
-
-  return (Array.isArray(roster) ? roster : []).map((student) => {
-    const studentId = positiveId(student.id)
-    const daily = dailyByStudent.get(studentId) || { absentDays: 0, recordCount: 0 }
-    const manualAbsentDays = manualByStudent.has(studentId) ? manualByStudent.get(studentId) : null
-    const attendanceSource = manualAbsentDays !== null
-      ? 'manual'
-      : daily.recordCount > 0 ? 'daily' : 'unrecorded'
-    return {
-      studentId,
-      dailyAbsentCount: daily.absentDays,
-      dailyRecordCount: daily.recordCount,
-      manualAbsentDays,
-      absentDays: manualAbsentDays !== null
-        ? manualAbsentDays
-        : daily.recordCount > 0 ? daily.absentDays : null,
-      attendanceSource,
-    }
-  })
 }

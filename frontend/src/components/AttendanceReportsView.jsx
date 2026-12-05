@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import axios from 'axios'
 import { CalendarDays } from 'lucide-react'
 import { toast } from 'react-hot-toast'
+import AttendanceRecordsTable from './AttendanceRecordsTable.jsx'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 import { formatAcademicYearEc } from '../utils/academicYearFormat.js'
@@ -25,11 +26,20 @@ export default function AttendanceReportsView() {
   const [sectionId, setSectionId] = useState('')
   const [reportType, setReportType] = useState('')
   const [month, setMonth] = useState('')
+  const [detailReportType, setDetailReportType] = useState('Monthly')
   const [reports, setReports] = useState([])
+  const [attendanceRecords, setAttendanceRecords] = useState([])
+  const [attendanceRecordSummary, setAttendanceRecordSummary] = useState(null)
   const [loadingOptions, setLoadingOptions] = useState(true)
   const [loadingReports, setLoadingReports] = useState(false)
+  const [loadingAttendanceRecords, setLoadingAttendanceRecords] = useState(false)
   const optionsRequestId = useRef(0)
   const reportRequestId = useRef(0)
+  const attendanceRecordsRequestId = useRef(0)
+
+  const selectedTerm = options.terms.find((term) => String(term.id) === termId)
+  const selectedSection = options.sections.find((section) => String(section.id) === sectionId)
+  const canEditAttendance = Boolean(selectedSection?.canEditAttendance)
 
   const loadOptions = async (requestedYearId = '', requestedTermId = '') => {
     const requestId = ++optionsRequestId.current
@@ -86,8 +96,68 @@ export default function AttendanceReportsView() {
     }
   }
 
+  const loadAttendanceRecords = async () => {
+    const requestId = ++attendanceRecordsRequestId.current
+    if (!canEditAttendance || !academicYearId || !termId || !sectionId
+      || (detailReportType === 'Monthly' && !month)) {
+      setAttendanceRecords([])
+      setAttendanceRecordSummary(null)
+      setLoadingAttendanceRecords(false)
+      return
+    }
+    const params = new URLSearchParams({
+      academicYearId,
+      termId,
+      sectionId,
+      reportType: detailReportType,
+    })
+    if (detailReportType === 'Monthly') params.set('month', month)
+    setLoadingAttendanceRecords(true)
+    try {
+      const { data } = await axios.get(`/api/attendance/records?${params.toString()}`, authConfig())
+      if (requestId !== attendanceRecordsRequestId.current) return
+      setAttendanceRecords(Array.isArray(data.records) ? data.records : [])
+      setAttendanceRecordSummary(data.summary || null)
+    } catch (requestError) {
+      if (requestId === attendanceRecordsRequestId.current) {
+        setAttendanceRecords([])
+        setAttendanceRecordSummary(null)
+        toast.error(t(requestError.response?.data?.message || 'Unable to load attendance records.'))
+      }
+    } finally {
+      if (requestId === attendanceRecordsRequestId.current) setLoadingAttendanceRecords(false)
+    }
+  }
+
+  const saveAttendanceRecord = async (record, changes) => {
+    try {
+      await axios.put('/api/attendance/records', {
+        academicYearId,
+        termId,
+        sectionId,
+        studentId: record.studentId,
+        date: record.attendanceDate,
+        status: changes.status,
+        remarks: changes.remarks,
+      }, authConfig())
+      toast.success(t('Attendance record updated.'))
+      await Promise.all([loadAttendanceRecords(), loadReports()])
+      return true
+    } catch (requestError) {
+      toast.error(t(requestError.response?.data?.message || 'Unable to update attendance record.'))
+      return false
+    }
+  }
+
   useEffect(() => { loadOptions() }, [])
   useEffect(() => { loadReports() }, [academicYearId, termId, sectionId, reportType, month])
+  useEffect(() => { loadAttendanceRecords() }, [academicYearId, termId, sectionId, month, detailReportType, canEditAttendance])
+  useEffect(() => {
+    if (!selectedTerm?.startDate || !selectedTerm?.endDate) return
+    const startMonth = String(selectedTerm.startDate).slice(0, 7)
+    const endMonth = String(selectedTerm.endDate).slice(0, 7)
+    if (!month || month < startMonth || month > endMonth) setMonth(startMonth)
+  }, [termId, selectedTerm?.startDate, selectedTerm?.endDate, month])
 
   const fieldClass = 'mt-1 h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900'
 
@@ -95,10 +165,10 @@ export default function AttendanceReportsView() {
     <section className="space-y-5" aria-labelledby="attendance-reports-heading">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-sm font-semibold text-primary-700">{t('Read-only reports')}</p>
+          <p className="text-sm font-semibold text-primary-700">{t('Attendance report oversight')}</p>
           <h1 id="attendance-reports-heading" className="mt-1 text-2xl font-bold text-slate-900">{t('Submitted Attendance Reports')}</h1>
           <p className="mt-1 text-sm text-slate-500">
-            {t('Inspect submitted monthly and semester attendance summaries.')} {t('Attendance records cannot be edited here.')}
+            {t('Inspect submitted monthly and semester attendance summaries.')} {t('Unit Leaders can edit detailed attendance only in sections assigned to them.')}
           </p>
         </div>
         <div className="flex items-center gap-2 rounded-md bg-primary-50 px-3 py-2 text-sm font-medium text-primary-800">
@@ -161,7 +231,7 @@ export default function AttendanceReportsView() {
             </option>)}
           </select>
         </label>
-        {reportType !== 'Semester' && <label className="text-sm font-medium text-slate-700">{t('Monthly report month (optional)')}
+        {(reportType !== 'Semester' || detailReportType === 'Monthly') && <label className="text-sm font-medium text-slate-700">{t('Monthly report month')}
           <input type="month" className={fieldClass} value={month} onChange={(event) => setMonth(event.target.value)} />
         </label>}
       </div>
@@ -171,7 +241,8 @@ export default function AttendanceReportsView() {
           : !reports.length ? <p className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-500">{t('No submitted attendance reports match these filters.')}</p>
             : <div className="space-y-4">
               {reports.map((report) => {
-                const students = Array.isArray(report.summary?.students) ? report.summary.students : []
+                const hasGridSnapshot = Array.isArray(report.summary?.dates)
+                  && Array.isArray(report.summary?.records)
                 return <article key={report.id} className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-panel">
                   <header className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 p-4">
                     <div>
@@ -179,6 +250,7 @@ export default function AttendanceReportsView() {
                         {t(report.reportType)} {report.reportType === 'Monthly' && report.reportMonth ? `· ${report.reportMonth}` : ''}
                       </h2>
                       <p className="mt-1 text-sm text-slate-600">
+                        {report.schoolName || report.summary?.schoolName ? `${report.schoolName || report.summary.schoolName} · ` : ''}
                         {formatAcademicYearEc(report.academicYear)} · {t(report.semesterName)} · {t(report.gradeLevel)} · {t(report.sectionName)}
                         {report.stream ? ` · ${t(report.stream)}` : ''}
                       </p>
@@ -190,7 +262,23 @@ export default function AttendanceReportsView() {
                       {t(report.status)}
                     </span>
                   </header>
-                  <div className="overflow-x-auto">
+                  {report.summary && Object.hasOwn(report.summary, 'recordedDays') && <dl className="grid grid-cols-2 gap-3 border-b border-slate-200 p-4 sm:grid-cols-3 lg:grid-cols-6">
+                    {[
+                      ['Recorded days', 'recordedDays'],
+                      ['Student-day records', 'studentDayRecords'],
+                      ['Present', 'presentDays'],
+                      ['Absent', 'absentDays'],
+                      ['Late', 'lateDays'],
+                      ['Excused', 'excusedDays'],
+                    ].map(([label, key]) => <div key={key} className="rounded-md bg-slate-50 p-3">
+                      <dt className="text-xs font-medium text-slate-500">{t(label)}</dt>
+                      <dd className="mt-1 text-lg font-bold text-slate-900">{displayCount(report.summary[key])}</dd>
+                    </div>)}
+                  </dl>}
+                  {hasGridSnapshot ? <AttendanceRecordsTable
+                    records={report.summary.records}
+                    summary={report.summary}
+                  /> : <div className="overflow-x-auto">
                     <table className="w-full min-w-[680px] border-collapse text-sm">
                       <thead className="bg-slate-50 text-left text-xs uppercase text-slate-600">
                         <tr>
@@ -203,7 +291,7 @@ export default function AttendanceReportsView() {
                         </tr>
                       </thead>
                       <tbody>
-                        {students.map((student) => <tr key={student.studentId} className="odd:bg-white even:bg-slate-50/60">
+                        {(Array.isArray(report.summary?.students) ? report.summary.students : []).map((student) => <tr key={student.studentId} className="odd:bg-white even:bg-slate-50/60">
                           <td className="border-b border-slate-100 px-3 py-2 font-medium text-slate-900">{student.fullName}</td>
                           <td className="border-b border-slate-100 px-3 py-2">{student.studentCode || student.studentId}</td>
                           <td className="border-b border-slate-100 px-3 py-2">{displayCount(student.presentDays)}</td>
@@ -211,13 +299,38 @@ export default function AttendanceReportsView() {
                           <td className="border-b border-slate-100 px-3 py-2">{displayCount(student.lateDays)}</td>
                           <td className="border-b border-slate-100 px-3 py-2">{displayCount(student.excusedDays)}</td>
                         </tr>)}
-                        {!students.length && <tr><td colSpan={6} className="px-3 py-5 text-center text-slate-500">{t('No students are included in this report.')}</td></tr>}
+                        {!report.summary?.students?.length && <tr><td colSpan={6} className="px-3 py-5 text-center text-slate-500">{t('No students are included in this report.')}</td></tr>}
                       </tbody>
                     </table>
-                  </div>
+                  </div>}
                 </article>
               })}
             </div>}
+
+      {canEditAttendance && <section className="space-y-3" aria-label={t('Attendance record view')}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-slate-600">{t('Review and correct saved records for your assigned section.')}</p>
+          <nav className="flex flex-wrap gap-2" aria-label={t('Attendance table period')}>
+            {[
+              ['Monthly', 'Month view'],
+              ['Semester', 'Full semester view'],
+            ].map(([value, label]) => <button
+              key={value}
+              type="button"
+              onClick={() => setDetailReportType(value)}
+              aria-pressed={detailReportType === value}
+              className={`rounded-md px-3 py-2 text-sm font-semibold ${detailReportType === value ? 'bg-primary-800 text-white' : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}`}
+            >{t(label)}</button>)}
+          </nav>
+        </div>
+        <AttendanceRecordsTable
+          records={attendanceRecords}
+          summary={attendanceRecordSummary}
+          loading={loadingAttendanceRecords}
+          canEdit
+          onSave={saveAttendanceRecord}
+        />
+      </section>}
     </section>
   )
 }

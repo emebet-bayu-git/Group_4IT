@@ -2137,14 +2137,7 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
                AND daily.student_id = summary.student_id
                AND daily.academic_year_id = summary.academic_year_id
                AND daily.term_id = summary.term_id
-               AND daily.section_id = summary.section_id) AS dailyAbsentCount,
-            (SELECT manual.absent_days FROM student_attendance_semester_totals manual
-             WHERE manual.school_id = summary.school_id
-               AND manual.student_id = summary.student_id
-               AND manual.academic_year_id = summary.academic_year_id
-               AND manual.term_id = summary.term_id
-               AND manual.section_id = summary.section_id
-             LIMIT 1) AS manualAbsentDays
+               AND daily.section_id = summary.section_id) AS dailyAbsentCount
      FROM approved_student_term_summaries summary
      JOIN section_result_submissions approvedSubmission
        ON approvedSubmission.id = summary.submission_id
@@ -2188,9 +2181,6 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
       : null
     const decision = evaluatePromotion(marks)
     const summary = summariesByStudent.get(studentId)?.get(termId)
-    const manualAbsentDays = summary?.manualAbsentDays === null || summary?.manualAbsentDays === undefined
-      ? null
-      : Number(summary.manualAbsentDays)
     const supportsAttendanceCard = ['Grade 9', 'Grade 10', 'Grade 11'].includes(submission.gradeLevel)
     const hasAttendanceRecords = Number(summary?.dailyAttendanceCount) > 0
     return {
@@ -2209,10 +2199,8 @@ async function loadRegistrarOfficialReportCards(executor, schoolId, submission, 
         ? Number(summary.sectionRank)
         : null,
       gpa: gradePointAverage(marks),
-      absentDays: supportsAttendanceCard
-        ? manualAbsentDays !== null
-          ? manualAbsentDays
-          : hasAttendanceRecords ? Number(summary.dailyAbsentCount) || 0 : null
+      absentDays: supportsAttendanceCard && hasAttendanceRecords
+        ? Number(summary.dailyAbsentCount) || 0
         : null,
       approval: approvalByStudentTerm.get(studentId)?.get(termId) || null,
     }
@@ -2804,14 +2792,7 @@ async function loadApprovedStudentReportCard(executor, student, schoolId, academ
                AND daily.student_id = summary.student_id
                AND daily.academic_year_id = summary.academic_year_id
                AND daily.term_id = summary.term_id
-               AND daily.section_id = summary.section_id) AS dailyAbsentCount,
-            (SELECT manual.absent_days FROM student_attendance_semester_totals manual
-             WHERE manual.school_id = summary.school_id
-               AND manual.student_id = summary.student_id
-               AND manual.academic_year_id = summary.academic_year_id
-               AND manual.term_id = summary.term_id
-               AND manual.section_id = summary.section_id
-             LIMIT 1) AS manualAbsentDays
+               AND daily.section_id = summary.section_id) AS dailyAbsentCount
      FROM approved_student_term_summaries summary
      JOIN section_result_submissions submission ON submission.id = summary.submission_id
        AND submission.status IN ('approved_by_principal', 'published')
@@ -2850,9 +2831,6 @@ async function loadApprovedStudentReportCard(executor, student, schoolId, academ
     const resultMarks = results.map((result) => Number(result.total100))
     const hasAttendanceRecords = Number(summary.dailyAttendanceCount) > 0
     const supportsAttendanceCard = ['Grade 9', 'Grade 10', 'Grade 11'].includes(summary.gradeLevel)
-    const manualAbsentDays = summary.manualAbsentDays === null || summary.manualAbsentDays === undefined
-      ? null
-      : Number(summary.manualAbsentDays)
     semesters.push({
       semester: formatSemesterName(summary.semester),
       gradeLevel: summary.gradeLevel,
@@ -2866,14 +2844,10 @@ async function loadApprovedStudentReportCard(executor, student, schoolId, academ
         ? null
         : Number(summary.average),
       failedSubjectCount: decision.failedSubjectCount,
-      absentDays: supportsAttendanceCard
-        ? manualAbsentDays !== null
-          ? manualAbsentDays
-          : hasAttendanceRecords ? Number(summary.dailyAbsentCount) || 0 : null
+      absentDays: supportsAttendanceCard && hasAttendanceRecords
+        ? Number(summary.dailyAbsentCount) || 0
         : null,
-      attendanceSource: !supportsAttendanceCard
-        ? 'unrecorded'
-        : manualAbsentDays !== null ? 'manual' : hasAttendanceRecords ? 'daily' : 'unrecorded',
+      attendanceSource: supportsAttendanceCard && hasAttendanceRecords ? 'daily' : 'unrecorded',
       promotionStatus: decision.promotionStatus,
       sectionRank: summary.sectionRank === null || summary.sectionRank === undefined
         ? null

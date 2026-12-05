@@ -67,12 +67,14 @@ import {
 } from '../controllers/unitLeaderAssignmentController.js'
 import {
   getAttendanceReportOptions,
+  getAttendanceRecords,
   getAttendanceOptions,
   getAttendanceRoster,
+  getAttendanceReportSummary,
   getSubmittedAttendanceReports,
   saveDailyAttendance,
-  saveSemesterAbsenceTotals,
   submitAttendanceReport,
+  updateAttendanceRecord,
 } from '../controllers/attendanceController.js'
 import {
   getStaffAttendanceOptions,
@@ -123,8 +125,10 @@ router.get('/workspace-academic-period', authenticateUser, getWorkspaceAcademicP
 router.get('/attendance/options', authenticateUser, authorizeRoles('Teacher'), getAttendanceOptions)
 router.get('/attendance/roster', authenticateUser, authorizeRoles('Teacher'), getAttendanceRoster)
 router.put('/attendance/daily', authenticateUser, authorizeRoles('Teacher'), saveDailyAttendance)
-router.put('/attendance/semester-totals', authenticateUser, authorizeRoles('Teacher'), saveSemesterAbsenceTotals)
+router.get('/attendance/reports/summary', authenticateUser, authorizeRoles('Teacher'), getAttendanceReportSummary)
 router.post('/attendance/reports', authenticateUser, authorizeRoles('Teacher'), submitAttendanceReport)
+router.get('/attendance/records', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), getAttendanceRecords)
+router.put('/attendance/records', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), updateAttendanceRecord)
 router.get('/attendance/reports/options', authenticateUser, authorizeRoles('Registrar', 'Unit Leader', 'Vice Principal', 'Admin', 'Principal', 'School Admin'), getAttendanceReportOptions)
 router.get('/attendance/reports', authenticateUser, authorizeRoles('Registrar', 'Unit Leader', 'Vice Principal', 'Admin', 'Principal', 'School Admin'), getSubmittedAttendanceReports)
 router.get('/staff-attendance/options', authenticateUser, authorizeRoles('Admin', 'School Admin', 'Vice Principal', 'Principal'), getStaffAttendanceOptions)

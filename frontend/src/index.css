@@ -263,8 +263,16 @@
     width: 42mm !important;
     overflow-wrap: anywhere !important;
   }
-  body.attendance-print-mode .attendance-print-sheet th:nth-child(2),
-  body.attendance-print-mode .attendance-print-sheet td:nth-child(2) { width: 19mm !important; }
+  body.attendance-print-mode .attendance-print-sheet .attendance-id-column { width: 19mm !important; }
+  body.attendance-print-mode .attendance-print-sheet .attendance-date-column {
+    padding: 0.5mm 0.1mm !important;
+    overflow-wrap: anywhere !important;
+  }
+  body.attendance-print-mode .attendance-print-sheet .attendance-matrix-table {
+    overflow: visible !important;
+    border: 0 !important;
+    box-shadow: none !important;
+  }
   body.attendance-print-mode .attendance-print-sheet tr { break-inside: avoid; page-break-inside: avoid; }
   .anrs-transcript-document .print-certification input {
     color: #000 !important;

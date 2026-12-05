@@ -3,11 +3,9 @@ import {
   attendanceReportRange,
   attendanceSemesterNumber,
   buildAttendanceReportSummary,
-  buildEffectiveAttendanceTotals,
   canReadAttendanceReports,
   canRecordAttendance,
   normalizeDailyAttendanceEntries,
-  normalizeSemesterAbsenceEntries,
 } from '../utils/attendanceData.js'
 
 const isValidId = (value) => Number.isSafeInteger(Number(value)) && Number(value) > 0
@@ -47,10 +45,19 @@ async function getAttendanceSchoolId(executor, user) {
   return school ? schoolId : null
 }
 
-async function loadPeriodAndSection(executor, user, { academicYearId, termId, sectionId }) {
+async function loadPeriodAndSection(executor, user, { academicYearId, termId, sectionId }, {
+  allowUnitLeader = false,
+} = {}) {
   if (![academicYearId, termId, sectionId].every(isValidId)) {
     const error = new Error('Choose a valid academic year, semester, and section.')
     error.status = 400
+    throw error
+  }
+  const isTeacher = user?.role === 'Teacher'
+  const isAssignedUnitLeader = allowUnitLeader && user?.role === 'Unit Leader'
+  if (!isTeacher && !isAssignedUnitLeader) {
+    const error = new Error('You are not authorized to manage attendance for this section.')
+    error.status = 403
     throw error
   }
   const schoolId = await getAttendanceSchoolId(executor, user)
@@ -79,7 +86,14 @@ async function loadPeriodAndSection(executor, user, { academicYearId, termId, se
   }
 
   const sectionValues = [sectionId, schoolId, academicYearId, year.name, termId]
-  const teacherScope = 'AND section.homeroom_teacher_id = ?'
+  const userSectionScope = isTeacher
+    ? 'AND section.homeroom_teacher_id = ?'
+    : `AND EXISTS (
+         SELECT 1 FROM unit_leader_section_assignments assignment
+         WHERE assignment.school_id = section.school_id
+           AND assignment.section_id = section.id
+           AND assignment.unit_leader_id = ?
+       )`
   sectionValues.push(user.id)
   const [[section]] = await executor.execute(
     `SELECT section.id, section.grade_level AS gradeLevel,
@@ -88,16 +102,17 @@ async function loadPeriodAndSection(executor, user, { academicYearId, termId, se
             section.academic_year_label AS academicYearLabel,
             section.academic_term_id AS academicTermId,
             section.homeroom_teacher_id AS homeroomTeacherId,
-            year.name AS academicYear
+            year.name AS academicYear, school.name AS schoolName
      FROM school_sections section
      JOIN academic_years year ON year.id = ? AND year.school_id = section.school_id
+     JOIN schools school ON school.id = section.school_id
      WHERE section.id = ? AND section.school_id = ?
        AND (section.academic_year_id = ? OR (
          section.academic_year_id IS NULL
          AND (section.academic_year_label IS NULL OR section.academic_year_label = ?)
        ))
        AND (section.academic_term_id IS NULL OR section.academic_term_id = ?)
-       ${teacherScope}
+       ${userSectionScope}
      LIMIT 1`,
     [academicYearId, ...sectionValues]
   )
@@ -106,7 +121,7 @@ async function loadPeriodAndSection(executor, user, { academicYearId, termId, se
     error.status = 404
     throw error
   }
-  if (!canRecordAttendance(user, section)) {
+  if (isTeacher && !canRecordAttendance(user, section)) {
     const error = new Error('Only the assigned homeroom Teacher can manage attendance for this section.')
     error.status = 403
     throw error
@@ -174,41 +189,8 @@ async function loadSectionRoster(executor, period) {
   return roster
 }
 
-async function loadEffectiveTotals(executor, period, roster) {
-  const [dailyRows] = await executor.execute(
-    `SELECT student_id AS studentId, school_id AS schoolId,
-            academic_year_id AS academicYearId, term_id AS termId,
-            semester, section_id AS sectionId,
-            SUM(status = 'Absent') AS dailyAbsentCount,
-            COUNT(*) AS dailyRecordCount
-     FROM student_attendance
-     WHERE school_id = ? AND academic_year_id = ? AND term_id = ?
-       AND semester = ? AND section_id = ?
-     GROUP BY student_id`,
-    [period.schoolId, period.year.id, period.term.id, period.semester, period.section.id]
-  )
-  const [manualRows] = await executor.execute(
-    `SELECT student_id AS studentId, school_id AS schoolId,
-            academic_year_id AS academicYearId, term_id AS termId,
-            semester, section_id AS sectionId, absent_days AS absentDays
-     FROM student_attendance_semester_totals
-     WHERE school_id = ? AND academic_year_id = ? AND term_id = ?
-       AND semester = ? AND section_id = ?`,
-    [period.schoolId, period.year.id, period.term.id, period.semester, period.section.id]
-  )
-  return buildEffectiveAttendanceTotals(roster, dailyRows, manualRows, {
-    schoolId: period.schoolId,
-    academicYearId: Number(period.year.id),
-    termId: Number(period.term.id),
-    semester: period.semester,
-    sectionId: period.section.id,
-  })
-}
-
 async function buildRosterResponse(executor, period, range) {
   const roster = await loadSectionRoster(executor, period)
-  const totals = await loadEffectiveTotals(executor, period, roster)
-  const totalsByStudent = new Map(totals.map((item) => [item.studentId, item]))
   let attendanceRows = []
   if (range) {
     ;[attendanceRows] = await executor.execute(
@@ -231,14 +213,8 @@ async function buildRosterResponse(executor, period, range) {
     )
   }
   const students = roster.map((student) => {
-    const total = totalsByStudent.get(Number(student.id))
     return {
       ...student,
-      dailyAbsentCount: total?.dailyAbsentCount || 0,
-      dailyRecordCount: total?.dailyRecordCount || 0,
-      manualAbsentDays: total?.manualAbsentDays ?? null,
-      absentDays: total?.absentDays ?? null,
-      attendanceSource: total?.attendanceSource || 'unrecorded',
       attendanceByDate: Object.fromEntries(attendanceRows
         .filter((row) => Number(row.studentId) === Number(student.id))
         .map((row) => [dateValue(row.attendanceDate), {
@@ -259,6 +235,126 @@ async function buildRosterResponse(executor, period, range) {
       studentId: Number(row.studentId),
       attendanceDate: dateValue(row.attendanceDate),
     })),
+  }
+}
+
+async function loadAttendanceReportSummary(executor, period, range) {
+  const roster = await loadSectionRoster(executor, period)
+  const periodValues = [
+    period.schoolId,
+    period.year.id,
+    period.term.id,
+    period.semester,
+    period.section.id,
+    range.from,
+    range.to,
+  ]
+  const [dailyRows] = await executor.execute(
+    `SELECT student_id AS studentId, school_id AS schoolId,
+            academic_year_id AS academicYearId, term_id AS termId,
+            semester, section_id AS sectionId, COUNT(*) AS dailyRecordCount,
+            SUM(status = 'Present') AS presentDays,
+            SUM(status = 'Absent') AS absentDays,
+            SUM(status = 'Late') AS lateDays,
+            SUM(status = 'Excused') AS excusedDays
+     FROM student_attendance
+     WHERE school_id = ? AND academic_year_id = ? AND term_id = ?
+       AND semester = ? AND section_id = ? AND attendance_date BETWEEN ? AND ?
+     GROUP BY student_id`,
+    periodValues
+  )
+  const [totalsRows] = await executor.execute(
+    `SELECT COUNT(DISTINCT attendance_date) AS recordedDays,
+            COUNT(*) AS studentDayRecords,
+            COUNT(DISTINCT student_id) AS studentsWithRecords,
+            SUM(status = 'Present') AS presentDays,
+            SUM(status = 'Absent') AS absentDays,
+            SUM(status = 'Late') AS lateDays,
+            SUM(status = 'Excused') AS excusedDays
+     FROM student_attendance
+     WHERE school_id = ? AND academic_year_id = ? AND term_id = ?
+       AND semester = ? AND section_id = ? AND attendance_date BETWEEN ? AND ?`,
+    periodValues
+  )
+  const scope = {
+    schoolId: period.schoolId,
+    academicYearId: Number(period.year.id),
+    termId: Number(period.term.id),
+    semester: period.semester,
+    sectionId: period.section.id,
+  }
+  const totals = totalsRows[0] || {}
+  return {
+    totalStudents: roster.length,
+    recordedDays: Number(totals.recordedDays) || 0,
+    studentDayRecords: Number(totals.studentDayRecords) || 0,
+    studentsWithRecords: Number(totals.studentsWithRecords) || 0,
+    presentDays: Number(totals.presentDays) || 0,
+    absentDays: Number(totals.absentDays) || 0,
+    lateDays: Number(totals.lateDays) || 0,
+    excusedDays: Number(totals.excusedDays) || 0,
+    students: buildAttendanceReportSummary(roster, dailyRows, scope),
+  }
+}
+
+function attendanceDateColumns(records) {
+  return [...new Set(records.map((record) => record.attendanceDate).filter(Boolean))].sort()
+}
+
+async function loadAttendanceRecordRows(executor, period, range) {
+  const [rows] = await executor.execute(
+    `SELECT attendance.id, attendance.student_id AS studentId,
+            student.full_name AS studentName,
+            COALESCE(account.student_number, CAST(student.id AS CHAR)) AS studentCode,
+            attendance.attendance_date AS attendanceDate,
+            DATE_FORMAT(attendance.attendance_date, '%Y-%m') AS month,
+            attendance.status, attendance.remarks
+     FROM student_attendance attendance
+     JOIN students student ON student.id = attendance.student_id
+       AND student.school_id = attendance.school_id
+     LEFT JOIN users account ON account.id = student.user_id
+       AND account.school_id = student.school_id
+     WHERE attendance.school_id = ? AND attendance.academic_year_id = ?
+       AND attendance.term_id = ? AND attendance.semester = ?
+       AND attendance.section_id = ? AND attendance.attendance_date BETWEEN ? AND ?
+     ORDER BY attendance.attendance_date, student.full_name, student.id`,
+    [
+      period.schoolId,
+      period.year.id,
+      period.term.id,
+      period.semester,
+      period.section.id,
+      range.from,
+      range.to,
+    ]
+  )
+  return rows.map((row) => ({
+    ...row,
+    id: Number(row.id),
+    studentId: Number(row.studentId),
+    attendanceDate: dateValue(row.attendanceDate),
+    month: row.month || dateValue(row.attendanceDate).slice(0, 7),
+    remarks: row.remarks || '',
+  }))
+}
+
+async function loadAttendanceReportSnapshot(executor, period, range) {
+  const summary = await loadAttendanceReportSummary(executor, period, range)
+  const records = await loadAttendanceRecordRows(executor, period, range)
+  return {
+    summary,
+    dates: attendanceDateColumns(records),
+    records,
+    schoolName: period.section.schoolName || '',
+    academicYear: period.year.name,
+    semesterName: period.term.name,
+    section: {
+      id: period.section.id,
+      gradeLevel: period.section.gradeLevel,
+      sectionName: period.section.sectionName,
+      stream: period.section.stream || '',
+    },
+    range,
   }
 }
 
@@ -328,11 +424,23 @@ export async function getAttendanceReportOptions(req, res, next) {
       const values = [schoolId, selectedYear.id, selectedYear.name]
       const termScope = term ? 'AND (section.academic_term_id IS NULL OR section.academic_term_id = ?)' : ''
       if (term) values.push(term.id)
+      const unitLeaderPermission = req.user.role === 'Unit Leader'
+        ? `EXISTS (
+             SELECT 1 FROM unit_leader_section_assignments assignment
+             WHERE assignment.school_id = section.school_id
+               AND assignment.section_id = section.id
+               AND assignment.unit_leader_id = ?
+           ) AS canEditAttendance`
+        : 'FALSE AS canEditAttendance'
+      const sectionValues = req.user.role === 'Unit Leader'
+        ? [req.user.id, ...values]
+        : values
       ;[sections] = await pool.execute(
         `SELECT section.id, section.grade_level AS gradeLevel,
                 section.section_name AS sectionName, section.stream,
                 section.academic_term_id AS academicTermId,
-                section.academic_year_id AS academicYearId
+                section.academic_year_id AS academicYearId,
+                ${unitLeaderPermission}
          FROM school_sections section
          WHERE section.school_id = ?
            AND (section.academic_year_id = ? OR (
@@ -341,7 +449,7 @@ export async function getAttendanceReportOptions(req, res, next) {
            ))
            ${termScope}
          ORDER BY section.grade_level, section.section_name, section.stream`,
-        values
+        sectionValues
       )
     }
     return res.json({
@@ -404,6 +512,7 @@ export async function getSubmittedAttendanceReports(req, res, next) {
               report.report_type AS reportType, report.report_month AS reportMonth,
               report.section_id AS sectionId, section.grade_level AS gradeLevel,
               section.section_name AS sectionName, section.stream,
+              school.name AS schoolName,
               report.summary_json AS summary, report.status,
               report.submitted_by AS submittedBy,
               submitter.full_name AS submittedByName,
@@ -416,6 +525,7 @@ export async function getSubmittedAttendanceReports(req, res, next) {
          AND term.academic_year_id = report.academic_year_id
        JOIN school_sections section ON section.id = report.section_id
          AND section.school_id = report.school_id
+       JOIN schools school ON school.id = report.school_id
        JOIN users submitter ON submitter.id = report.submitted_by
          AND submitter.school_id = report.school_id
        WHERE ${filters.join(' AND ')}
@@ -432,6 +542,144 @@ export async function getSubmittedAttendanceReports(req, res, next) {
   }
 }
 
+export async function getAttendanceReportSummary(req, res, next) {
+  try {
+    const period = await loadPeriodAndSection(pool, req.user, req.query ?? {})
+    const range = attendanceReportRange(req.query?.reportType, req.query?.month, period.term)
+    const summary = await loadAttendanceReportSummary(pool, period, range)
+    return res.json({
+      reportType: req.query.reportType,
+      reportMonth: range.month,
+      range,
+      summary,
+    })
+  } catch (error) {
+    return sendError(res, error, next)
+  }
+}
+
+export async function getAttendanceRecords(req, res, next) {
+  try {
+    const period = await loadPeriodAndSection(pool, req.user, req.query ?? {}, {
+      allowUnitLeader: true,
+    })
+    const range = attendanceReportRange(req.query?.reportType, req.query?.month, period.term)
+    const snapshot = await loadAttendanceReportSnapshot(pool, period, range)
+    return res.json({
+      reportType: req.query.reportType,
+      ...snapshot,
+    })
+  } catch (error) {
+    return sendError(res, error, next)
+  }
+}
+
+async function refreshAttendanceReportSummaries(executor, period) {
+  const [reports] = await executor.execute(
+    `SELECT id, report_type AS reportType, report_month AS reportMonth
+     FROM attendance_report_submissions
+     WHERE school_id = ? AND academic_year_id = ? AND term_id = ? AND section_id = ?
+       AND status IN ('Draft', 'Submitted', 'Reviewed')
+     FOR UPDATE`,
+    [period.schoolId, period.year.id, period.term.id, period.section.id]
+  )
+  for (const report of reports) {
+    const range = attendanceReportRange(report.reportType, report.reportMonth, period.term)
+    const snapshot = await loadAttendanceReportSnapshot(executor, period, range)
+    const summary = {
+      ...snapshot.summary,
+      dates: snapshot.dates,
+      records: snapshot.records,
+      schoolName: snapshot.schoolName,
+      academicYear: snapshot.academicYear,
+      semesterName: snapshot.semesterName,
+      section: snapshot.section,
+      range: snapshot.range,
+    }
+    await executor.execute(
+      `UPDATE attendance_report_submissions
+       SET summary_json = ?, updated_at = UTC_TIMESTAMP()
+       WHERE id = ? AND school_id = ?`,
+      [JSON.stringify(summary), report.id, period.schoolId]
+    )
+  }
+}
+
+export async function updateAttendanceRecord(req, res, next) {
+  let connection
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {}
+    if (!isValidId(body.studentId)) {
+      const error = new Error('Choose a valid student.')
+      error.status = 400
+      throw error
+    }
+    if (!isValidDate(body.date)) {
+      const error = new Error('Choose a valid attendance date.')
+      error.status = 400
+      throw error
+    }
+    if (!['Present', 'Absent', 'Late', 'Excused'].includes(body.status)) {
+      const error = new Error('Choose Present, Absent, Late, or Excused as the attendance status.')
+      error.status = 400
+      throw error
+    }
+    if (body.remarks != null && typeof body.remarks !== 'string') {
+      const error = new Error('Attendance remarks must be text.')
+      error.status = 400
+      throw error
+    }
+    const remarks = body.remarks == null ? '' : body.remarks.trim()
+    if (remarks.length > 500) {
+      const error = new Error('Attendance remarks must be 500 characters or fewer.')
+      error.status = 400
+      throw error
+    }
+
+    connection = await pool.getConnection()
+    await connection.beginTransaction()
+    const period = await loadPeriodAndSection(connection, req.user, body, {
+      allowUnitLeader: true,
+    })
+    validateDateRange(body.date, body.date, period.term)
+    const [[record]] = await connection.execute(
+      `SELECT id
+       FROM student_attendance
+       WHERE school_id = ? AND student_id = ? AND academic_year_id = ?
+         AND term_id = ? AND semester = ? AND section_id = ? AND attendance_date = ?
+       LIMIT 1 FOR UPDATE`,
+      [
+        period.schoolId,
+        Number(body.studentId),
+        period.year.id,
+        period.term.id,
+        period.semester,
+        period.section.id,
+        body.date,
+      ]
+    )
+    if (!record) {
+      const error = new Error('The saved attendance record was not found in this section.')
+      error.status = 404
+      throw error
+    }
+    await connection.execute(
+      `UPDATE student_attendance
+       SET status = ?, remarks = ?, updated_by = ?, updated_at = UTC_TIMESTAMP()
+       WHERE id = ? AND school_id = ?`,
+      [body.status, remarks || null, req.user.id, record.id, period.schoolId]
+    )
+    await refreshAttendanceReportSummaries(connection, period)
+    await connection.commit()
+    return res.json({ message: 'Attendance record updated.', recordId: Number(record.id) })
+  } catch (error) {
+    if (connection) await connection.rollback()
+    return sendError(res, error, next)
+  } finally {
+    connection?.release()
+  }
+}
+
 export async function submitAttendanceReport(req, res, next) {
   let connection
   try {
@@ -440,48 +688,23 @@ export async function submitAttendanceReport(req, res, next) {
     await connection.beginTransaction()
     const period = await loadPeriodAndSection(connection, req.user, body)
     const range = attendanceReportRange(body.reportType, body.month, period.term)
-    const roster = await loadSectionRoster(connection, period)
-    const [dailyRows] = await connection.execute(
-      `SELECT student_id AS studentId, school_id AS schoolId,
-              academic_year_id AS academicYearId, term_id AS termId,
-              semester, section_id AS sectionId, COUNT(*) AS dailyRecordCount,
-              SUM(status = 'Present') AS presentDays,
-              SUM(status = 'Absent') AS absentDays,
-              SUM(status = 'Late') AS lateDays,
-              SUM(status = 'Excused') AS excusedDays
-       FROM student_attendance
-       WHERE school_id = ? AND academic_year_id = ? AND term_id = ?
-         AND semester = ? AND section_id = ? AND attendance_date BETWEEN ? AND ?
-       GROUP BY student_id`,
-      [
-        period.schoolId,
-        period.year.id,
-        period.term.id,
-        period.semester,
-        period.section.id,
-        range.from,
-        range.to,
-      ]
-    )
-    const [manualRows] = body.reportType === 'Semester'
-      ? await connection.execute(
-        `SELECT student_id AS studentId, school_id AS schoolId,
-                academic_year_id AS academicYearId, term_id AS termId,
-                semester, section_id AS sectionId, absent_days AS absentDays
-         FROM student_attendance_semester_totals
-         WHERE school_id = ? AND academic_year_id = ? AND term_id = ?
-           AND semester = ? AND section_id = ?`,
-        [period.schoolId, period.year.id, period.term.id, period.semester, period.section.id]
-      )
-      : [[]]
-    const summary = buildAttendanceReportSummary(roster, dailyRows, manualRows, {
-      schoolId: period.schoolId,
-      academicYearId: Number(period.year.id),
-      termId: Number(period.term.id),
-      semester: period.semester,
-      sectionId: period.section.id,
-    }, body.reportType)
-    const summaryJson = JSON.stringify({ students: summary })
+    const snapshot = await loadAttendanceReportSnapshot(connection, period, range)
+    if (!snapshot.summary.recordedDays) {
+      const error = new Error('Save daily attendance for this section before submitting the report.')
+      error.status = 400
+      throw error
+    }
+    const summary = {
+      ...snapshot.summary,
+      dates: snapshot.dates,
+      records: snapshot.records,
+      schoolName: snapshot.schoolName,
+      academicYear: snapshot.academicYear,
+      semesterName: snapshot.semesterName,
+      section: snapshot.section,
+      range: snapshot.range,
+    }
+    const summaryJson = JSON.stringify(summary)
     const [[existing]] = await connection.execute(
       `SELECT id, status FROM attendance_report_submissions
        WHERE school_id = ? AND academic_year_id = ? AND term_id = ?
@@ -537,7 +760,7 @@ export async function submitAttendanceReport(req, res, next) {
       reportId,
       reportType: body.reportType,
       reportMonth: range.month,
-      summary: { students: summary },
+      summary,
     })
   } catch (error) {
     if (connection) await connection.rollback()
@@ -708,65 +931,6 @@ export async function saveDailyAttendance(req, res, next) {
     }
     await connection.commit()
     return res.json({ message: 'Daily attendance saved.', savedCount: entries.length })
-  } catch (error) {
-    if (connection) await connection.rollback()
-    return sendError(res, error, next)
-  } finally {
-    connection?.release()
-  }
-}
-
-export async function saveSemesterAbsenceTotals(req, res, next) {
-  let connection
-  try {
-    const body = req.body && typeof req.body === 'object' ? req.body : {}
-    connection = await pool.getConnection()
-    await connection.beginTransaction()
-    const period = await loadPeriodAndSection(connection, req.user, body)
-    const roster = await loadSectionRoster(connection, period)
-    const entries = normalizeSemesterAbsenceEntries(roster, body.entries)
-    const rowPlaceholders = entries.filter((entry) => entry.absentDays !== null)
-      .map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())').join(', ')
-    const manualEntries = entries.filter((entry) => entry.absentDays !== null)
-    if (manualEntries.length) {
-      const values = manualEntries.flatMap((entry) => [
-        period.schoolId,
-        entry.studentId,
-        period.year.id,
-        period.term.id,
-        period.semester,
-        period.section.id,
-        entry.absentDays,
-        req.user.id,
-        req.user.id,
-      ])
-      await connection.execute(
-        `INSERT INTO student_attendance_semester_totals
-          (school_id, student_id, academic_year_id, term_id, semester, section_id,
-           absent_days, created_by, updated_by, created_at, updated_at)
-         VALUES ${rowPlaceholders}
-         ON DUPLICATE KEY UPDATE absent_days = VALUES(absent_days),
-           updated_by = VALUES(updated_by), updated_at = UTC_TIMESTAMP()`,
-        values
-      )
-    }
-    for (const entry of entries.filter((item) => item.absentDays === null)) {
-      await connection.execute(
-        `DELETE FROM student_attendance_semester_totals
-         WHERE school_id = ? AND student_id = ? AND academic_year_id = ?
-           AND term_id = ? AND semester = ? AND section_id = ?`,
-        [
-          period.schoolId,
-          entry.studentId,
-          period.year.id,
-          period.term.id,
-          period.semester,
-          period.section.id,
-        ]
-      )
-    }
-    await connection.commit()
-    return res.json({ message: 'Semester absence totals saved.', savedCount: entries.length })
   } catch (error) {
     if (connection) await connection.rollback()
     return sendError(res, error, next)
