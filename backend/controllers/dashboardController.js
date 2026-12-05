@@ -1,11 +1,10 @@
 import bcrypt from 'bcryptjs'
 import { randomUUID } from 'node:crypto'
-import fs from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
-import { fileURLToPath } from 'node:url'
 import ExcelJS from 'exceljs'
 import { pool } from '../config/db.js'
+import { deletePublicUpload, deleteUploadedFile } from '../utils/uploadedFileStorage.js'
 import { DEFAULT_TEMPORARY_PASSWORD } from '../utils/accountDefaults.js'
 import { getAcademicPeriodWorkflowState } from '../utils/academicPeriodWorkflow.js'
 import { getActiveAcademicPeriod } from '../utils/activeAcademicPeriod.js'
@@ -26,7 +25,6 @@ import { evaluateAnnualPromotion } from '../../shared/promotionRules.js'
 import { normalizeStudentBirthDetails } from '../../shared/studentAge.js'
 import { parseFlexibleDate } from '../../shared/ethiopianCalendar.js'
 
-const studentPhotoDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../uploads/students')
 const studentGrades = ['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12']
 const confirmedEnrollmentSql = `LOWER(TRIM(CONVERT(section_status USING utf8mb4) COLLATE utf8mb4_unicode_ci))
   COLLATE utf8mb4_unicode_ci IN ('confirmed / enrolled', 'confirmed', 'enrolled')`
@@ -370,20 +368,17 @@ function sendSemesterOneWorkflowRequired(res, period) {
 async function removeUploadedPhoto(file) {
   if (!file) return
   try {
-    await fs.unlink(file.path)
+    await deleteUploadedFile(file.storageKey || file.path)
   } catch (error) {
-    if (error.code !== 'ENOENT') console.error('Unable to remove unreferenced student photo:', error.message)
+    console.error('Unable to remove unreferenced student photo:', error.message)
   }
 }
 
 async function removeStoredStudentPhoto(photoUrl) {
-  if (typeof photoUrl !== 'string' || !photoUrl.startsWith('/uploads/students/')) return
-  const fileName = path.basename(photoUrl)
-  if (!fileName) return
   try {
-    await fs.unlink(path.join(studentPhotoDirectory, fileName))
+    await deletePublicUpload(photoUrl)
   } catch (error) {
-    if (error.code !== 'ENOENT') console.error('Unable to remove unreferenced student photo:', error.message)
+    console.error('Unable to remove unreferenced student photo:', error.message)
   }
 }
 
@@ -2723,10 +2718,14 @@ export async function getWorkspaceAcademicPeriod(req, res, next) {
 }
 
 export async function uploadHomeImage(req, res, next) {
+  let uploadedFileReferenced = false
   try {
     const { title, description = '', category = 'Events', is_featured_home = false } = req.body
     if (!req.file) return res.status(400).json({ message: 'An image file is required.' })
-    if (!title?.trim()) return res.status(400).json({ message: 'Title is required.' })
+    if (!title?.trim()) {
+      await removeUploadedPhoto(req.file)
+      return res.status(400).json({ message: 'Title is required.' })
+    }
 
     const imagePath = `/uploads/gallery/${req.file.filename}`
     const [result] = await pool.execute(
@@ -2734,8 +2733,10 @@ export async function uploadHomeImage(req, res, next) {
        VALUES (?, ?, ?, ?, ?)`,
       [title.trim(), description.trim(), imagePath, category.trim(), Boolean(is_featured_home === true || is_featured_home === 'true')]
     )
+    uploadedFileReferenced = true
     res.status(201).json({ id: result.insertId, title: title.trim(), description, imagePath, category })
   } catch (error) {
+    if (!uploadedFileReferenced && req.file) await removeUploadedPhoto(req.file)
     next(error)
   }
 }

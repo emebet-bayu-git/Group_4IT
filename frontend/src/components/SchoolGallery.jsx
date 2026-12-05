@@ -4,9 +4,9 @@ import { toast } from 'react-hot-toast'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 
 const fallbackGallery = [
-  { id: 1, category: 'Assembly', title: 'Morning Assembly', date: 'October 20, 2026', imageUrl: '/school-images/download (2)_2.jfif' },
-  { id: 2, category: 'Flag Ceremony', title: 'Flag Raising Ceremony', date: 'October 18, 2026', imageUrl: '/school-images/download (1)_2.jfif' },
-  { id: 3, category: 'Events', title: 'Campus Life', date: 'October 12, 2026', imageUrl: '/school-images/download_2.jfif' },
+  { id: 1, category: 'Assembly', title: 'Amhara Region School Assembly', date: 'October 20, 2026', imageUrl: '/school-images/Amhara%20Region%20School%20Assembly.png' },
+  { id: 2, category: 'Events', title: 'Secondary School Student Life', date: 'October 18, 2026', imageUrl: '/school-images/secondary-school-student-life.png' },
+  { id: 3, category: 'Flag Ceremony', title: 'Grade 9–12 Flag Raising Ceremony', date: 'October 12, 2026', imageUrl: '/school-images/grade-9-12-flag-raising-ceremony.png' },
 ]
 
 const categories = ['All Photos', 'Assembly', 'Flag Ceremony', 'Events']

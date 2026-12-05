@@ -1,9 +1,7 @@
 import { Router } from 'express'
 import multer from 'multer'
-import crypto from 'node:crypto'
-import fs from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { createDatabaseUploadStorage } from '../utils/uploadedFileStorage.js'
 import { assignRegistrarSections, bulkImportStudents, checkInRegistrarStudent, cleanupPrematureGrade10Sections, deleteStudent, downloadStudentImportTemplate, getAcademicOptions, getHomeImages, getPublicSchoolProfile, getRegistrarSectionAllocation, getStudent, getStudentProfile, getWorkspaceAcademicPeriod, listRegistrarReEnrollment, listStudents, previewRegistrarSections, previewStudentBulkImport, registerStudent, transferRegistrarStudent, unassignRegistrarSection, updateStudent, uploadHomeImage } from '../controllers/dashboardController.js'
 import {
   deleteTeacherClassGrade,
@@ -92,19 +90,9 @@ import {
 } from '../controllers/classScheduleController.js'
 
 const router = Router()
-const directory = path.dirname(fileURLToPath(import.meta.url))
-const uploadDirectory = path.resolve(directory, '../../uploads/gallery')
-fs.mkdirSync(uploadDirectory, { recursive: true })
 
-const storage = multer.diskStorage({
-  destination: (_req, _file, callback) => callback(null, uploadDirectory),
-  filename: (_req, file, callback) => {
-    const extension = path.extname(file.originalname).toLowerCase()
-    callback(null, `${Date.now()}-${crypto.randomBytes(12).toString('hex')}${extension}`)
-  },
-})
 const upload = multer({
-  storage,
+  storage: createDatabaseUploadStorage('uploads/gallery'),
   limits: { fileSize: 5 * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, callback) => {
     if (/^image\/(jpeg|png|webp)$/.test(file.mimetype)) callback(null, true)
@@ -217,16 +205,8 @@ const studentBulkUpload = multer({
 router.get('/students/bulk-template', authenticateUser, authorizeRoles('Registrar'), downloadStudentImportTemplate)
 router.post('/students/bulk-preview', authenticateUser, authorizeRoles('Registrar'), studentBulkUpload.single('file'), previewStudentBulkImport)
 router.post('/students/bulk-import', authenticateUser, authorizeRoles('Registrar'), studentBulkUpload.single('file'), bulkImportStudents)
-const studentPhotoDirectory = path.resolve(directory, '../../uploads/students')
-fs.mkdirSync(studentPhotoDirectory, { recursive: true })
 const studentPhotoUpload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, callback) => callback(null, studentPhotoDirectory),
-    filename: (_req, file, callback) => {
-      const extension = path.extname(file.originalname).toLowerCase()
-      callback(null, `${Date.now()}-${crypto.randomBytes(12).toString('hex')}${extension}`)
-    },
-  }),
+  storage: createDatabaseUploadStorage('uploads/students'),
   limits: { fileSize: 5 * 1024 * 1024, files: 2 },
   fileFilter: (_req, file, callback) => {
     if (/^image\/(jpeg|png|webp)$/.test(file.mimetype)) callback(null, true)

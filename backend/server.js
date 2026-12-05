@@ -1,13 +1,13 @@
 import express from 'express'
 import multer from 'multer'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { pool } from './config/db.js'
 import { ensureAuthenticationSchema } from './config/ensureAuthenticationSchema.js'
 import { ensureAdminWorkspaceSchema } from './config/ensureAdminWorkspaceSchema.js'
+import { ensureUploadedFilesSchema } from './config/ensureUploadedFilesSchema.js'
 import { ensureSchemaSync } from './config/ensureSchemaSync.js'
 import { ensureLocalDefaultAdmin } from './config/ensureLocalDefaultAdmin.js'
 import { isSystemAdminReadRouteAvailableDuringStartup } from './utils/workspaceReadiness.js'
+import { getUploadedFile } from './utils/uploadedFileStorage.js'
 import authRoutes from './routes/authRoutes.js'
 import dashboardRoutes from './routes/dashboardRoutes.js'
 import adminRoutes from './routes/adminRoutes.js'
@@ -16,13 +16,29 @@ import schoolRoutes from './routes/schoolRoutes.js'
 
 const app = express()
 const port = Number(process.env.API_PORT || 4000)
-const directory = path.dirname(fileURLToPath(import.meta.url))
-const uploadsDirectory = path.resolve(directory, '../uploads')
 let authenticationReady = false
 let workspaceReady = false
+let uploadedFilesReady = false
 
 app.use(express.json())
-app.use('/uploads', express.static(uploadsDirectory))
+app.get('/uploads/*', async (req, res, next) => {
+  if (!uploadedFilesReady) {
+    return res.status(503).json({ message: 'Persistent upload storage is temporarily unavailable.' })
+  }
+  try {
+    const file = await getUploadedFile(`uploads/${req.params[0]}`)
+    if (!file) return res.sendStatus(404)
+    res.set({
+      'Content-Type': file.mimeType,
+      'Content-Length': String(file.content.length),
+      'Cache-Control': 'public, max-age=3600',
+      'X-Content-Type-Options': 'nosniff',
+    })
+    return res.send(file.content)
+  } catch (error) {
+    return next(error)
+  }
+})
 app.get('/api/health', async (_req, res) => {
   let database = 'unavailable'
   try {
@@ -31,13 +47,14 @@ app.get('/api/health', async (_req, res) => {
   } catch (error) {
     console.error('Health check could not reach the database:', error.message)
   }
-  const ready = database === 'connected' && authenticationReady && workspaceReady
+  const ready = database === 'connected' && authenticationReady && workspaceReady && uploadedFilesReady
   res.json({
     ok: ready,
     status: ready ? 'ready' : 'degraded',
     database,
     authenticationReady,
     workspaceReady,
+    uploadedFilesReady,
   })
 })
 app.use('/api', (_req, res, next) => {
@@ -78,8 +95,10 @@ const server = app.listen(port, '127.0.0.1', () => {
 async function initializeDatabase() {
   try {
     await ensureAuthenticationSchema()
+    await ensureUploadedFilesSchema()
+    uploadedFilesReady = true
   } catch (error) {
-    console.error('Unable to prepare the SIMS authentication schema; authenticated API routes will remain unavailable:', error)
+    console.error('Unable to prepare the SIMS authentication and upload-storage schema; authenticated API routes will remain unavailable:', error)
     return
   }
 

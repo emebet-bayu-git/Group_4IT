@@ -1,17 +1,13 @@
 import bcrypt from 'bcryptjs'
 import crypto from 'node:crypto'
 import os from 'node:os'
-import fs from 'node:fs/promises'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { pool } from '../config/db.js'
 import { DEFAULT_TEMPORARY_PASSWORD } from '../utils/accountDefaults.js'
 import { recordActivity } from '../utils/activityLog.js'
 import { getAssignedRolesFromRows } from '../utils/effectiveRoles.js'
+import { deletePublicUpload, deleteUploadedFile } from '../utils/uploadedFileStorage.js'
 import { normalizeRole } from '../../shared/roles.js'
 
-const directory = path.dirname(fileURLToPath(import.meta.url))
-const studentPhotoDirectory = path.resolve(directory, '../../uploads/students')
 const roles = ['Super Admin', 'School Admin', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader', 'Teacher', 'Student']
 const singleHolderLeadershipRoles = ['Principal', 'Vice Principal', 'Supervisor']
 const schoolStaffRoleSql = "'Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Homeroom Teacher', 'Attendance Officer'"
@@ -1771,7 +1767,7 @@ export async function uploadSchoolAsset(req, res, next) {
     'teacher-signature': ['teacher_signature_url'],
   }
   if (!req.file || !Object.hasOwn(assetColumns, assetType)) {
-    if (req.file) await fs.unlink(req.file.path)
+    if (req.file) await deleteUploadedFile(req.file.storageKey || req.file.path)
     return res.status(400).json({ message: 'Select a school logo, official stamp, or authorized school signature image.' })
   }
   const settingKey = assetType === 'logo' ? 'logo_path'
@@ -1782,7 +1778,7 @@ export async function uploadSchoolAsset(req, res, next) {
     if (req.user.role === 'School Admin') {
       const schoolId = await getAssignedSchoolId(req.user.id)
       if (!validId(schoolId)) {
-        await fs.unlink(req.file.path)
+        await deleteUploadedFile(req.file.storageKey || req.file.path)
         return res.status(403).json({ message: 'Your account is not assigned to a school.' })
       }
       const columns = assetColumns[assetType]
@@ -1791,7 +1787,7 @@ export async function uploadSchoolAsset(req, res, next) {
         [...columns.map(() => publicPath), schoolId]
       )
       if (!result.affectedRows) {
-        await fs.unlink(req.file.path)
+        await deleteUploadedFile(req.file.storageKey || req.file.path)
         return res.status(404).json({ message: 'Assigned school not found.' })
       }
     } else {
@@ -1803,8 +1799,8 @@ export async function uploadSchoolAsset(req, res, next) {
     }
     res.status(201).json({ settingKey, path: publicPath })
   } catch (error) {
-    await fs.unlink(req.file.path).catch((cleanupError) => {
-      if (cleanupError.code !== 'ENOENT') console.error('Unable to remove unreferenced school asset:', cleanupError.message)
+    await deleteUploadedFile(req.file.storageKey || req.file.path).catch((cleanupError) => {
+      console.error('Unable to remove unreferenced school asset:', cleanupError.message)
     })
     next(error)
   }
@@ -2039,11 +2035,10 @@ export async function purgeArchivedStudent(req, res, next) {
     await connection.execute('DELETE FROM users WHERE id = ?', [id])
     await connection.commit()
     if (records[0].photoPath) {
-      const photoName = path.basename(records[0].photoPath)
       try {
-        await fs.unlink(path.join(studentPhotoDirectory, photoName))
+        await deletePublicUpload(records[0].photoPath)
       } catch (error) {
-        if (error.code !== 'ENOENT') console.error('Unable to remove purged student photo:', error.message)
+        console.error('Unable to remove purged student photo:', error.message)
       }
     }
     res.json({ message: 'Student data purged; minimal transcript verification record retained.' })

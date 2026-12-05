@@ -2,12 +2,12 @@ import React, { useEffect, useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 
-const fallbackImage = 'https://images.unsplash.com/photo-1523050854058-8df90110c9f1?q=80&w=1200&auto=format&fit=crop'
+const fallbackImage = '/school-images/Amhara%20Region%20School%20Assembly.png'
 
 const defaultSlides = [
-  { id: 1, imageUrl: '/school-images/download (2)_2.jfif', title: 'Morning Assembly', description: 'Students begin the school day together in unity and discipline.', tag: 'Morning Assembly' },
-  { id: 2, imageUrl: '/school-images/download (1)_2.jfif', title: 'Flag Raising Ceremony', description: 'Our uniformed student community gathers to honour the nation.', tag: 'Flag Ceremony' },
-  { id: 3, imageUrl: '/school-images/download_2.jfif', title: 'Campus Life', description: 'Students learning, competing, and growing across the school grounds.', tag: 'Campus Life' },
+  { id: 1, imageUrl: '/school-images/Amhara%20Region%20School%20Assembly.png', title: 'Amhara Region School Assembly', description: 'Students gather in front of Amhara Region Secondary School for assembly.', tag: 'Assembly' },
+  { id: 2, imageUrl: '/school-images/secondary-school-student-life.png', title: 'Secondary School Student Life', description: 'Students gather for a school assembly.', tag: 'Student Life' },
+  { id: 3, imageUrl: '/school-images/grade-9-12-flag-raising-ceremony.png', title: 'Grade 9–12 Flag Raising Ceremony', description: 'Students gather beneath the Ethiopian flag for the school ceremony.', tag: 'Flag Ceremony' },
 ]
 
 export default function HeroCarousel({ slides = defaultSlides, interval = 5000, variant = 'default' }) {
@@ -52,7 +52,17 @@ export default function HeroCarousel({ slides = defaultSlides, interval = 5000, 
   return (
     <div className={containerClassName}>
       {!currentLoaded && !currentFailed && <div className="absolute inset-0 z-20 animate-pulse bg-slate-200" aria-label={t('Loading school image')} />}
-      {slides.map((slide, index) => <img key={slide.id} src={failedSlides[slide.id] ? fallbackImage : slide.imageUrl || fallbackImage} alt={t(slide.title || 'School activity slide {number}', { number: index + 1 })} className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-700 ${index === activeIndex ? 'opacity-100' : 'opacity-0'}`} onError={() => setFailedSlides((current) => ({ ...current, [slide.id]: true }))} />)}
+      {slides.map((slide, index) => (
+        <img
+          key={slide.id}
+          src={failedSlides[slide.id] ? fallbackImage : slide.imageUrl || fallbackImage}
+          alt={t(slide.title || 'School activity slide {number}', { number: index + 1 })}
+          className={`absolute inset-0 h-full w-full object-cover object-center transition-opacity duration-700 ${index === activeIndex ? 'opacity-100' : 'opacity-0'}`}
+          style={{ imageRendering: 'auto' }}
+          decoding="async"
+          onError={() => setFailedSlides((current) => ({ ...current, [slide.id]: true }))}
+        />
+      ))}
       {variant === 'hero' && current.title && <div className="absolute bottom-6 left-6 z-10 rounded-md bg-black/35 px-4 py-2 text-sm font-semibold tracking-wide text-white drop-shadow-md">{t(current.title)}</div>}
       <button onClick={previous} className={variant === 'hero' ? 'absolute left-4 top-1/2 z-10 grid h-12 w-12 -translate-y-1/2 place-items-center rounded-full bg-black/25 p-3 text-white transition hover:bg-black/40' : 'absolute left-3 top-1/2 z-10 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-full bg-white/90 text-slate-800 shadow-sm hover:bg-white'} aria-label={t('Previous slide')}><ChevronLeft className="h-5 w-5" /></button>
       <button onClick={next} className={variant === 'hero' ? 'absolute right-4 top-1/2 z-10 grid h-12 w-12 -translate-y-1/2 place-items-center rounded-full bg-black/25 p-3 text-white transition hover:bg-black/40' : 'absolute right-3 top-1/2 z-10 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-full bg-white/90 text-slate-800 shadow-sm hover:bg-white'} aria-label={t('Next slide')}><ChevronRight className="h-5 w-5" /></button>

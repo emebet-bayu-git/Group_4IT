@@ -14,6 +14,16 @@ const emptyProfile = {
   role: '',
 }
 
+const profilePhotoMaxBytes = 5 * 1024 * 1024
+const profilePhotoErrorToastId = 'profile-photo-validation'
+const allowedProfilePhotoTypes = new Set([
+  'image/jpeg',
+  'image/pjpeg',
+  'image/png',
+  'image/webp',
+])
+const allowedProfilePhotoExtensions = new Set(['.jpg', '.jpeg', '.png', '.webp'])
+
 function authConfig() {
   return { headers: { Authorization: `Bearer ${readSessionToken()}` } }
 }
@@ -75,22 +85,28 @@ export default function ProfileView({ open, onClose, onProfileUpdated }) {
   }
 
   const selectPhoto = (event) => {
-    const file = event.target.files?.[0]
+    const input = event.currentTarget
+    const file = input.files?.[0]
+    input.value = ''
     if (!file) return
-    if (!['image/jpeg', 'image/png'].includes(file.type)) {
-      toast.error(t('Choose a JPEG or PNG image.'))
+    const mimeType = String(file.type || '').trim().toLowerCase()
+    const fileName = String(file.name || '').trim()
+    const extension = fileName.includes('.') ? fileName.slice(fileName.lastIndexOf('.')).toLowerCase() : ''
+    const hasSupportedMetadata = allowedProfilePhotoTypes.has(mimeType)
+      || allowedProfilePhotoExtensions.has(extension)
+    if (file.size > profilePhotoMaxBytes) {
+      toast.error(t('Profile photos must be 5 MB or smaller.'), { id: profilePhotoErrorToastId })
       setSelectedPhoto(null)
       setPhotoPreview('')
-      event.target.value = ''
       return
     }
-    if (file.size > 5 * 1024 * 1024) {
-      toast.error(t('Profile photos must be 5 MB or smaller.'))
+    if (!hasSupportedMetadata) {
+      toast.error(t('Choose a JPEG, PNG, or WebP image.'), { id: profilePhotoErrorToastId })
       setSelectedPhoto(null)
       setPhotoPreview('')
-      event.target.value = ''
       return
     }
+    toast.dismiss(profilePhotoErrorToastId)
     setSelectedPhoto(file)
     setPhotoPreview(URL.createObjectURL(file))
   }
@@ -192,9 +208,9 @@ export default function ProfileView({ open, onClose, onProfileUpdated }) {
               </div>
               <label className="cursor-pointer rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
                 {t('Upload Photo')}
-                <input type="file" accept="image/jpeg,image/png" className="sr-only" onChange={selectPhoto} />
+                <input type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/pjpeg,image/png,image/webp" className="sr-only" onChange={selectPhoto} />
               </label>
-              <p className="text-xs text-slate-500">{t('JPEG or PNG, up to 5 MB.')}</p>
+              <p className="text-xs text-slate-500">{t('JPEG, PNG, or WebP, up to 5 MB.')}</p>
             </div>
             <div className="flex flex-col gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center">
               <div className="grid h-20 w-40 shrink-0 place-items-center overflow-hidden rounded-md border border-slate-200 bg-slate-50 p-2">

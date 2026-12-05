@@ -1,9 +1,13 @@
 import crypto from 'node:crypto'
-import fs from 'node:fs/promises'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import bcrypt from 'bcryptjs'
 import { pool } from '../config/db.js'
+import {
+  copyUploadedFile,
+  deleteUploadedFile,
+  getUploadedFile,
+  saveUploadedFile,
+} from '../utils/uploadedFileStorage.js'
 import { DEFAULT_TEMPORARY_PASSWORD } from '../utils/accountDefaults.js'
 import { getAssignedRoles } from '../utils/effectiveRoles.js'
 import { isValidMarkPair, parseMark } from '../utils/markValidation.js'
@@ -32,14 +36,6 @@ import {
 } from '../utils/resultTransfer.js'
 
 const validId = (value) => /^\d+$/.test(String(value)) && Number.isSafeInteger(Number(value)) && Number(value) > 0
-const priorTranscriptDirectory = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '../../private_uploads/prior-school-transcripts'
-)
-const studentPhotoDirectory = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '../../uploads/students'
-)
 const normalizeSemesterName = (name) => {
   const semesterNumber = normalizeSemesterNumber(name)
   return semesterNumber ? `semester ${semesterNumber}` : String(name || '').trim().toLowerCase()
@@ -58,26 +54,18 @@ async function copyTransferStudentPhoto(photoUrl, prefix) {
     return { url: null, filePath: null }
   }
   const targetFileName = `${prefix}-${crypto.randomUUID()}${extension}`
-  const sourcePath = path.join(studentPhotoDirectory, sourceFileName)
-  const targetPath = path.join(studentPhotoDirectory, targetFileName)
-  await fs.mkdir(studentPhotoDirectory, { recursive: true })
-  try {
-    await fs.copyFile(sourcePath, targetPath)
-  } catch (error) {
-    if (error.code === 'ENOENT') return { url: null, filePath: null }
-    throw error
-  }
-  return { url: `${photoPrefix}${targetFileName}`, filePath: targetPath }
+  const storageKey = `uploads/students/${targetFileName}`
+  const copiedKey = await copyUploadedFile(`uploads/students/${sourceFileName}`, storageKey)
+  if (!copiedKey) return { url: null, filePath: null }
+  return { url: `${photoPrefix}${targetFileName}`, filePath: copiedKey }
 }
 
 async function removeTransferStudentPhoto(filePath) {
   if (!filePath) return
   try {
-    await fs.unlink(filePath)
+    await deleteUploadedFile(filePath)
   } catch (error) {
-    if (error.code !== 'ENOENT') {
-      console.error('Unable to remove a result-transfer student photo:', error.message)
-    }
+    console.error('Unable to remove a result-transfer student photo:', error.message)
   }
 }
 
@@ -4143,11 +4131,9 @@ export async function acceptRegistrarIncomingResultTransfer(req, res, next) {
 async function removePriorSchoolAttachment(fileName) {
   if (!fileName) return
   try {
-    await fs.unlink(path.join(priorTranscriptDirectory, path.basename(fileName)))
+    await deleteUploadedFile(`private_uploads/prior-school-transcripts/${path.basename(fileName)}`)
   } catch (error) {
-    if (error.code !== 'ENOENT') {
-      console.error('Unable to remove a prior-school transcript attachment:', error.message)
-    }
+    console.error('Unable to remove a prior-school transcript attachment:', error.message)
   }
 }
 
@@ -4183,13 +4169,8 @@ export async function saveRegistrarPriorSchoolTranscriptRecord(req, res, next) {
     if (!student) return res.status(404).json({ message: 'Student record not found.' })
 
     if (req.file) {
-      await fs.mkdir(priorTranscriptDirectory, { recursive: true })
       newAttachmentName = `${crypto.randomUUID()}${attachment.extension}`
-      await fs.writeFile(
-        path.join(priorTranscriptDirectory, newAttachmentName),
-        req.file.buffer,
-        { flag: 'wx' }
-      )
+      await saveUploadedFile(`private_uploads/prior-school-transcripts/${newAttachmentName}`, req.file)
     }
 
     connection = await pool.getConnection()
@@ -4349,21 +4330,17 @@ export async function downloadRegistrarPriorSchoolTranscriptAttachment(req, res,
     if (fileName !== record.attachmentFileName || !/^[\da-f-]{36}\.(?:pdf|jpe?g|png)$/i.test(fileName)) {
       return res.status(404).json({ message: 'Prior-school transcript attachment was not found.' })
     }
-    const filePath = path.join(priorTranscriptDirectory, fileName)
-    try {
-      await fs.access(filePath)
-    } catch (error) {
-      if (error.code === 'ENOENT') {
-        return res.status(404).json({ message: 'Prior-school transcript attachment was not found.' })
-      }
-      throw error
-    }
-    res.set('Content-Type', record.attachmentMimeType || 'application/octet-stream')
-    res.set('Cache-Control', 'private, no-store')
-    res.set('X-Content-Type-Options', 'nosniff')
-    return res.download(filePath, `prior-school-transcript${path.extname(fileName)}`, (error) => {
-      if (error && !res.headersSent) next(error)
+    const file = await getUploadedFile(`private_uploads/prior-school-transcripts/${fileName}`)
+    if (!file) return res.status(404).json({ message: 'Prior-school transcript attachment was not found.' })
+    const extension = path.extname(fileName)
+    res.set({
+      'Content-Type': record.attachmentMimeType || file.mimeType || 'application/octet-stream',
+      'Content-Length': String(file.content.length),
+      'Content-Disposition': `attachment; filename="prior-school-transcript${extension}"`,
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
     })
+    return res.send(file.content)
   } catch (error) {
     console.error('Unable to download prior-school transcript attachment:', error.message)
     return next(error)

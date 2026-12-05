@@ -17,20 +17,12 @@ import {
 import { pool } from '../config/db.js'
 import { recordActivity } from '../utils/activityLog.js'
 import multer from 'multer'
-import crypto from 'node:crypto'
-import fs from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { createDatabaseUploadStorage, deleteUploadedFile } from '../utils/uploadedFileStorage.js'
 
 const router = Router()
-const directory = path.dirname(fileURLToPath(import.meta.url))
-const assetDirectory = path.resolve(directory, '../../uploads/school-assets')
-fs.mkdirSync(assetDirectory, { recursive: true })
 const assetUpload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, callback) => callback(null, assetDirectory),
-    filename: (_req, file, callback) => callback(null, `${Date.now()}-${crypto.randomBytes(12).toString('hex')}${path.extname(file.originalname).toLowerCase()}`),
-  }),
+  storage: createDatabaseUploadStorage('uploads/school-assets'),
   limits: { fileSize: 3 * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, callback) => {
     const allowedExtensions = { 'image/jpeg': ['.jpg', '.jpeg'], 'image/png': ['.png'], 'image/webp': ['.webp'] }
@@ -87,8 +79,8 @@ router.post('/schools', requireSuperAdmin, assetUpload.fields([
   const contactDetails = typeof req.body?.contactDetails === 'string' ? req.body.contactDetails.trim() : ''
   const files = req.files || {}
   const uploadedPaths = [files.stamp?.[0]?.path, files.logo?.[0]?.path].filter(Boolean)
-  const removeUploadedFiles = async () => Promise.all(uploadedPaths.map((filePath) => fs.promises.unlink(filePath).catch((error) => {
-    if (error.code !== 'ENOENT') console.error('Unable to remove unreferenced school image:', error.message)
+  const removeUploadedFiles = async () => Promise.all(uploadedPaths.map((storageKey) => deleteUploadedFile(storageKey).catch((error) => {
+    console.error('Unable to remove unreferenced school image:', error.message)
   })))
   if (!name || name.length > 150 || !/^[A-Za-z0-9_-]{2,50}$/.test(code)
     || region.length > 100 || zone.length > 100 || wereda.length > 100 || contactDetails.length > 255) {

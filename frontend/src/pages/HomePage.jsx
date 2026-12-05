@@ -61,21 +61,21 @@ const announcements = [
 const fallbackImages = [
   {
     id: 1,
-    imageUrl: '/school-images/flag-raising.png',
-    title: 'Grade 9–12 Flag Raising Ceremony',
-    description: 'Students gather for the school flag ceremony.',
+    imageUrl: '/school-images/Amhara%20Region%20School%20Assembly.png',
+    title: 'Amhara Region School Assembly',
+    description: 'Students gather in front of Amhara Region Secondary School for assembly.',
   },
   {
     id: 2,
-    imageUrl: '/school-images/morning-assembly.png',
-    title: 'Morning Assembly & Homeroom',
-    description: 'Students take part in the morning assembly.',
+    imageUrl: '/school-images/secondary-school-student-life.png',
+    title: 'Secondary School Student Life',
+    description: 'Students gather for a school assembly.',
   },
   {
     id: 3,
-    imageUrl: '/school-images/campus-life.png',
-    title: 'Secondary School Student Life',
-    description: 'A glimpse of daily life at school.',
+    imageUrl: '/school-images/grade-9-12-flag-raising-ceremony.png',
+    title: 'Grade 9–12 Flag Raising Ceremony',
+    description: 'Students gather beneath the Ethiopian flag for the school ceremony.',
   },
 ]
 

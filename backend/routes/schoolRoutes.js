@@ -1,23 +1,14 @@
 import { Router } from 'express'
 import multer from 'multer'
-import crypto from 'node:crypto'
-import fs from 'node:fs'
-import fsPromises from 'node:fs/promises'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { pool } from '../config/db.js'
 import { authenticateUser } from '../middleware/authMiddleware.js'
 import { requireSuperAdmin } from '../middleware/systemAdminMiddleware.js'
+import { createDatabaseUploadStorage, deletePublicUpload } from '../utils/uploadedFileStorage.js'
 
 const router = Router()
-const directory = path.dirname(fileURLToPath(import.meta.url))
-const assetDirectory = path.resolve(directory, '../../uploads/school-assets')
-fs.mkdirSync(assetDirectory, { recursive: true })
 const assetUpload = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, callback) => callback(null, assetDirectory),
-    filename: (_req, file, callback) => callback(null, `${Date.now()}-${crypto.randomBytes(12).toString('hex')}${path.extname(file.originalname).toLowerCase()}`),
-  }),
+  storage: createDatabaseUploadStorage('uploads/school-assets'),
   limits: { fileSize: 3 * 1024 * 1024, files: 2 },
   fileFilter: (_req, file, callback) => {
     const allowedExtensions = { 'image/jpeg': ['.jpg', '.jpeg'], 'image/png': ['.png'], 'image/webp': ['.webp'] }
@@ -49,12 +40,12 @@ function getSchoolDetails(body) {
 async function removeAssets(filePaths) {
   const candidates = [...new Set(filePaths.filter((filePath) => (
     typeof filePath === 'string' && filePath.startsWith('/uploads/school-assets/')
-  )).map((filePath) => path.resolve(assetDirectory, path.basename(filePath))))]
-  for (const filePath of candidates) {
+  )))]
+  for (const publicUrl of candidates) {
     try {
-      await fsPromises.unlink(filePath)
+      await deletePublicUpload(publicUrl)
     } catch (error) {
-      if (error.code !== 'ENOENT') console.error('Unable to remove an unreferenced school image:', error.message)
+      console.error('Unable to remove an unreferenced school image:', error.message)
     }
   }
 }

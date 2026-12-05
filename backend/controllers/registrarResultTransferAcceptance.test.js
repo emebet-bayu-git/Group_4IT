@@ -1,7 +1,4 @@
 import assert from 'node:assert/strict'
-import { access, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import os from 'node:os'
-import path from 'node:path'
 import test from 'node:test'
 import bcrypt from 'bcryptjs'
 import { pool } from '../config/db.js'
@@ -35,6 +32,7 @@ function createAcceptanceFixture(t, mode, transferOverrides = {}, sourceStudent 
     transcriptPeriods: [],
     transcriptSubjects: [],
     acceptedWith: null,
+    removedUploadedFiles: [],
     commits: 0,
     hasArchivedTranscript: false,
     senderStudent: {
@@ -187,8 +185,12 @@ function createAcceptanceFixture(t, mode, transferOverrides = {}, sourceStudent 
       assert.fail(`Unexpected transfer acceptance query: ${query}`)
     },
   }
-  t.mock.method(pool, 'execute', async (query) => {
+  t.mock.method(pool, 'execute', async (query, parameters) => {
     if (query.includes('SELECT school_id AS schoolId FROM users')) return [[{ schoolId: 2 }]]
+    if (query.includes('DELETE FROM uploaded_files')) {
+      state.removedUploadedFiles.push(parameters[0])
+      return [{ affectedRows: 1 }]
+    }
     assert.fail(`Unexpected pool query: ${query}`)
   })
   t.mock.method(pool, 'getConnection', async () => connection)
@@ -389,25 +391,21 @@ test('removes an uploaded photo when acceptance rolls back after a database conf
   const state = createAcceptanceFixture(t, 'register')
   state.hasArchivedTranscript = true
   const response = createResponse()
-  const uploadDirectory = await mkdtemp(path.join(os.tmpdir(), 'sims-transfer-photo-'))
-  const photoPath = path.join(uploadDirectory, 'student.png')
-  const parentPhotoPath = path.join(uploadDirectory, 'guardian.png')
-  await writeFile(photoPath, Buffer.from('test image'))
-  await writeFile(parentPhotoPath, Buffer.from('guardian image'))
-  t.after(() => rm(uploadDirectory, { recursive: true, force: true }))
 
   await acceptRegistrarIncomingResultTransfer({
     params: { transferId: '100' },
     body: validRegistrationBody(),
-    file: { filename: 'student.png', path: photoPath },
-    parentPhotoFile: { filename: 'guardian.png', path: parentPhotoPath },
+    file: { filename: 'student.png', path: 'uploads/students/student.png' },
+    parentPhotoFile: { filename: 'guardian.png', path: 'uploads/students/guardian.png' },
     user: { id: 8, role: 'Registrar' },
   }, response, (error) => { throw error })
 
   assert.equal(response.statusCode, 409)
   assert.equal(state.commits, 0)
-  await assert.rejects(access(photoPath), { code: 'ENOENT' })
-  await assert.rejects(access(parentPhotoPath), { code: 'ENOENT' })
+  assert.deepEqual(state.removedUploadedFiles, [
+    'uploads/students/student.png',
+    'uploads/students/guardian.png',
+  ])
 })
 
 test('matching an existing receiving-school student still accepts without local guardian fields', async (t) => {

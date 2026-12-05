@@ -73,6 +73,25 @@ test('profile details save when password fields are omitted or trimmed empty', a
   assert.equal(updateCount, 3)
 })
 
+test('profile update rejects non-image bytes even when metadata claims JPEG', async (t) => {
+  t.mock.method(pool, 'execute', async () => {
+    assert.fail('Unsupported profile photos must be rejected before database access.')
+  })
+
+  const request = createRequest({})
+  request.files.profilePhoto = [{
+    originalname: 'photo.jpg',
+    mimetype: 'image/jpeg',
+    buffer: Buffer.from('not an image'),
+  }]
+  const response = createResponse()
+
+  await updateStaffProfile(request, response, (error) => { throw error })
+
+  assert.equal(response.statusCode, 400)
+  assert.match(response.body.message, /valid JPEG, PNG, or WebP/)
+})
+
 test('profile update validates and changes password when both password fields are non-empty', async (t) => {
   const previousSecret = process.env.JWT_SECRET
   process.env.JWT_SECRET = 'test-secret-with-more-than-thirty-two-characters'

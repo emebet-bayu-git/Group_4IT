@@ -12,13 +12,12 @@ const profileUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 2 },
   fileFilter: (_req, file, callback) => {
+    if (file.fieldname === 'profilePhoto') return callback(null, true)
     const acceptedTypes = file.fieldname === 'profileSignature'
       ? ['image/jpeg', 'image/png', 'image/webp']
-      : ['image/jpeg', 'image/png']
-    if (acceptedTypes.includes(file.mimetype)) return callback(null, true)
-    const error = new Error(file.fieldname === 'profileSignature'
-      ? 'Staff signatures must be JPEG, PNG, or WebP images.'
-      : 'Profile photos must be JPEG or PNG images.')
+      : []
+    if (acceptedTypes.includes(String(file.mimetype || '').toLowerCase())) return callback(null, true)
+    const error = new Error('Staff signatures must be JPEG, PNG, or WebP images.')
     error.status = 400
     return callback(error)
   },
