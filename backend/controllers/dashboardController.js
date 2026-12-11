@@ -2692,12 +2692,33 @@ export async function getPublicSchoolProfile(_req, res, next) {
       `SELECT setting_key AS settingKey, setting_value AS settingValue
        FROM school_settings
        WHERE setting_key IN (
-         'school_id', 'school_name', 'region', 'zone', 'wereda', 'logo_path', 'stamp_path',
+         'school_id', 'school_name', 'address', 'region', 'zone', 'wereda',
+         'campus_city', 'campus_latitude', 'campus_longitude',
+         'contact', 'contact_details', 'logo_path', 'stamp_path',
          'principal_signature_url', 'vice_principal_signature_url',
          'registrar_signature_url', 'teacher_signature_url'
        )`
     )
-    res.json(Object.fromEntries(rows.map((row) => [row.settingKey, row.settingValue])))
+    const profile = Object.fromEntries(rows.map((row) => [row.settingKey, row.settingValue]))
+    const schoolId = /^\d+$/.test(String(profile.school_id || '')) ? Number(profile.school_id) : 1
+    const [schools] = await pool.execute(
+      `SELECT id AS school_id, name AS school_name, address, region, zone, wereda,
+              contact, contact_details, logo_path
+       FROM schools WHERE id = ? AND is_active = TRUE LIMIT 1`,
+      [schoolId]
+    )
+    const school = schools[0]
+    res.json(school ? {
+      ...profile,
+      ...school,
+      address: school.address || profile.address || '',
+      region: school.region || profile.region || '',
+      zone: school.zone || profile.zone || '',
+      wereda: school.wereda || profile.wereda || '',
+      contact: school.contact || profile.contact || '',
+      contact_details: school.contact_details || profile.contact_details || '',
+      logo_path: school.logo_path || profile.logo_path || '',
+    } : profile)
   } catch (error) { next(error) }
 }
 

@@ -1,7 +1,9 @@
+import crypto from 'node:crypto'
 import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
 import { pool } from '../config/db.js'
 import { recordActivity } from '../utils/activityLog.js'
+import passwordResetMailer from '../utils/passwordResetMailer.js'
 import { getAssignedRoles, normalizeRole } from '../utils/effectiveRoles.js'
 import { hasActingPrincipalAuthority as checkActingPrincipalAuthority } from './resultApprovalController.js'
 
@@ -17,6 +19,134 @@ function createSessionToken(user, sessionTimeoutMinutes, role = user.role) {
     process.env.JWT_SECRET,
     { expiresIn: `${sessionTimeoutMinutes}m` }
   )
+}
+
+function isSystemAdministratorRole(role) {
+  return normalizeRole(role) === 'Super Admin'
+    || (typeof role === 'string' && role.trim().toLowerCase() === 'admin')
+}
+
+function isValidJwtSecret() {
+  return typeof process.env.JWT_SECRET === 'string'
+    && process.env.JWT_SECRET.length >= 32
+    && !process.env.JWT_SECRET.startsWith('replace-with-')
+}
+
+const PASSWORD_RESET_REQUEST_MESSAGE = 'If an eligible account matches and recovery limits allow, a verification code will be sent to its registered email address. The code expires in 10 minutes.'
+const PASSWORD_RESET_CODE_ERROR = 'The verification code is invalid or expired. Request a new code and try again.'
+const PASSWORD_RESET_OTP_TTL_MINUTES = 10
+const PASSWORD_RESET_OTP_MAX_ATTEMPTS = 5
+
+function createPasswordResetOtp() {
+  return String(crypto.randomInt(10_000_000, 100_000_000))
+}
+
+function hashPasswordResetOtp(userId, otp) {
+  return crypto.createHmac('sha256', process.env.JWT_SECRET)
+    .update(`${userId}:${otp}`)
+    .digest('hex')
+}
+
+function passwordResetOtpMatches(userId, otp, storedHash) {
+  if (typeof storedHash !== 'string' || !/^[a-f0-9]{64}$/i.test(storedHash)) return false
+  const expectedHash = Buffer.from(hashPasswordResetOtp(userId, otp), 'hex')
+  const actualHash = Buffer.from(storedHash, 'hex')
+  return expectedHash.length === actualHash.length && crypto.timingSafeEqual(expectedHash, actualHash)
+}
+
+function isValidPasswordResetIdentifier(identifier) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(identifier)
+    || /^[a-zA-Z0-9._-]{3,60}$/.test(identifier)
+    || (/^\d+$/.test(identifier) && Number.isSafeInteger(Number(identifier)) && Number(identifier) > 0)
+}
+
+async function storePasswordResetOtp(userId, otpHash) {
+  const connection = await pool.getConnection()
+  try {
+    await connection.beginTransaction()
+    await connection.execute(
+      `INSERT IGNORE INTO password_reset_otps
+       (user_id, otp_hash, expires_at, attempt_count, request_count, request_window_started_at, last_requested_at)
+       VALUES (?, ?, DATE_SUB(NOW(), INTERVAL 1 SECOND), 0, 0, NOW(), DATE_SUB(NOW(), INTERVAL 1 MINUTE))`,
+      [userId, hashPasswordResetOtp(userId, crypto.randomBytes(32).toString('hex'))]
+    )
+    const [[rateLimit]] = await connection.execute(
+      `SELECT request_count,
+              request_window_started_at > DATE_SUB(NOW(), INTERVAL 1 HOUR) AS in_window,
+              last_requested_at > DATE_SUB(NOW(), INTERVAL 1 MINUTE) AS cooling_down
+       FROM password_reset_otps WHERE user_id = ? FOR UPDATE`,
+      [userId]
+    )
+    if (!rateLimit) {
+      await connection.commit()
+      return false
+    }
+    if ((Number(rateLimit.in_window) === 1 && Number(rateLimit.request_count) >= 5)
+      || Number(rateLimit.cooling_down) === 1) {
+      await connection.commit()
+      return false
+    }
+
+    await connection.execute(
+      `UPDATE password_reset_otps
+       SET otp_hash = ?, expires_at = DATE_ADD(NOW(), INTERVAL ${PASSWORD_RESET_OTP_TTL_MINUTES} MINUTE),
+           attempt_count = 0,
+           request_count = IF(request_window_started_at <= DATE_SUB(NOW(), INTERVAL 1 HOUR), 1, request_count + 1),
+           request_window_started_at = IF(request_window_started_at <= DATE_SUB(NOW(), INTERVAL 1 HOUR), NOW(), request_window_started_at),
+           last_requested_at = NOW()
+       WHERE user_id = ?`,
+      [otpHash, userId]
+    )
+    await connection.commit()
+    return true
+  } catch (error) {
+    try {
+      await connection.rollback()
+    } catch {
+      console.error('Unable to roll back the password reset OTP transaction.')
+    }
+    throw error
+  } finally {
+    connection.release()
+  }
+}
+
+async function issuePasswordResetOtp(user) {
+  let otpHash
+  try {
+    const otp = createPasswordResetOtp()
+    otpHash = hashPasswordResetOtp(user.id, otp)
+    if (!await storePasswordResetOtp(user.id, otpHash)) return
+
+    try {
+      await passwordResetMailer.sendOtp({
+        to: user.email,
+        otp,
+        expiresInMinutes: PASSWORD_RESET_OTP_TTL_MINUTES,
+      })
+    } catch {
+      console.error('Password reset OTP email delivery failed; the verification code was invalidated.')
+      try {
+        await pool.execute(
+          'DELETE FROM password_reset_otps WHERE user_id = ? AND otp_hash = ?',
+          [user.id, otpHash]
+        )
+      } catch {
+        console.error('Unable to invalidate the undelivered password reset OTP.')
+      }
+    }
+  } catch {
+    console.error('Unable to prepare a password reset email.')
+  }
+}
+
+function isPasswordMeetsResetPolicy(password, policy) {
+  const minimumLength = Math.max(8, Number(policy.min_password_length) || 8)
+  return password.length >= minimumLength
+    && /[A-Z]/.test(password)
+    && /[a-z]/.test(password)
+    && /\d/.test(password)
+    && /[^A-Za-z0-9]/.test(password)
 }
 
 export async function login(req, res, next) {
@@ -185,6 +315,200 @@ export async function login(req, res, next) {
       avatarPath: user.avatar_path,
       mustChangePassword: Boolean(user.must_change_password),
     })
+  } catch (error) {
+    return next(error)
+  }
+}
+
+export async function requestSystemAdministratorPasswordReset(req, res, next) {
+  if (!isValidJwtSecret()) {
+    return res.status(500).json({ message: 'Server authentication is not configured.' })
+  }
+  if (!passwordResetMailer.isConfigured()) {
+    return res.status(503).json({ message: 'Password recovery email delivery is unavailable. Please contact your System Administrator.' })
+  }
+
+  const identifier = String(req.body?.identifier ?? '').trim()
+  if (!isValidPasswordResetIdentifier(identifier)) {
+    return res.status(202).json({ message: PASSWORD_RESET_REQUEST_MESSAGE })
+  }
+  const normalizedIdentifier = identifier.toLowerCase()
+  const isNumericId = /^\d+$/.test(identifier)
+    && Number.isSafeInteger(Number(identifier))
+    && Number(identifier) > 0
+
+  try {
+    const [users] = await pool.execute(
+      `SELECT id, email, role, is_active
+       FROM users
+       WHERE LOWER(TRIM(email)) = ? OR LOWER(TRIM(username)) = ?
+         OR (? = TRUE AND id = ?)
+       ORDER BY (LOWER(TRIM(email)) = ? OR LOWER(TRIM(username)) = ?) DESC
+       LIMIT 1`,
+      [normalizedIdentifier, normalizedIdentifier, isNumericId, isNumericId ? Number(identifier) : 0,
+        normalizedIdentifier, normalizedIdentifier]
+    )
+    const user = users[0]
+    if (user && Number(user.is_active) === 1 && isSystemAdministratorRole(user.role)
+      && typeof user.email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(user.email)) {
+      setImmediate(() => { void issuePasswordResetOtp(user) })
+    }
+    return res.status(202).json({ message: PASSWORD_RESET_REQUEST_MESSAGE })
+  } catch (error) {
+    return next(error)
+  }
+}
+
+export async function verifySystemAdministratorPasswordReset(req, res, next) {
+  if (!isValidJwtSecret()) {
+    return res.status(500).json({ message: 'Server authentication is not configured.' })
+  }
+  const identifier = String(req.body?.identifier ?? '').trim()
+  const otp = String(req.body?.otp ?? '').trim()
+  if (!isValidPasswordResetIdentifier(identifier) || !/^\d{8}$/.test(otp)) {
+    return res.status(400).json({ message: PASSWORD_RESET_CODE_ERROR })
+  }
+  const normalizedIdentifier = identifier.toLowerCase()
+  const isNumericId = /^\d+$/.test(identifier)
+    && Number.isSafeInteger(Number(identifier))
+    && Number(identifier) > 0
+
+  let connection
+  try {
+    connection = await pool.getConnection()
+    await connection.beginTransaction()
+    const [[record]] = await connection.execute(
+      `SELECT u.id, u.role, u.is_active, u.token_version, o.otp_hash, o.attempt_count,
+              o.expires_at > NOW() AS is_unexpired
+       FROM users u
+       INNER JOIN password_reset_otps o ON o.user_id = u.id
+       WHERE (LOWER(TRIM(u.email)) = ? OR LOWER(TRIM(u.username)) = ?
+         OR (? = TRUE AND u.id = ?))
+       ORDER BY (LOWER(TRIM(u.email)) = ? OR LOWER(TRIM(u.username)) = ?) DESC
+       LIMIT 1 FOR UPDATE`,
+      [normalizedIdentifier, normalizedIdentifier, isNumericId, isNumericId ? Number(identifier) : 0,
+        normalizedIdentifier, normalizedIdentifier]
+    )
+    if (!record || Number(record.is_active) !== 1 || !isSystemAdministratorRole(record.role)
+      || Number(record.is_unexpired) !== 1 || Number(record.attempt_count) >= PASSWORD_RESET_OTP_MAX_ATTEMPTS) {
+      if (record && Number(record.is_unexpired) !== 1) {
+        await connection.execute('DELETE FROM password_reset_otps WHERE user_id = ?', [record.id])
+      }
+      await connection.commit()
+      return res.status(400).json({ message: PASSWORD_RESET_CODE_ERROR })
+    }
+
+    if (!passwordResetOtpMatches(record.id, otp, record.otp_hash)) {
+      await connection.execute(
+        `UPDATE password_reset_otps
+         SET expires_at = IF(attempt_count + 1 >= ?, NOW(), expires_at),
+             attempt_count = attempt_count + 1
+         WHERE user_id = ?`,
+        [PASSWORD_RESET_OTP_MAX_ATTEMPTS, record.id]
+      )
+      await connection.commit()
+      return res.status(400).json({ message: PASSWORD_RESET_CODE_ERROR })
+    }
+
+    await connection.execute('DELETE FROM password_reset_otps WHERE user_id = ?', [record.id])
+    await connection.commit()
+    const resetToken = jwt.sign(
+      {
+        sub: String(record.id),
+        ver: Number(record.token_version),
+        purpose: 'system_admin_password_reset',
+      },
+      process.env.JWT_SECRET,
+      { expiresIn: '10m' }
+    )
+    return res.json({ resetToken })
+  } catch (error) {
+    if (connection) {
+      try {
+        await connection.rollback()
+      } catch {
+        console.error('Unable to roll back the password reset verification transaction.')
+      }
+    }
+    return next(error)
+  } finally {
+    connection?.release()
+  }
+}
+
+export async function completeSystemAdministratorPasswordReset(req, res, next) {
+  const { resetToken, password, confirmPassword } = req.body ?? {}
+  if (typeof resetToken !== 'string' || !resetToken
+    || typeof password !== 'string' || typeof confirmPassword !== 'string'
+    || password !== confirmPassword) {
+    return res.status(400).json({ message: 'Enter the same new password in both fields.' })
+  }
+  if (Buffer.byteLength(password, 'utf8') < 8 || Buffer.byteLength(password, 'utf8') > 72) {
+    return res.status(400).json({ message: 'Password must be between 8 and 72 bytes.' })
+  }
+  if (!isValidJwtSecret()) {
+    return res.status(500).json({ message: 'Server authentication is not configured.' })
+  }
+
+  let claims
+  try {
+    claims = jwt.verify(resetToken, process.env.JWT_SECRET)
+  } catch {
+    return res.status(401).json({ message: 'Password reset verification expired. Start the reset process again.' })
+  }
+  const userId = Number(claims.sub)
+  const tokenVersion = Number(claims.ver)
+  if (claims.purpose !== 'system_admin_password_reset'
+    || !Number.isSafeInteger(userId) || userId < 1
+    || !Number.isSafeInteger(tokenVersion) || tokenVersion < 0) {
+    return res.status(401).json({ message: 'Password reset verification is invalid. Start the reset process again.' })
+  }
+
+  try {
+    const [[user]] = await pool.execute(
+      `SELECT id, full_name, role, password, is_active, token_version
+       FROM users WHERE id = ? LIMIT 1`,
+      [userId]
+    )
+    if (!user || Number(user.is_active) !== 1 || !isSystemAdministratorRole(user.role)
+      || Number(user.token_version) !== tokenVersion) {
+      return res.status(401).json({ message: 'Password reset verification expired. Start the reset process again.' })
+    }
+
+    const [policies] = await pool.execute(
+      'SELECT min_password_length, require_password_mixed_case, require_password_number FROM system_security_policy WHERE id = 1'
+    )
+    const policy = policies[0] ?? {
+      min_password_length: 8,
+      require_password_mixed_case: false,
+      require_password_number: false,
+    }
+    if (!isPasswordMeetsResetPolicy(password, policy)) {
+      return res.status(400).json({
+        message: `Password must be at least ${Math.max(8, Number(policy.min_password_length) || 8)} characters and include an uppercase letter, lowercase letter, number, and special character.`,
+      })
+    }
+    if (await bcrypt.compare(password, user.password)) {
+      return res.status(400).json({ message: 'Choose a password different from your current password.' })
+    }
+
+    const passwordHash = await bcrypt.hash(password, 10)
+    const [result] = await pool.execute(
+      `UPDATE users SET password = ?, must_change_password = FALSE, password_changed_at = NOW(),
+       failed_login_attempts = 0, locked_until = NULL, token_version = token_version + 1
+       WHERE id = ? AND token_version = ? AND is_active = TRUE AND role = ?`,
+      [passwordHash, userId, tokenVersion, user.role]
+    )
+    if (!result.affectedRows) {
+      return res.status(401).json({ message: 'Password reset verification expired. Start the reset process again.' })
+    }
+    await recordActivity(pool, req, {
+      actor: { id: user.id, name: user.full_name, role: user.role },
+      action: 'user.password_reset_completed',
+      module: 'auth',
+      details: { outcome: 'success' },
+    })
+    return res.json({ message: 'System Administrator password reset successfully.' })
   } catch (error) {
     return next(error)
   }

@@ -1,6 +1,14 @@
 import { Router } from 'express'
 import multer from 'multer'
-import { activateRole, changeTemporaryPassword, login, logout } from '../controllers/authController.js'
+import {
+  activateRole,
+  changeTemporaryPassword,
+  completeSystemAdministratorPasswordReset,
+  login,
+  logout,
+  requestSystemAdministratorPasswordReset,
+  verifySystemAdministratorPasswordReset,
+} from '../controllers/authController.js'
 import { hasActingPrincipalAuthority as checkActingPrincipalAuthority } from '../controllers/resultApprovalController.js'
 import { pool } from '../config/db.js'
 import { getStaffProfile, updateStaffProfile } from '../controllers/profileController.js'
@@ -24,6 +32,9 @@ const profileUpload = multer({
 })
 
 router.post('/login', login)
+router.post('/password-reset/request', requestSystemAdministratorPasswordReset)
+router.post('/password-reset/verify', verifySystemAdministratorPasswordReset)
+router.post('/password-reset/complete', completeSystemAdministratorPasswordReset)
 router.get('/me', authenticateUser, async (req, res, next) => {
   try {
     const hasActingPrincipalAuthority = req.user.role === 'Vice Principal'

@@ -19,6 +19,37 @@ test('authorizes Super Admin role aliases without widening other role access', (
   assert.equal(response.statusCode, 403)
 })
 
+test('a password-reset token cannot authenticate as a normal session', async (t) => {
+  const previousSecret = process.env.JWT_SECRET
+  process.env.JWT_SECRET = 'test-secret-with-more-than-thirty-two-characters'
+  t.after(() => {
+    if (previousSecret === undefined) delete process.env.JWT_SECRET
+    else process.env.JWT_SECRET = previousSecret
+  })
+  t.mock.method(pool, 'execute', async () => assert.fail('Purpose-bound reset tokens must be rejected before database access'))
+
+  const token = jwt.sign({
+    sub: '3',
+    ver: 2,
+    purpose: 'system_admin_password_reset',
+  }, process.env.JWT_SECRET, { expiresIn: '10m' })
+  const response = {
+    statusCode: 200,
+    body: null,
+    status(statusCode) { this.statusCode = statusCode; return this },
+    json(body) { this.body = body; return this },
+  }
+  let nextCalled = false
+
+  await authenticateUser({
+    get: (name) => (name === 'authorization' ? `Bearer ${token}` : ''),
+  }, response, () => { nextCalled = true })
+
+  assert.equal(nextCalled, false)
+  assert.equal(response.statusCode, 401)
+  assert.equal(response.body.message, 'Invalid authentication token.')
+})
+
 test('an existing session cannot access a transferred-out source-school account', async (t) => {
   const previousSecret = process.env.JWT_SECRET
   process.env.JWT_SECRET = 'test-secret-with-more-than-thirty-two-characters'

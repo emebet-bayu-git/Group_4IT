@@ -24,6 +24,22 @@
   .scrollbar-subtle { scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent; }
 }
 
+  .campus-map-marker {
+    border: 0;
+    background: transparent;
+  }
+
+  .campus-map-marker span {
+    display: block;
+    width: 26px;
+    height: 26px;
+    border: 3px solid white;
+    border-radius: 50% 50% 50% 0;
+    background: #0f766e;
+    box-shadow: 0 2px 6px rgb(15 23 42 / 35%);
+    transform: rotate(-45deg);
+  }
+
 @page report-card { size: A4 landscape; margin: 10mm; }
 @page anrs-transcript { size: A4 landscape; margin: 8mm; }
 @page attendance-sheet { size: A4 landscape; margin: 7mm; }

@@ -59,6 +59,20 @@ export async function ensureAuthenticationSchema() {
   )`)
   await pool.execute('INSERT IGNORE INTO system_security_policy (id) VALUES (1)')
 
+  await pool.query(`CREATE TABLE IF NOT EXISTS password_reset_otps (
+    user_id INT NOT NULL PRIMARY KEY,
+    otp_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    expires_at DATETIME NOT NULL,
+    attempt_count TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    request_count TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    request_window_started_at DATETIME NOT NULL,
+    last_requested_at DATETIME NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_password_reset_otps_user
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB`)
+
   await pool.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
     migration_key VARCHAR(100) PRIMARY KEY,
     applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP

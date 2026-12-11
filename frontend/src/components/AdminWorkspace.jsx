@@ -21,7 +21,7 @@ const grades = ['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12']
 const blankYear = { name: '', startDate: '', endDate: '', isActive: false }
 const blankTerm = { academicYearId: '', name: '', startDate: '', endDate: '', isActive: false }
 const blankSection = { gradeLevel: 'Grade 9', sectionName: '', isActive: true }
-const blankSchool = { school_id: '', school_name: '', school_code: '', address: '', region: '', zone: '', wereda: '', contact: '', contact_details: '', school_stamp_url: '', logo_path: '', principal_signature_url: '', vice_principal_signature_url: '', registrar_signature_url: '', teacher_signature_url: '' }
+const blankSchool = { school_id: '', school_name: '', school_code: '', address: '', region: '', zone: '', wereda: '', campus_city: '', campus_latitude: '', campus_longitude: '', contact: '', contact_details: '', school_stamp_url: '', logo_path: '', principal_signature_url: '', vice_principal_signature_url: '', registrar_signature_url: '', teacher_signature_url: '' }
 const blankRegisteredSchool = { name: '', code: '', region: '', zone: '', wereda: '', contactDetails: '', stamp: null, logo: null, stampPath: '', logoPath: '' }
 const blankUser = { name: '', email: '', role: 'School Admin', schoolId: '' }
 const auditRoleOptions = [
@@ -637,7 +637,11 @@ export default function AdminWorkspace({ activeTask, user }) {
             <Field label="Region" maxLength={100} value={setup.school.region || ''} onChange={(event) => updateSchool('region', event.target.value)} />
             <Field label="Zone" maxLength={100} value={setup.school.zone || ''} onChange={(event) => updateSchool('zone', event.target.value)} />
             <Field label="Woreda" maxLength={100} value={setup.school.wereda || ''} onChange={(event) => updateSchool('wereda', event.target.value)} />
+            <Field label="Campus city" maxLength={100} value={setup.school.campus_city || ''} onChange={(event) => updateSchool('campus_city', event.target.value)} />
+            <Field label="Campus latitude" type="number" step="any" min="-90" max="90" value={setup.school.campus_latitude || ''} onChange={(event) => updateSchool('campus_latitude', event.target.value)} />
+            <Field label="Campus longitude" type="number" step="any" min="-180" max="180" value={setup.school.campus_longitude || ''} onChange={(event) => updateSchool('campus_longitude', event.target.value)} />
             <Field label="Contact information" maxLength={255} placeholder="Phone or email" value={setup.school.contact_details || setup.school.contact || ''} onChange={(event) => updateSchool('contact_details', event.target.value)} />
+            <p className="text-sm text-slate-500 sm:col-span-2 lg:col-span-3">{t('Enter only the verified campus city and GPS coordinates. The map and directions stay unavailable until valid coordinates are saved.')}</p>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-3">
@@ -672,8 +676,8 @@ export default function AdminWorkspace({ activeTask, user }) {
             </div>
           </div>
           <button disabled={busy} onClick={() => {
-            const { school_name, address, region, zone, wereda, contact_details, logo_path, school_stamp_url, principal_signature_url, vice_principal_signature_url, registrar_signature_url, teacher_signature_url } = setup.school
-            doAction(() => request('put', '/setup', { school: { school_name, address, region, zone, wereda, contact_details, logo_path, school_stamp_url, principal_signature_url, vice_principal_signature_url, registrar_signature_url, teacher_signature_url } }), 'School profile saved.')
+            const { school_name, address, region, zone, wereda, campus_city, campus_latitude, campus_longitude, contact_details, logo_path, school_stamp_url, principal_signature_url, vice_principal_signature_url, registrar_signature_url, teacher_signature_url } = setup.school
+            doAction(() => request('put', '/setup', { school: { school_name, address, region, zone, wereda, campus_city, campus_latitude, campus_longitude, contact_details, logo_path, school_stamp_url, principal_signature_url, vice_principal_signature_url, registrar_signature_url, teacher_signature_url } }), 'School profile saved.')
           }} className="rounded-md bg-primary-800 px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{t('Save school profile')}</button>
         </div> : <div className="w-full space-y-6">
           {activeTask === 'system-access' && <>

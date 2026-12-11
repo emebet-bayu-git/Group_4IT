@@ -17,6 +17,9 @@ export async function authenticateUser(req, res, next) {
     if (!payload || typeof payload !== 'object' || !payload.sub) {
       return res.status(401).json({ message: 'Invalid authentication token.' })
     }
+    if ('purpose' in payload) {
+      return res.status(401).json({ message: 'Invalid authentication token.' })
+    }
     const userId = Number(payload.sub)
     if (!Number.isSafeInteger(userId) || userId < 1) {
       return res.status(401).json({ message: 'Invalid authentication token.' })

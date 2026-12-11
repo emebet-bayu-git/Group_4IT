@@ -1590,7 +1590,15 @@ export async function getSetup(req, res, next) {
         [schoolId]
       )
       if (!rows.length) return res.status(404).json({ message: 'Assigned school not found.' })
-      school = rows[0]
+      const [locationSettings] = await pool.execute(
+        `SELECT setting_key AS settingKey, setting_value AS settingValue
+         FROM school_settings
+         WHERE setting_key IN ('campus_city', 'campus_latitude', 'campus_longitude')`
+      )
+      school = {
+        ...rows[0],
+        ...Object.fromEntries(locationSettings.map((item) => [item.settingKey, item.settingValue])),
+      }
     } else {
       const [settings] = await pool.execute('SELECT setting_key AS settingKey, setting_value AS settingValue FROM school_settings')
       school = Object.fromEntries(settings.map((item) => [item.settingKey, item.settingValue]))
@@ -1620,11 +1628,14 @@ export async function saveSetup(req, res, next) {
   }
   const isSchoolAdmin = req.user.role === 'School Admin'
   const allowedSettings = isSchoolAdmin
-    ? ['school_name', 'address', 'region', 'zone', 'wereda', 'contact_details', 'contact', 'school_stamp_url', 'stamp_path', 'logo_path', 'signature_path', 'principal_signature_url', 'vice_principal_signature_url', 'registrar_signature_url', 'teacher_signature_url']
-    : ['school_id', 'school_name', 'address', 'region', 'wereda', 'stamp_path', 'school_stamp_url', 'logo_path', 'signature_path', 'principal_signature_url', 'vice_principal_signature_url', 'registrar_signature_url', 'teacher_signature_url']
+    ? ['school_name', 'address', 'region', 'zone', 'wereda', 'campus_city', 'campus_latitude', 'campus_longitude', 'contact_details', 'contact', 'school_stamp_url', 'stamp_path', 'logo_path', 'signature_path', 'principal_signature_url', 'vice_principal_signature_url', 'registrar_signature_url', 'teacher_signature_url']
+    : ['school_id', 'school_name', 'address', 'region', 'zone', 'wereda', 'campus_city', 'campus_latitude', 'campus_longitude', 'contact', 'contact_details', 'stamp_path', 'school_stamp_url', 'logo_path', 'signature_path', 'principal_signature_url', 'vice_principal_signature_url', 'registrar_signature_url', 'teacher_signature_url']
   if (Object.entries(school).some(([key, value]) => !allowedSettings.includes(key)
     || typeof value !== 'string' || value.length > 1000)) {
     return res.status(400).json({ message: 'Invalid school metadata.' })
+  }
+  if ((school.address || '').length > 255 || (school.campus_city || '').length > 100) {
+    return res.status(400).json({ message: 'School address must be at most 255 characters and campus city at most 100 characters.' })
   }
   if (isSchoolAdmin && Object.hasOwn(school, 'school_name')
     && (!school.school_name.trim() || school.school_name.length > 150)) {
@@ -1632,9 +1643,18 @@ export async function saveSetup(req, res, next) {
   }
   if (isSchoolAdmin && ((school.address || '').length > 255
     || ['region', 'zone', 'wereda'].some((key) => (school[key] || '').length > 100)
+    || (school.campus_city || '').length > 100
     || ['contact', 'contact_details'].some((key) => (school[key] || '').length > 255)
     || ['school_stamp_url', 'stamp_path', 'logo_path', 'signature_path', 'principal_signature_url', 'vice_principal_signature_url', 'registrar_signature_url', 'teacher_signature_url'].some((key) => (school[key] || '').length > 500))) {
     return res.status(400).json({ message: 'School metadata exceeds the allowed field lengths.' })
+  }
+  const latitude = String(school.campus_latitude ?? '').trim()
+  const longitude = String(school.campus_longitude ?? '').trim()
+  const coordinatePattern = /^-?\d+(?:\.\d+)?$/
+  if ((latitude && (!coordinatePattern.test(latitude) || Number(latitude) < -90 || Number(latitude) > 90))
+    || (longitude && (!coordinatePattern.test(longitude) || Number(longitude) < -180 || Number(longitude) > 180))
+    || Boolean(latitude) !== Boolean(longitude)) {
+    return res.status(400).json({ message: 'Enter both valid campus GPS coordinates, or leave both empty.' })
   }
   let connection
   try {
@@ -1725,6 +1745,14 @@ export async function saveSetup(req, res, next) {
         await connection.execute(
           `UPDATE schools SET ${schoolUpdates.join(', ')} WHERE id = ?`,
           [...schoolValues, schoolId]
+        )
+      }
+      for (const key of ['campus_city', 'campus_latitude', 'campus_longitude']) {
+        if (!Object.hasOwn(school, key)) continue
+        await connection.execute(
+          `INSERT INTO school_settings (setting_key, setting_value) VALUES (?, ?)
+           ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+          [key, school[key]]
         )
       }
     } else {
