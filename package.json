@@ -1,0 +1,14 @@
+{
+  "name": "school-information-system",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "npm --prefix frontend run dev:all",
+    "dev:web": "npm --prefix frontend run dev",
+    "build": "npm --prefix frontend run build",
+    "preview": "npm --prefix frontend run preview",
+    "api": "npm --prefix backend run dev",
+    "install:all": "cd backend && npm install --no-save && cd ../frontend && npm install --no-save"
+  }
+}
