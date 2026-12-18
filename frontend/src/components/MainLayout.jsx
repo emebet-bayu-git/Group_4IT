@@ -1,12 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react'
 import axios from 'axios'
-import { ChevronDown, GraduationCap, Menu, X } from 'lucide-react'
+import { ArrowRight, ChevronDown, GraduationCap, Menu, X } from 'lucide-react'
 import AppFooter from './AppFooter.jsx'
 import LanguageSwitcher from './LanguageSwitcher.jsx'
-import { useSchoolProfile } from './SchoolIdentity.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 
-export default function MainLayout({ children, onNavigate }) {
+export default function MainLayout({ children, onNavigate, currentPage = 'home' }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [servicesOpen, setServicesOpen] = useState(false)
   const [services, setServices] = useState([])
@@ -14,9 +13,9 @@ export default function MainLayout({ children, onNavigate }) {
   const [servicesError, setServicesError] = useState(false)
   const servicesButtonRef = useRef(null)
   const mobileServicesButtonRef = useRef(null)
-  const school = useSchoolProfile()
   const { t, language } = useTranslation()
-  const schoolName = school.school_name || t('Student Information Management System')
+  const navText = 'public-nav-item rounded-md px-3 py-2 transition'
+  const navSubmenuHover = 'hover:bg-sky-50 focus:bg-sky-50'
 
   const navigate = (page, serviceSlug) => {
     setMenuOpen(false)
@@ -98,28 +97,29 @@ export default function MainLayout({ children, onNavigate }) {
           event.preventDefault()
           navigate('services', service.slug)
         }}
-        className={`block w-full text-left transition hover:bg-emerald-50 focus:bg-emerald-50 focus:outline-none ${compact ? 'rounded-md px-3 py-2' : 'px-4 py-3'}`}
+        className={`flex w-full items-center justify-between border-b border-slate-100 text-left transition last:border-b-0 ${navSubmenuHover} focus:outline-none ${compact ? 'rounded-md px-3 py-2' : 'px-4 py-3'}`}
       >
         <span className="block truncate text-sm font-bold text-slate-900">{getServiceLabel(service, 'title')}</span>
+        <ArrowRight className="ml-3 h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
       </a>
     ))
   }
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-50">
-      <nav className="relative z-20 flex items-center justify-between gap-3 bg-emerald-700 px-4 py-3 text-white shadow-md sm:px-6" aria-label={t('Main navigation')}>
+      <nav className="public-navigation relative z-20 flex items-center justify-between gap-3 bg-[var(--sims-brand-cyan)] px-4 py-3 text-white shadow-md sm:px-6" aria-label={t('Main navigation')}>
         <button onClick={() => navigate('home')} className="flex min-w-0 items-center gap-2.5 text-left">
           <GraduationCap className="h-9 w-9 shrink-0" aria-hidden="true" />
           <span className="min-w-0">
-            <span lang="am" className="block truncate text-sm font-bold leading-5 sm:text-base">አማራ ክልል ሁለተኛ ደረጃ ትምህርት ቤት</span>
-            <span lang="en" className="block truncate text-xs font-medium leading-4 text-emerald-100 sm:text-sm">Amhara Region Secondary School</span>
+            <span className="block truncate text-sm font-bold leading-5 sm:text-base">{t('Amhara Region Secondary School')}</span>
+            <span className="block truncate text-xs font-medium leading-4 text-white/90 sm:text-sm">{t('Student Information Management System')}</span>
           </span>
         </button>
         <div className="flex items-center gap-3">
           <LanguageSwitcher />
           <div className="hidden items-center gap-4 text-sm font-medium lg:flex xl:gap-6">
-            <button onClick={() => navigate('home')} className="transition hover:text-emerald-100">{t('Home')}</button>
-            <button onClick={() => navigate('about')} className="transition hover:text-emerald-100">{t('About')}</button>
+            <button onClick={() => navigate('home')} aria-current={currentPage === 'home' ? 'page' : undefined} className={navText}>{t('Home')}</button>
+            <button onClick={() => navigate('about')} aria-current={currentPage === 'about' ? 'page' : undefined} className={navText}>{t('About')}</button>
             <div
               data-services-dropdown
               className="relative"
@@ -132,31 +132,32 @@ export default function MainLayout({ children, onNavigate }) {
                 onClick={() => setServicesOpen(true)}
                 aria-haspopup="menu"
                 aria-expanded={servicesOpen}
-                className="inline-flex items-center gap-1 transition hover:text-emerald-100"
+                aria-current={currentPage === 'services' ? 'page' : undefined}
+                className={`${navText} inline-flex items-center gap-1`}
               >
                 {t('Services')} <ChevronDown className={`h-4 w-4 transition-transform ${servicesOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
               </button>
               {servicesOpen && (
-                <div role="menu" aria-label={t('Available services')} className="absolute right-0 top-full z-30 max-h-[min(70vh,32rem)] w-[min(92vw,25rem)] overflow-y-auto rounded-xl border border-slate-200 bg-white py-2 text-slate-900 shadow-xl">
+                <div role="menu" aria-label={t('Available services')} className="absolute right-0 top-full z-30 max-h-[min(70vh,32rem)] w-[min(92vw,25rem)] overflow-y-auto rounded-md border border-slate-200 bg-white py-1 text-slate-900 shadow-lg">
                   {renderServiceLinks()}
-                  <div className="border-t border-slate-100 px-4 pt-2">
-                    <a href="/services" role="menuitem" onClick={(event) => { event.preventDefault(); navigate('services') }} className="block w-full rounded-md px-3 py-2 text-left text-sm font-bold text-emerald-800 transition hover:bg-emerald-50">
+                  <div className="border-t border-slate-100 px-1 pt-1">
+                    <a href="/services" role="menuitem" onClick={(event) => { event.preventDefault(); navigate('services') }} className="block w-full rounded px-3 py-2 text-left text-sm font-bold text-[#0077A8] transition hover:bg-sky-50">
                       {t('View All Services')} <span aria-hidden="true">→</span>
                     </a>
                   </div>
                 </div>
               )}
             </div>
-            <button onClick={() => navigate('support')} className="transition hover:text-emerald-100">{t('Support')}</button>
-            <button onClick={() => navigate('contact')} className="transition hover:text-emerald-100">{t('Contact')}</button>
-            <button onClick={() => navigate('login')} className="rounded-md bg-emerald-900 px-4 py-2 transition hover:bg-emerald-950">{t('Login')}</button>
+            <button onClick={() => navigate('support')} aria-current={currentPage === 'support' ? 'page' : undefined} className={navText}>{t('Support')}</button>
+            <button onClick={() => navigate('contact')} aria-current={currentPage === 'contact' ? 'page' : undefined} className={navText}>{t('Contact')}</button>
+            <button onClick={() => navigate('login')} aria-current={currentPage === 'login' ? 'page' : undefined} className="public-nav-login rounded-md px-4 py-2 text-white transition">{t('Login')}</button>
           </div>
           <button
             onClick={() => {
               setMenuOpen((open) => !open)
               setServicesOpen(false)
             }}
-            className="rounded-md p-2 transition hover:bg-emerald-800 lg:hidden"
+            className="public-nav-item rounded-md p-2 transition lg:hidden"
             aria-label={menuOpen ? t('Close navigation menu') : t('Open navigation menu')}
             aria-expanded={menuOpen}
           >
@@ -164,33 +165,34 @@ export default function MainLayout({ children, onNavigate }) {
           </button>
         </div>
         {menuOpen && (
-          <div className="absolute left-0 right-0 top-full border-t border-emerald-600 bg-emerald-700 px-6 py-4 lg:hidden">
+          <div className="absolute left-0 right-0 top-full border-t border-white/20 bg-[var(--sims-brand-cyan)] px-6 py-4 text-white lg:hidden">
             <div className="flex flex-col gap-3 text-sm font-medium">
-              <button onClick={() => navigate('home')} className="py-1 text-left hover:text-emerald-100">{t('Home')}</button>
-              <button onClick={() => navigate('about')} className="py-1 text-left hover:text-emerald-100">{t('About')}</button>
+              <button onClick={() => navigate('home')} aria-current={currentPage === 'home' ? 'page' : undefined} className={`${navText} py-1 text-left`}>{t('Home')}</button>
+              <button onClick={() => navigate('about')} aria-current={currentPage === 'about' ? 'page' : undefined} className={`${navText} py-1 text-left`}>{t('About')}</button>
               <div data-services-dropdown>
                 <button
                   ref={mobileServicesButtonRef}
                   type="button"
                   aria-haspopup="menu"
                   aria-expanded={servicesOpen}
+                  aria-current={currentPage === 'services' ? 'page' : undefined}
                   onClick={() => setServicesOpen((open) => !open)}
-                  className="flex w-full items-center justify-between py-1 text-left hover:text-emerald-100"
+                  className={`${navText} flex w-full items-center justify-between py-1 text-left`}
                 >
                   {t('Services')} <ChevronDown className={`h-4 w-4 transition-transform ${servicesOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
                 </button>
                 {servicesOpen && (
-                  <div role="menu" aria-label={t('Available services')} className="mt-2 max-h-64 overflow-y-auto rounded-lg bg-white p-2 text-slate-900 shadow-inner">
+                  <div role="menu" aria-label={t('Available services')} className="mt-2 max-h-64 overflow-y-auto rounded-md border border-slate-200 bg-white px-1 py-1 text-slate-900 shadow-lg">
                     {renderServiceLinks(true)}
-                    <a href="/services" role="menuitem" onClick={(event) => { event.preventDefault(); navigate('services') }} className="mt-1 block w-full rounded-md border-t border-slate-200 px-3 py-2 text-left text-sm font-bold text-emerald-800">
+                    <a href="/services" role="menuitem" onClick={(event) => { event.preventDefault(); navigate('services') }} className="mt-1 block w-full rounded border-t border-slate-200 px-3 py-2 text-left text-sm font-bold text-[#0077A8]">
                       {t('View All Services')} <span aria-hidden="true">→</span>
                     </a>
                   </div>
                 )}
               </div>
-              <button onClick={() => navigate('support')} className="py-1 text-left hover:text-emerald-100">{t('Support')}</button>
-              <button onClick={() => navigate('contact')} className="py-1 text-left hover:text-emerald-100">{t('Contact')}</button>
-              <button onClick={() => navigate('login')} className="mt-1 rounded-md bg-emerald-900 px-4 py-2.5 text-left hover:bg-emerald-950">{t('Login')}</button>
+              <button onClick={() => navigate('support')} aria-current={currentPage === 'support' ? 'page' : undefined} className={`${navText} py-1 text-left`}>{t('Support')}</button>
+              <button onClick={() => navigate('contact')} aria-current={currentPage === 'contact' ? 'page' : undefined} className={`${navText} py-1 text-left`}>{t('Contact')}</button>
+              <button onClick={() => navigate('login')} aria-current={currentPage === 'login' ? 'page' : undefined} className="public-nav-login mt-1 rounded-md px-4 py-2.5 text-left text-white transition">{t('Login')}</button>
             </div>
           </div>
         )}
@@ -198,7 +200,7 @@ export default function MainLayout({ children, onNavigate }) {
       <div className="flex flex-1 flex-col">
         {children}
       </div>
-      <AppFooter schoolName={schoolName} />
+      <AppFooter />
     </div>
   )
 }

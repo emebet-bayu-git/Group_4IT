@@ -16,26 +16,43 @@ vi.mock('axios', () => ({
 }))
 
 vi.mock('../i18n/I18nContext.jsx', () => ({
-  useTranslation: () => ({ t: (key) => key, language: mocks.language }),
+  useTranslation: () => ({
+    t: (key) => mocks.language === 'am' && key === 'Amhara Region Secondary School'
+      ? 'አማራ ክልል ሁለተኛ ደረጃ ትምህርት ቤት'
+      : key,
+    language: mocks.language,
+  }),
 }))
 
 const contactResponse = {
   schoolName: 'Bahir Dar Secondary School',
   schoolNameAm: 'አማራ ክልል ሁለተኛ ደረጃ ትምህርት ቤት',
-  address: 'Main Road',
-  location: 'Amhara, West Gojjam',
-  phoneNumbers: ['+251 58 220 1234', '+251 58 220 5678'],
-  emailAddresses: ['info@example.edu.et'],
-  contactDetails: '',
-  operatingHours: 'Monday–Friday, 8:30 AM–5:00 PM',
-  images: [],
+  regionalOffice: {
+    name: 'Amhara Region Education Bureau',
+    address: 'Bahir Dar, Amhara Region, Ethiopia',
+    phoneNumbers: ['+251 58 220 1234', '+251 58 220 5678'],
+    emailAddresses: ['info@example.edu.et'],
+    operatingHours: 'Monday–Friday, 8:30 AM–5:00 PM EAT',
+  },
+  technicalSupport: {
+    phone: '+251 911 456 789',
+    email: 'sims.helpdesk@example.gov.et',
+    responseTime: 'Response within 24 hours',
+  },
+  collaboration: {
+    name: 'Mekdela Amba University',
+    subtitle: 'Collaboration & Bureau Office',
+    address: 'Amhara Region Education Bureau',
+    location: 'Bahir Dar, Ethiopia',
+  },
+  schools: [{ id: 2, name: 'Bahir Dar Secondary School', code: 'BD-02' }],
 }
 
 describe('ContactPage', () => {
   beforeEach(() => {
     mocks.language = 'en'
     mocks.get.mockReset().mockResolvedValue({ data: contactResponse })
-    mocks.post.mockReset().mockResolvedValue({ data: { messageId: 42 } })
+    mocks.post.mockReset().mockResolvedValue({ data: { messageId: 42, ticketNumber: 'SIMS-000042', copySent: true } })
   })
 
   afterEach(() => {
@@ -43,17 +60,20 @@ describe('ContactPage', () => {
     vi.restoreAllMocks()
   })
 
-  it('renders real contact details and the shared institution branding', async () => {
-    render(<ContactPage />)
+  it('renders regional office, support, and collaboration details without school-specific branding', async () => {
+    const { container } = render(<ContactPage />)
 
     expect(screen.getByRole('heading', { name: 'Contact Us' })).toBeTruthy()
-    expect(await screen.findByText('Bahir Dar Secondary School')).toBeTruthy()
-    expect(screen.queryByText('No school photographs are available yet.')).toBeNull()
-    expect(screen.getByText('Main Road')).toBeTruthy()
-    expect(screen.getByText('Amhara, West Gojjam')).toBeTruthy()
+    expect(container.querySelector('header').className).toContain('from-[#0f2a5e]')
+    expect(screen.getByRole('button', { name: 'Send Message' }).className).toContain('bg-blue-700')
+    expect(container.querySelector('img')).toBeNull()
+    expect(await screen.findByRole('heading', { name: 'Amhara Region Education Bureau' })).toBeTruthy()
+    expect(screen.getByText('Bahir Dar, Amhara Region, Ethiopia')).toBeTruthy()
     expect(screen.getByRole('link', { name: '+251 58 220 1234' }).getAttribute('href')).toBe('tel:+251582201234')
     expect(screen.getByRole('link', { name: 'info@example.edu.et' }).getAttribute('href')).toBe('mailto:info@example.edu.et')
-    expect(screen.getByText('Monday–Friday, 8:30 AM–5:00 PM')).toBeTruthy()
+    expect(screen.getByText('Response within 24 hours')).toBeTruthy()
+    expect(screen.getByText('Mekdela Amba University')).toBeTruthy()
+    expect(screen.getByLabelText(/School \/ Institution/).querySelectorAll('option')).toHaveLength(3)
     expect(screen.queryByText('ENESSE')).toBeNull()
   })
 
@@ -71,14 +91,18 @@ describe('ContactPage', () => {
     await user.click(screen.getByRole('button', { name: 'Send Message' }))
     expect(screen.getByText('Enter your full name (2–120 characters).')).toBeTruthy()
     expect(screen.getByText('Enter a valid email address.')).toBeTruthy()
+    expect(screen.getByText('Select a valid role.')).toBeTruthy()
+    expect(screen.getByText('Select a school or regional bureau.')).toBeTruthy()
     expect(screen.getByText('Enter a subject (3–150 characters).')).toBeTruthy()
     expect(screen.getByText('Enter a message (10–5000 characters).')).toBeTruthy()
     expect(mocks.post).not.toHaveBeenCalled()
 
     await user.type(screen.getByLabelText(/Full Name/), 'Alemu Kebede')
     await user.type(screen.getByLabelText(/Email Address/), 'alemu@example.edu.et')
+    await user.selectOptions(screen.getByLabelText(/Select Role/), 'Teacher')
+    await user.selectOptions(screen.getByLabelText(/School \/ Institution/), '2')
     await user.type(screen.getByLabelText(/Subject/), 'School information')
-    await user.type(screen.getByLabelText(/Message/), 'Please send me the school contact details.')
+    await user.type(screen.getByLabelText(/Message \*/), 'Please send me the school contact details.')
     await user.clear(screen.getByLabelText(/Email Address/))
     await user.type(screen.getByLabelText(/Email Address/), 'not-an-email')
     await user.click(screen.getByRole('button', { name: 'Send Message' }))
@@ -87,16 +111,44 @@ describe('ContactPage', () => {
 
     await user.clear(screen.getByLabelText(/Email Address/))
     await user.type(screen.getByLabelText(/Email Address/), 'alemu@example.edu.et')
+    await user.type(screen.getByLabelText(/Phone Number/), '+251 911 123456')
+    await user.click(screen.getByLabelText('Send a copy to my email'))
     await user.click(screen.getByRole('button', { name: 'Send Message' }))
 
     await waitFor(() => expect(mocks.post).toHaveBeenCalledWith('/api/public/contact-messages', {
       fullName: 'Alemu Kebede',
       email: 'alemu@example.edu.et',
+      phone: '+251 911 123456',
+      role: 'Teacher',
+      schoolNameOrId: '2',
       subject: 'School information',
       message: 'Please send me the school contact details.',
+      sendCopy: true,
     }))
     expect(await screen.findByText('Your message was sent successfully.')).toBeTruthy()
-    expect(screen.getByText('42')).toBeTruthy()
+    expect(screen.getByText('SIMS-000042')).toBeTruthy()
+    expect(screen.queryByText('Your inquiry was submitted, but we could not send the email copy.')).toBeNull()
+    expect(screen.getByLabelText(/Full Name/).value).toBe('')
+  })
+
+  it('discloses when the inquiry is saved but the requested email copy cannot be sent', async () => {
+    const user = userEvent.setup()
+    mocks.post.mockResolvedValue({
+      data: { messageId: 43, ticketNumber: 'SIMS-000043', copySent: false },
+    })
+    render(<ContactPage />)
+
+    await user.type(screen.getByLabelText(/Full Name/), 'Alemu Kebede')
+    await user.type(screen.getByLabelText(/Email Address/), 'alemu@example.edu.et')
+    await user.selectOptions(screen.getByLabelText(/Select Role/), 'Parent')
+    await user.selectOptions(screen.getByLabelText(/School \/ Institution/), 'other')
+    await user.type(screen.getByLabelText(/Subject/), 'School information')
+    await user.type(screen.getByLabelText(/Message \*/), 'Please send me the school contact details.')
+    await user.click(screen.getByLabelText('Send a copy to my email'))
+    await user.click(screen.getByRole('button', { name: 'Send Message' }))
+
+    expect(await screen.findByText('Your message was sent successfully.')).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toContain('could not send the email copy')
     expect(screen.getByLabelText(/Full Name/).value).toBe('')
   })
 
@@ -111,10 +163,13 @@ describe('ContactPage', () => {
     await user.type(screen.getByLabelText(/Full Name/), 'Alemu Kebede')
     await user.type(screen.getByLabelText(/Email Address/), 'alemu@example.edu.et')
     await user.type(screen.getByLabelText(/Subject/), 'School information')
-    await user.type(screen.getByLabelText(/Message/), 'Please send me the school contact details.')
+    await user.type(screen.getByLabelText(/Message \*/), 'Please send me the school contact details.')
+    await user.selectOptions(screen.getByLabelText(/Select Role/), 'Parent')
+    await user.selectOptions(screen.getByLabelText(/School \/ Institution/), 'other')
     await user.click(screen.getByRole('button', { name: 'Send Message' }))
 
     expect((await screen.findByRole('alert')).textContent).toContain('Your message could not be sent. Please try again.')
+    expect(screen.getByLabelText(/Full Name/).value).toBe('Alemu Kebede')
     expect(screen.queryByText('Your message was sent successfully.')).toBeNull()
   })
 })

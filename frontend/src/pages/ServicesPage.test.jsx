@@ -17,21 +17,40 @@ vi.mock('../i18n/I18nContext.jsx', () => ({
 }))
 
 const catalog = {
-  services: [{
-    id: 12,
-    slug: 'attendance-management',
-    titleEn: 'Attendance from MySQL',
-    titleAm: 'ከዳታቤዝ የመገኘት አገልግሎት',
-    summaryEn: 'Live attendance description.',
-    summaryAm: 'የመገኘት መግለጫ።',
-    category: 'attendance',
-    categoryEn: 'Attendance',
-    categoryAm: 'መገኘት',
-    allowedRoles: ['Teacher'],
-    detailsEn: ['Record class attendance.'],
-    detailsAm: ['የክፍል መገኘትን ይመዝግቡ።'],
-  }],
-  categories: [{ slug: 'attendance', titleEn: 'Attendance', titleAm: 'መገኘት' }],
+  services: [
+    {
+      id: 12,
+      slug: 'attendance-management',
+      titleEn: 'Attendance from MySQL',
+      titleAm: 'ከዳታቤዝ የመገኘት አገልግሎት',
+      summaryEn: 'Live attendance description.',
+      summaryAm: 'የመገኘት መግለጫ።',
+      category: 'attendance',
+      categoryEn: 'Attendance',
+      categoryAm: 'መገኘት',
+      allowedRoles: ['Teacher'],
+      detailsEn: ['Record class attendance.'],
+      detailsAm: ['የክፍል መገኘትን ይመዝግቡ።'],
+    },
+    {
+      id: 18,
+      slug: 'academic-results',
+      titleEn: 'Results review from MySQL',
+      titleAm: 'ከዳታቤዝ የውጤት ግምገማ',
+      summaryEn: 'Review submitted academic results.',
+      summaryAm: 'የቀረቡ የትምህርት ውጤቶችን ይገምግሙ።',
+      category: 'academic-results',
+      categoryEn: 'Academic results',
+      categoryAm: 'የትምህርት ውጤቶች',
+      allowedRoles: ['Registrar'],
+      detailsEn: ['Review approved results.'],
+      detailsAm: ['የጸደቁ ውጤቶችን ይገምግሙ።'],
+    },
+  ],
+  categories: [
+    { slug: 'attendance', titleEn: 'Attendance', titleAm: 'መገኘት' },
+    { slug: 'academic-results', titleEn: 'Academic results', titleAm: 'የትምህርት ውጤቶች' },
+  ],
   roles: ['Teacher', 'Registrar'],
 }
 
@@ -67,11 +86,24 @@ describe('ServicesPage', () => {
       })
     })
 
-    fireEvent.click(screen.getByRole('tab', { name: /Attendance from MySQL/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Attendance from MySQL/ }))
     expect(await screen.findByText('Record class attendance.')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Attendance from MySQL' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Service functions & capabilities' })).toBeTruthy()
+    expect(screen.getByLabelText('Change service')).toBeTruthy()
+    expect(screen.queryByRole('searchbox', { name: 'Search services' })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Results review from MySQL/ })).toBeNull()
+    expect(screen.getByText('Teacher')).toBeTruthy()
     expect(window.location.search).toContain('service=attendance-management')
+    fireEvent.change(screen.getByLabelText('Change service'), {
+      target: { value: 'academic-results' },
+    })
+    expect(await screen.findByRole('heading', { name: 'Results review from MySQL' })).toBeTruthy()
+    expect(screen.getByText('Review approved results.')).toBeTruthy()
+    expect(window.location.search).toContain('service=academic-results')
     fireEvent.click(screen.getByRole('button', { name: 'Show all services' }))
     expect(window.location.search).toBe('')
+    expect(await screen.findByRole('button', { name: /Results review from MySQL/ })).toBeTruthy()
     expect(onNavigate).not.toHaveBeenCalled()
   })
 

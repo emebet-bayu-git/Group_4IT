@@ -17,7 +17,7 @@ vi.mock('../i18n/I18nContext.jsx', () => ({
 }))
 
 vi.mock('./SchoolIdentity.jsx', () => ({
-  useSchoolProfile: () => ({ school_name: 'Amhara Region Secondary School' }),
+  useSchoolProfile: () => ({ school_name: 'ENESSE' }),
 }))
 
 const service = {
@@ -47,7 +47,9 @@ describe('MainLayout services dropdown', () => {
     render(<MainLayout onNavigate={onNavigate}><div>Page content</div></MainLayout>)
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Services' })[0])
-    expect(await screen.findByText('Student registration from database')).toBeTruthy()
+    const serviceLink = await screen.findByRole('menuitem', { name: /Student registration from database/ })
+    expect(serviceLink.className).toContain('border-b')
+    expect(serviceLink.className).toContain('justify-between')
     expect(screen.queryByText('Database-backed service summary.')).toBeNull()
     fireEvent.click(screen.getByRole('menuitem', { name: /Student registration from database/ }))
     expect(onNavigate).toHaveBeenCalledWith('services', 'student-registration')
@@ -73,5 +75,30 @@ describe('MainLayout services dropdown', () => {
     await waitFor(() => {
       expect(screen.queryByText('Student registration from database')).toBeNull()
     })
+  })
+
+  it('uses the same cyan public header and footer across all public pages', async () => {
+    get.mockImplementation((path) => {
+      if (path === '/api/public/services') return Promise.resolve({ data: { services: [] } })
+      return Promise.resolve({ data: {} })
+    })
+    let navigationClass
+    let footerClass
+    for (const page of ['home', 'about', 'services', 'support', 'contact', 'login']) {
+      render(<MainLayout currentPage={page} onNavigate={vi.fn()}><div>{page} page</div></MainLayout>)
+      const navigation = document.querySelector('nav[aria-label="Main navigation"]')
+      const footer = document.querySelector('.app-footer')
+      expect(navigation.className).toContain('bg-[var(--sims-brand-cyan)]')
+      expect(navigation.className).toContain('public-navigation')
+      expect(footer.className).toContain('bg-[var(--sims-brand-cyan)]')
+      expect(navigation.className).not.toMatch(/emerald|#0f2a5e/)
+      expect(footer.className).not.toMatch(/emerald|#0f2a5e/)
+      if (navigationClass) expect(navigation.className).toBe(navigationClass)
+      else navigationClass = navigation.className
+      if (footerClass) expect(footer.className).toBe(footerClass)
+      else footerClass = footer.className
+      expect(screen.queryByText('ENESSE')).toBeNull()
+      cleanup()
+    }
   })
 })

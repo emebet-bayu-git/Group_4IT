@@ -306,7 +306,7 @@ function AppContent() {
   }
 
   return (
-    <MainLayout onNavigate={navigate}>
+    <MainLayout currentPage={publicView} onNavigate={navigate}>
       {publicView === 'login' && <LoginPage
         notice={loginNotice}
         onNoticeDismiss={() => setLoginNotice('')}

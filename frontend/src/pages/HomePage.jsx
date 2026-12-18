@@ -171,7 +171,7 @@ export default function HomePage({ onNavigate = () => {} }) {
   return (
     <div id="home" className="flex-1 bg-slate-50">
       <main className="flex-grow">
-        <header className="relative h-[450px] w-full overflow-hidden bg-slate-900 shadow-lg md:h-[550px]">
+        <section className="relative h-[450px] w-full overflow-hidden bg-slate-200 shadow-lg md:h-[550px]" aria-label={t('Home image carousel')}>
           <HeroCarousel
             slides={homeImages.map((image, index) => ({
               id: image.id ?? index,
@@ -180,33 +180,34 @@ export default function HomePage({ onNavigate = () => {} }) {
               description: image.description,
             }))}
             variant="hero"
-            showControls={false}
+            showControls
             showCaption={false}
           />
-          <div className="pointer-events-none absolute inset-0 z-[5] bg-gradient-to-r from-slate-950/85 via-slate-900/45 to-transparent" />
-          <div className="pointer-events-none absolute inset-y-0 left-0 z-[6] flex w-full flex-col justify-center px-5 text-white sm:px-8 md:w-[43%] md:justify-end md:pb-8 lg:w-[38%] xl:w-[34%] xl:max-w-[560px] xl:justify-center xl:pb-0">
-            <p className="mb-3 text-sm font-bold uppercase tracking-[0.16em] text-emerald-200">{t('Amhara Region')}</p>
-            <h1 className="text-3xl font-extrabold leading-tight drop-shadow-md sm:text-4xl lg:text-5xl">
-              {t('Web-Based Student Information Management System')}
-            </h1>
-            <p className="mt-3 text-lg font-semibold text-amber-200 sm:text-xl">
-              {t('for Secondary Schools in Amhara Region')}
+        </section>
+
+        <header className="bg-white px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
+          <div className="mx-auto max-w-7xl">
+            <p className="inline-flex rounded-full border border-sky-200 bg-sky-50 px-3 py-1 text-xs font-bold uppercase tracking-[0.16em] text-[#0077A8]">
+              {t('AMHARA REGION')}
             </p>
-            <p className="mt-3 text-sm leading-6 text-white/95 sm:text-base">
+            <h1 id="home-title" className="mt-3 max-w-5xl text-3xl font-extrabold leading-tight text-[#0f2a5e] sm:text-4xl lg:text-5xl">
+              {t('Web-Based Student Information Management System for Secondary Schools in Amhara Region')}
+            </h1>
+            <p className="mt-3 max-w-3xl text-sm leading-6 text-slate-600 sm:text-base">
               {t('A centralized system for managing schools, students, teachers, results and academic records.')}
             </p>
             <div className="pointer-events-auto mt-6 flex flex-wrap gap-3">
               <button
                 type="button"
                 onClick={() => onNavigate('login')}
-                className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-3 text-sm font-bold text-white shadow transition hover:bg-emerald-700"
+                className="inline-flex items-center gap-2 rounded-lg bg-[var(--sims-brand-cyan)] px-5 py-3 text-sm font-bold text-white shadow transition hover:bg-[#0077A8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0f2a5e] focus-visible:ring-offset-2"
               >
                 {t('Explore System')} <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </button>
               <button
                 type="button"
                 onClick={() => onNavigate('about')}
-                className="inline-flex items-center gap-2 rounded-lg border border-white/80 px-5 py-3 text-sm font-bold text-white transition hover:bg-white/10"
+                className="inline-flex items-center gap-2 rounded-lg border border-[#0f2a5e] px-5 py-3 text-sm font-bold text-[#0f2a5e] transition hover:bg-sky-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0f2a5e] focus-visible:ring-offset-2"
               >
                 <BookOpen className="h-4 w-4" aria-hidden="true" /> {t('Learn More')}
               </button>

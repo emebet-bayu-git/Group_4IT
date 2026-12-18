@@ -40,6 +40,27 @@ const passwordResetMailer = {
       html: `<p>Your password reset verification code is:</p><p style="font-size:24px;font-weight:bold;letter-spacing:4px">${otp}</p><p>This code expires in ${expiresInMinutes} minutes. If you did not request this, you can ignore this email.</p>`,
     })
   },
+
+  async sendContactCopy({ to, fullName, ticketNumber, subject, message }) {
+    const configuration = getEmailConfiguration()
+    if (!configuration) throw new Error('SMTP contact-copy email settings are incomplete.')
+
+    const transporter = nodemailer.createTransport({
+      host: configuration.host,
+      port: configuration.port,
+      secure: configuration.secure,
+      auth: { user: configuration.user, pass: configuration.password },
+      connectionTimeout: 10_000,
+      greetingTimeout: 10_000,
+      socketTimeout: 15_000,
+    })
+    await transporter.sendMail({
+      from: configuration.from,
+      to,
+      subject: `Copy of your Amhara Region SIMS inquiry (${ticketNumber})`,
+      text: `Hello ${fullName},\n\nHere is a copy of your inquiry.\n\nTicket: ${ticketNumber}\nSubject: ${subject}\n\n${message}`,
+    })
+  },
 }
 
 export default passwordResetMailer

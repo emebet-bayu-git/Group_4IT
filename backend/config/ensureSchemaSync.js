@@ -3,6 +3,23 @@ import { pool } from './db.js'
 const targetCharacterSet = 'utf8mb4'
 const targetCollation = 'utf8mb4_unicode_ci'
 const quoteIdentifier = (identifier) => `\`${String(identifier).replace(/`/g, '``')}\``
+const defaultHomeImages = [
+  {
+    title: 'Amhara Region School Assembly',
+    description: 'School assembly at Amhara Region Secondary School.',
+    imagePath: '/school-images/Amhara%20Region%20School%20Assembly.png',
+  },
+  {
+    title: 'Secondary School Student Life',
+    description: 'Students gather for a school assembly.',
+    imagePath: '/school-images/secondary-school-student-life.png',
+  },
+  {
+    title: 'Grade 9–12 Flag Raising Ceremony',
+    description: 'Students gather beneath the Ethiopian flag for the school ceremony.',
+    imagePath: '/school-images/grade-9-12-flag-raising-ceremony.png',
+  },
+]
 const defaultServices = [
   {
     slug: 'student-registration',
@@ -152,6 +169,53 @@ async function ensureTable(tableName, createStatement) {
   await pool.query(createStatement)
   console.info(`[schema-sync] Created missing table "${tableName}".`)
   return true
+}
+
+export async function ensureDefaultHomeImages(executor = pool) {
+  const [featuredImages] = await executor.execute(
+    `SELECT image_path AS imagePath FROM gallery_images
+     WHERE is_featured_home = TRUE AND is_active = TRUE`
+  )
+  const featuredImagePaths = new Set(featuredImages.map(({ imagePath }) => imagePath))
+  for (const image of defaultHomeImages) {
+    if (featuredImagePaths.size >= defaultHomeImages.length) break
+    const [existingImages] = await executor.execute(
+      'SELECT id FROM gallery_images WHERE image_path = ? LIMIT 1',
+      [image.imagePath]
+    )
+    if (existingImages.length) continue
+    await executor.execute(
+      `INSERT INTO gallery_images
+        (title, description, image_path, category, is_featured_home, is_active)
+       VALUES (?, ?, ?, ?, TRUE, TRUE)`,
+      [image.title, image.description, image.imagePath, 'School']
+    )
+    featuredImagePaths.add(image.imagePath)
+  }
+}
+
+export async function ensureContactMessageColumns() {
+  const requiredColumns = [
+    { name: 'phone', definition: 'VARCHAR(40) NULL' },
+    { name: 'role', definition: 'VARCHAR(40) NULL' },
+    { name: 'school_name_or_id', definition: 'VARCHAR(255) NULL' },
+    { name: 'send_copy', definition: 'BOOLEAN NOT NULL DEFAULT FALSE' },
+  ]
+  const [existingColumns] = await pool.execute(
+    `SELECT column_name AS columnName
+     FROM information_schema.columns
+     WHERE table_schema = DATABASE() AND table_name = 'contact_messages'
+       AND column_name IN (${requiredColumns.map(() => '?').join(', ')})`,
+    requiredColumns.map(({ name }) => name)
+  )
+  const existingNames = new Set(existingColumns.map(({ columnName }) => columnName))
+  for (const column of requiredColumns) {
+    if (existingNames.has(column.name)) continue
+    await pool.query(
+      `ALTER TABLE contact_messages ADD COLUMN ${quoteIdentifier(column.name)} ${column.definition}`
+    )
+    console.info(`[schema-sync] Added column "${column.name}" to "contact_messages".`)
+  }
 }
 
 async function ensureIndex(tableName, indexName, columns) {
@@ -306,10 +370,27 @@ async function ensurePublicInstitutionDefaults() {
     ['address', 'Amhara Region, Ethiopia'],
     ['region', 'Amhara Region'],
     ['overview', 'A web-based student information management system supporting secondary schools in the Amhara Region for the 2019 E.C. academic context.'],
+    ['overview_am', 'በ2019 ዓ.ም. የትምህርት ዘመን በአማራ ክልል ያሉ ሁለተኛ ደረጃ ት/ቤቶችን በተማሪና ትምህርታዊ መረጃ አስተዳደር የሚደግፍ በድር ላይ የተመሰረተ ስርዓት ነው።'],
     ['history', 'The SIMS profile was established to support secondary-school administration and academic record management in the Amhara Region.'],
+    ['history_am', 'የዚህ ስርዓት ታሪክ የተጀመረው በአማራ ክልል ሁለተኛ ደረጃ ት/ቤቶች አስተዳደርንና የትምህርት መዝገቦችን ለማሻሻል በተደረገ ጥረት ነው።'],
     ['mission', 'To support accurate, accessible student and academic information management for secondary schools in the Amhara Region.'],
+    ['mission_am', 'በአማራ ክልል ሁለተኛ ደረጃ ት/ቤቶች ትክክለኛና ተደራሽ የተማሪ እና የትምህርት መረጃ አስተዳደርን መደገፍ።'],
     ['vision', 'A connected secondary-school community where reliable information supports every learner’s progress.'],
+    ['vision_am', 'አስተማማኝ መረጃ የእያንዳንዱን ተማሪ ዕድገት የሚደግፍበት የተገናኘ የሁለተኛ ደረጃ ት/ቤቶች ማህበረሰብ መፍጠር።'],
     ['core_values', 'Accuracy; Accessibility; Accountability; Student success'],
+    ['core_values_am', 'ትክክለኛነት; ተደራሽነት; ተጠያቂነት; የተማሪ ስኬት'],
+    ['regional_office_name', 'Amhara Region Education Bureau'],
+    ['regional_office_address', 'Bahir Dar, Amhara Region, Ethiopia (Near Regional Bureau Complex)'],
+    ['regional_office_phone_numbers', '+251 58 220 1234; +251 58 220 5678'],
+    ['regional_office_email_addresses', 'support.sims@amharaedu.gov.et; info@amharaedu.gov.et'],
+    ['regional_office_operating_hours', 'Monday – Friday: 8:30 AM – 12:30 PM, 1:30 PM – 5:30 PM EAT'],
+    ['support_phone', '+251 911 456 789'],
+    ['support_email', 'sims.helpdesk@amhara.gov.et'],
+    ['support_response_time', 'Response within 24 hours'],
+    ['collaboration_name', 'Mekdela Amba University'],
+    ['collaboration_subtitle', 'Collaboration & Bureau Office'],
+    ['collaboration_address', 'Amhara Region Education Bureau'],
+    ['collaboration_location', 'Bahir Dar, Ethiopia'],
   ]
   const profilePlaceholders = profileDefaults.map(() => '(?, ?, ?)').join(', ')
   await pool.execute(
@@ -321,30 +402,7 @@ async function ensurePublicInstitutionDefaults() {
     profileDefaults.flatMap(([key, value]) => [key, value, schoolId])
   )
 
-  const bannerImagePath = '/school-images/Amhara%20Region%20School%20Assembly.png'
-  const [featuredImages] = await pool.execute(
-    `SELECT id FROM gallery_images
-     WHERE is_featured_home = TRUE AND is_active = TRUE LIMIT 1`
-  )
-  if (!featuredImages.length) {
-    const [existingBanner] = await pool.execute(
-      'SELECT id FROM gallery_images WHERE image_path = ? LIMIT 1',
-      [bannerImagePath]
-    )
-    if (!existingBanner.length) {
-      await pool.execute(
-        `INSERT INTO gallery_images
-          (title, description, image_path, category, is_featured_home, is_active)
-         VALUES (?, ?, ?, ?, TRUE, TRUE)`,
-        [
-          'Amhara Region School Assembly',
-          'School assembly at Amhara Region Secondary School.',
-          bannerImagePath,
-          'School',
-        ]
-      )
-    }
-  }
+  await ensureDefaultHomeImages()
 }
 
 export async function ensureSchemaSync() {
@@ -437,13 +495,18 @@ export async function ensureSchemaSync() {
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     full_name VARCHAR(120) NOT NULL,
     email VARCHAR(254) NOT NULL,
+    phone VARCHAR(40) NULL,
+    \`role\` VARCHAR(40) NULL,
+    school_name_or_id VARCHAR(255) NULL,
     subject VARCHAR(150) NOT NULL,
     message TEXT NOT NULL,
+    send_copy BOOLEAN NOT NULL DEFAULT FALSE,
     status ENUM('new', 'in_progress', 'resolved') NOT NULL DEFAULT 'new',
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (id),
     INDEX idx_contact_messages_created (created_at)
   ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
+  await ensureContactMessageColumns()
   const systemRoles = [
     'Super Admin',
     'School Admin',

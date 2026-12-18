@@ -6,6 +6,7 @@ import {
   getPublicHomeStats,
   listPublicAnnouncements,
 } from './publicHomeController.js'
+import { getFeaturedHomeImages } from '../utils/publicSchoolData.js'
 
 function createResponse() {
   return {
@@ -21,6 +22,23 @@ function createResponse() {
     },
   }
 }
+
+test('featured home image query returns every active carousel image', async (t) => {
+  const expected = [
+    { id: 21, imageUrl: '/uploads/gallery/assembly.jpg' },
+    { id: 22, imageUrl: '/uploads/gallery/student-life.jpg' },
+    { id: 23, imageUrl: '/uploads/gallery/flag-raising.jpg' },
+  ]
+  t.mock.method(pool, 'execute', async (query) => {
+    assert.match(query, /FROM gallery_images/)
+    assert.match(query, /is_featured_home = TRUE AND is_active = TRUE/)
+    assert.match(query, /ORDER BY created_at DESC/)
+    assert.doesNotMatch(query, /\bLIMIT\b/i)
+    return [expected]
+  })
+
+  assert.deepEqual(await getFeaturedHomeImages(), expected)
+})
 
 test('public home statistics use database counts and report N/A metrics as null', async (t) => {
   t.mock.method(pool, 'execute', async (query) => {

@@ -16,7 +16,7 @@ export default function LanguageSwitcher() {
       <button
         type="button"
         onClick={() => setMenuOpen((open) => !open)}
-        className="flex items-center space-x-2 rounded-lg border border-emerald-600 bg-emerald-800 px-3 py-1.5 text-sm font-semibold text-white shadow-sm transition-all duration-200 hover:bg-emerald-700"
+        className="public-nav-language flex items-center space-x-2 rounded-lg border px-3 py-1.5 text-sm font-semibold shadow-sm transition-all duration-200"
         aria-label={t('Change language')}
         aria-expanded={menuOpen}
       >

@@ -2,6 +2,12 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --sims-brand-cyan: #00AEEF;
+  --sims-brand-cyan-hover: #0077A8;
+  --sims-brand-cyan-active: rgba(0, 0, 0, 0.14);
+}
+
 @layer base {
   * { @apply border-slate-200; }
   body { @apply m-0 bg-slate-50 font-sans text-slate-900 antialiased; }
@@ -9,6 +15,37 @@
 }
 
 @layer components {
+  .public-navigation .public-nav-item:hover,
+  .public-navigation .public-nav-item:focus-visible,
+  .public-navigation .public-nav-item[aria-current="page"] {
+    background-color: var(--sims-brand-cyan-active);
+  }
+
+  .public-navigation .public-nav-item:focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: 2px;
+  }
+
+  .public-navigation .public-nav-login {
+    background-color: var(--sims-brand-cyan-hover);
+  }
+
+  .public-navigation .public-nav-login:hover,
+  .public-navigation .public-nav-login:focus-visible {
+    background-color: #00658e;
+  }
+
+  .public-navigation .public-nav-language {
+    border-color: rgb(255 255 255 / 65%);
+    background-color: var(--sims-brand-cyan-hover);
+    color: #fff;
+  }
+
+  .public-navigation .public-nav-language:hover,
+  .public-navigation .public-nav-language:focus-visible {
+    background-color: #00658e;
+  }
+
   .workspace-hover-card,
   .workspace-card-scope section.rounded-lg.border,
   .workspace-card-scope article.rounded-lg.border,
