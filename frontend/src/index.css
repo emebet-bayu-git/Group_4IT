@@ -1,0 +1,395 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --sims-brand-cyan: #00AEEF;
+  --sims-brand-cyan-hover: #0077A8;
+  --sims-brand-cyan-active: rgba(0, 0, 0, 0.14);
+  --sims-header-bg: #00AEEF;
+}
+
+.supervisor-report-print {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 12mm;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  .supervisor-report-print,
+  .supervisor-report-print * {
+    visibility: visible !important;
+  }
+
+  .supervisor-report-print {
+    position: absolute !important;
+    top: 0 !important;
+    left: 0 !important;
+    display: block !important;
+    width: 100% !important;
+    padding: 0 !important;
+    color: #0f172a !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+    font-family: Arial, sans-serif;
+  }
+}
+
+@layer base {
+  * { @apply border-slate-200; }
+  body { @apply m-0 bg-slate-50 font-sans text-slate-900 antialiased; }
+  button, input, select, textarea { font: inherit; }
+}
+
+@layer components {
+  .dashboard-topbar {
+    background-color: var(--sims-header-bg);
+    border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+  }
+
+  .dashboard-topbar .dashboard-header-action:hover,
+  .dashboard-topbar .dashboard-header-action:focus-visible {
+    background-color: #008CC2;
+  }
+
+  .public-navigation .public-nav-item:hover,
+  .public-navigation .public-nav-item:focus-visible,
+  .public-navigation .public-nav-item[aria-current="page"] {
+    background-color: var(--sims-brand-cyan-active);
+  }
+
+  .public-navigation .public-nav-item:focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: 2px;
+  }
+
+  .public-navigation .public-nav-login {
+    background-color: var(--sims-brand-cyan-hover);
+  }
+
+  .public-navigation .public-nav-login:hover,
+  .public-navigation .public-nav-login:focus-visible {
+    background-color: #00658e;
+  }
+
+  .public-navigation .public-nav-language {
+    border-color: rgb(255 255 255 / 65%);
+    background-color: var(--sims-brand-cyan-hover);
+    color: #fff;
+  }
+
+  .public-navigation .public-nav-language:hover,
+  .public-navigation .public-nav-language:focus-visible {
+    background-color: #00658e;
+  }
+
+  .dashboard-topbar .public-nav-language {
+    border-color: rgb(255 255 255 / 65%);
+    background-color: transparent;
+    color: #fff;
+  }
+
+  .dashboard-topbar .public-nav-language:hover,
+  .dashboard-topbar .public-nav-language:focus-visible {
+    background-color: #008CC2;
+  }
+
+  .workspace-hover-card,
+  .workspace-card-scope section.rounded-lg.border,
+  .workspace-card-scope article.rounded-lg.border,
+  .workspace-card-scope aside.rounded-lg.border,
+  .workspace-card-scope form.rounded-lg.border,
+  .workspace-card-scope nav.rounded-lg.border,
+  .workspace-card-scope button.rounded-lg.border {
+    @apply transition-all duration-300 ease-in-out hover:-translate-y-1 hover:shadow-xl hover:border-emerald-500;
+  }
+}
+
+@layer utilities {
+  .scrollbar-subtle { scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent; }
+}
+
+  .campus-map-marker {
+    border: 0;
+    background: transparent;
+  }
+
+  .campus-map-marker span {
+    display: block;
+    width: 26px;
+    height: 26px;
+    border: 3px solid white;
+    border-radius: 50% 50% 50% 0;
+    background: #0f766e;
+    box-shadow: 0 2px 6px rgb(15 23 42 / 35%);
+    transform: rotate(-45deg);
+  }
+
+@page report-card { size: A4 landscape; margin: 10mm; }
+@page anrs-transcript { size: A4 landscape; margin: 8mm; }
+@page attendance-sheet { size: A4 landscape; margin: 7mm; }
+@page staff-attendance { size: A4 portrait; margin: 10mm; }
+@page staff-attendance-monthly { size: A4 landscape; margin: 8mm; }
+@page class-schedule { size: A4 landscape; margin: 8mm; }
+
+.anrs-transcript-document {
+  color: #000;
+  font-family: "Times New Roman", Georgia, serif;
+}
+
+.registrar-report-card-page {
+  color: #000;
+  font-family: "Times New Roman", Georgia, serif;
+}
+.registrar-report-card-page table,
+.registrar-report-card-page th,
+.registrar-report-card-page td { border: 1px solid #000; }
+.report-card-blank-box {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border: 1px solid #000;
+  vertical-align: middle;
+}
+.attendance-print-sheet { page: attendance-sheet; }
+
+@media screen {
+  .staff-attendance-print { display: none; }
+  .class-schedule-print { display: none; }
+}
+
+@media print {
+  @page { size: A4; margin: 12mm; }
+  body { background: white !important; }
+  body * { visibility: hidden !important; }
+  .registrar-report-card-modal,
+  .registrar-report-card-modal * { visibility: visible !important; }
+  .anrs-transcript-document,
+  .anrs-transcript-document *,
+  .transcript-document,
+  .transcript-document *,
+  .report-document,
+  .report-document * { visibility: visible !important; }
+  .staff-attendance-print,
+  .staff-attendance-print * { visibility: visible !important; }
+  .class-schedule-print,
+  .class-schedule-print * { visibility: visible !important; }
+  .class-schedule-screen { display: none !important; }
+  .class-schedule-print {
+    display: block !important;
+    page: class-schedule;
+    position: absolute !important;
+    inset: 0 auto auto 0 !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: white !important;
+    color: #000 !important;
+  }
+  .class-schedule-print-page {
+    break-after: page;
+    page-break-after: always;
+  }
+  .class-schedule-print-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+  .class-schedule-print-page h1 {
+    margin: 0 0 2mm;
+    font-size: 15pt;
+    font-weight: 700;
+    text-align: center;
+  }
+  .class-schedule-print-page p {
+    margin: 0 0 4mm;
+    font-size: 9pt;
+    text-align: center;
+  }
+  .class-schedule-print-page table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    font-size: 8pt;
+  }
+  .class-schedule-print-page th,
+  .class-schedule-print-page td {
+    height: 19mm;
+    border: 1px solid #000;
+    padding: 1.5mm 1mm;
+    text-align: center;
+    vertical-align: middle;
+    overflow-wrap: anywhere;
+  }
+  .class-schedule-print-page .class-schedule-break-cell {
+    background: #fff7ed !important;
+    color: #9a3412 !important;
+  }
+  .class-schedule-print-page th:first-child { width: 20mm; }
+  .class-schedule-print-page thead th { height: auto; }
+  .staff-attendance-print {
+    display: block !important;
+    page: staff-attendance;
+    position: absolute !important;
+    inset: 0 auto auto 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: white !important;
+    color: #000 !important;
+  }
+  .staff-attendance-print.staff-attendance-monthly { page: staff-attendance-monthly; }
+  .staff-attendance-print table { width: 100% !important; border-collapse: collapse !important; font-size: 8pt !important; }
+  .staff-attendance-print th,
+  .staff-attendance-print td { border: 1px solid #000 !important; padding: 2mm !important; }
+  .staff-attendance-print .signature-cell { min-width: 35mm; }
+  .staff-monthly-sheet {
+    page: staff-attendance-monthly;
+    break-after: page;
+    page-break-after: always;
+  }
+  .staff-monthly-sheet:last-child { break-after: auto; page-break-after: auto; }
+  .staff-monthly-sheet table { font-size: 6.5pt !important; table-layout: fixed; }
+  .staff-monthly-sheet th,
+  .staff-monthly-sheet td { padding: 1.5mm 1mm !important; }
+  .staff-monthly-sheet .monthly-sign-cell { height: 12mm; }
+  .registrar-report-card-modal {
+    display: block !important;
+    position: absolute !important;
+    inset: 0 auto auto 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    padding: 0 !important;
+    background: white !important;
+  }
+  .registrar-report-card-modal > div {
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    overflow: visible !important;
+    border-radius: 0 !important;
+    background: white !important;
+    box-shadow: none !important;
+  }
+  .registrar-report-card-modal-chrome { display: none !important; }
+  .registrar-report-card-modal .min-h-0 {
+    overflow: visible !important;
+    padding: 0 !important;
+  }
+  .registrar-report-card-page {
+    page: report-card;
+    break-after: page;
+    page-break-after: always;
+    width: 100% !important;
+    max-width: none !important;
+    min-height: 0;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .registrar-report-card-page:last-child { break-after: auto; page-break-after: auto; }
+  .registrar-report-card-page .overflow-x-auto { overflow: visible !important; }
+  .registrar-report-card-page table {
+    width: 100% !important;
+    min-width: 0 !important;
+    border-collapse: collapse !important;
+    font-size: 7pt !important;
+  }
+  .registrar-report-card-page th,
+  .registrar-report-card-page td { border: 1px solid #000 !important; }
+  .registrar-report-card-page .report-card-footer { font-size: 8pt !important; }
+  .registrar-report-card-page img,
+  .report-document img,
+  .transcript-document img,
+  .anrs-transcript-document img {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  .anrs-transcript-document {
+    display: block !important;
+    page: anrs-transcript;
+    position: absolute !important;
+    inset: 0 auto auto 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+  .anrs-transcript-document table {
+    width: 100% !important;
+    font-size: var(--transcript-font-size, 6.5pt) !important;
+  }
+  .anrs-transcript-document th,
+  .anrs-transcript-document td {
+    padding: var(--transcript-cell-padding, 1mm) var(--transcript-cell-inline-padding, 0.5mm) !important;
+    line-height: 1.15 !important;
+  }
+  body.attendance-print-mode .attendance-print-sheet,
+  body.attendance-print-mode .attendance-print-sheet * { visibility: visible !important; }
+  body.attendance-print-mode .attendance-print-sheet {
+    display: block !important;
+    position: absolute !important;
+    inset: 0 auto auto 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+  body.attendance-print-mode .attendance-print-sheet table {
+    width: 100% !important;
+    min-width: 0 !important;
+    table-layout: fixed !important;
+    border-collapse: collapse !important;
+    font-size: 6pt !important;
+  }
+  body.attendance-print-mode .attendance-print-sheet th,
+  body.attendance-print-mode .attendance-print-sheet td {
+    border: 1px solid #000 !important;
+    padding: 1mm 0.4mm !important;
+  }
+  body.attendance-print-mode .attendance-print-sheet .attendance-name-column {
+    width: 42mm !important;
+    overflow-wrap: anywhere !important;
+  }
+  body.attendance-print-mode .attendance-print-sheet .attendance-id-column { width: 19mm !important; }
+  body.attendance-print-mode .attendance-print-sheet .attendance-date-column {
+    padding: 0.5mm 0.1mm !important;
+    overflow-wrap: anywhere !important;
+  }
+  body.attendance-print-mode .attendance-print-sheet .attendance-matrix-table {
+    overflow: visible !important;
+    border: 0 !important;
+    box-shadow: none !important;
+  }
+  body.attendance-print-mode .attendance-print-sheet tr { break-inside: avoid; page-break-inside: avoid; }
+  .anrs-transcript-document .print-certification input {
+    color: #000 !important;
+    font: inherit !important;
+  }
+  aside, nav, .dashboard-topbar, .dashboard-welcome, .app-footer, .report-actions, .transcript-actions, .prior-record-editor, .report-online-only { display: none !important; }
+  .report-document header, .transcript-document header { display: flex !important; }
+  main, main > div { margin: 0 !important; padding: 0 !important; max-width: none !important; }
+  .report-document, .transcript-document { box-shadow: none !important; padding: 0 !important; }
+  .transcript-document article > button { display: none !important; }
+  * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+}

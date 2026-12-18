@@ -1,0 +1,34 @@
+{
+  "name": "school-sims-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev:all": "concurrently -k -n api,web -c blue,green \"npm --prefix ../backend run dev\" \"npm run dev\"",
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "vitest run src/components/RegistrarTransferResultsView.test.jsx src/components/RegisterStudent.test.jsx src/components/RegistrarResultsView.test.jsx src/components/MainLayout.test.jsx src/components/DashboardLayout.test.jsx src/components/SupervisorTotalReportsView.test.jsx src/pages/LoginPage.test.jsx src/pages/HomePage.test.jsx src/pages/AboutPage.test.jsx src/pages/ContactPage.test.jsx src/pages/ServicesPage.test.jsx src/components/AttendanceView.test.jsx src/components/AttendanceReportsView.test.jsx src/components/ProfileView.test.jsx --maxWorkers=1 --minWorkers=1 && node --test src/utils/academicCardAttendance.test.js src/utils/academicYearFormat.test.js src/utils/studentAgeDisplay.test.js src/utils/studentDirectoryCsv.test.js src/utils/studentGender.test.js src/utils/transcriptData.test.js"
+  },
+  "dependencies": {
+    "axios": "latest",
+    "leaflet": "^1.9.4",
+    "lucide-react": "latest",
+    "react": "latest",
+    "react-dom": "latest",
+    "react-hot-toast": "^2.6.1",
+    "recharts": "latest"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.0",
+    "@testing-library/user-event": "^14.6.1",
+    "@vitejs/plugin-react": "^4.7.0",
+    "autoprefixer": "latest",
+    "concurrently": "^9.2.1",
+    "jsdom": "^26.1.0",
+    "postcss": "latest",
+    "tailwindcss": "^3.4.17",
+    "vite": "^6.4.1",
+    "vitest": "^3.2.4"
+  }
+}
