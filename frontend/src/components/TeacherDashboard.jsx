@@ -15,6 +15,7 @@ const notices = [
 
 export default function TeacherDashboard({
   teacherName = 'Teacher',
+  academicPeriod = null,
   onEnterGrades,
   onViewRoster,
 }) {
@@ -23,18 +24,31 @@ export default function TeacherDashboard({
   const [advisorSections, setAdvisorSections] = useState([])
   const [period, setPeriod] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   useEffect(() => {
     let active = true
+    setPeriod(academicPeriod)
+    setLoading(true)
+    const headers = { Authorization: `Bearer ${readSessionToken()}` }
+    if (academicPeriod?.academicYearId) {
+      headers['X-Academic-Year-Id'] = String(academicPeriod.academicYearId)
+    }
+    if (academicPeriod?.semesterId) {
+      headers['X-Academic-Semester-Id'] = String(academicPeriod.semesterId)
+    }
     axios.get('/api/teacher/classes', {
-      headers: { Authorization: `Bearer ${readSessionToken()}` },
+      headers,
     }).then(({ data }) => {
       if (!active) return
       setClasses(Array.isArray(data?.classes) ? data.classes : [])
       setAdvisorSections(Array.isArray(data?.advisorSections) ? data.advisorSections : [])
       setPeriod(data?.period ?? null)
+      setLoadError('')
     }).catch((requestError) => {
       if (active) {
-        toast.error(t(requestError.response?.data?.message || 'Unable to load your assigned classes.'), {
+        const message = requestError.response?.data?.message || 'Unable to load your assigned classes.'
+        setLoadError(message)
+        toast.error(t(message), {
           id: 'teacher-assigned-classes-load',
         })
       }
@@ -42,7 +56,7 @@ export default function TeacherDashboard({
       if (active) setLoading(false)
     })
     return () => { active = false }
-  }, [])
+  }, [academicPeriod?.academicYearId, academicPeriod?.semesterId, t])
 
   return (
     <>
@@ -60,7 +74,7 @@ export default function TeacherDashboard({
 
       <section className="mt-6" aria-labelledby="assigned-classes-heading">
         <div className="mb-4 flex items-end justify-between"><div><p className="text-xs font-semibold uppercase tracking-wide text-primary-700">{t('Teaching workload')}</p><h2 id="assigned-classes-heading" className="mt-1 text-xl font-bold text-slate-900">{t('Assigned classes')}</h2></div><span className="text-sm text-slate-500">{classes.length} {t('classes')}</span></div>
-        {loading ? <p role="status" className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-500">{t('Loading assigned classes…')}</p>
+        {loading && !classes.length ? <p role="status" className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-500">{t('Loading assigned classes…')}</p>
           : classes.length ? <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {classes?.map((classItem) => (
               <article key={classItem.id} className="workspace-hover-card flex min-h-56 flex-col rounded-lg border border-slate-200 bg-white p-5 shadow-panel">
@@ -71,9 +85,11 @@ export default function TeacherDashboard({
               </article>
             ))}
           </div> : <p className="rounded-md border border-slate-200 bg-white p-5 text-sm text-slate-600">
-            {t(advisorSections.length
-              ? 'No subject classes have been assigned to your account.'
-              : 'No classes have been assigned to your account.')}
+            {loadError
+              ? <span role="alert">{t(loadError)}</span>
+              : t(advisorSections.length
+                ? 'No subject classes have been assigned to your account.'
+                : 'No classes have been assigned to your account.')}
           </p>}
       </section>
 

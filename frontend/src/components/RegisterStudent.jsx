@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import axios from 'axios'
 import { Camera, Check, ChevronLeft, ChevronRight, GraduationCap, ShieldCheck, Upload, UserRound } from 'lucide-react'
 import { toast } from 'react-hot-toast'
@@ -11,6 +11,10 @@ import {
   deriveStudentDateOfBirth,
   normalizeStudentBirthDetails,
 } from '../../../shared/studentAge.js'
+import {
+  isValidEthiopianMobilePhone,
+  normalizeEthiopianMobilePhone,
+} from '../../../shared/ethiopianMobilePhone.js'
 import { formatEthiopianDate, parseFlexibleDate } from '../../../shared/ethiopianCalendar.js'
 
 const steps = [
@@ -39,7 +43,7 @@ const fallbackAcademicOptions = {
   )),
 }
 
-function Field({ name, label, type = 'text', requiredField = true, placeholder, options, emptyOption, formatOption, onChange, data, setField, touch, inputClass, hasError, touched, isValid, readOnly = false, valueOverride, hint }) {
+function Field({ name, label, type = 'text', requiredField = true, placeholder, options, emptyOption, formatOption, onChange, data, setField, touch, inputClass, hasError, touched, isValid, readOnly = false, valueOverride, hint, errorMessage = 'Enter a valid value.' }) {
   const { t } = useTranslation()
   return (
     <label className="block text-sm font-semibold text-slate-700">
@@ -49,7 +53,7 @@ function Field({ name, label, type = 'text', requiredField = true, placeholder, 
         {touched[name] && isValid(name) && data[name] && <Check className="absolute right-3 top-[19px] h-4 w-4 text-success-600" />}
       </div>
       {hint && <span className="mt-1 block text-xs font-normal text-slate-500">{t(hint)}</span>}
-      {hasError(name) && <span className="mt-1 block text-xs font-medium text-danger-600">{t('Enter a valid value.')}</span>}
+      {hasError(name) && <span className="mt-1 block text-xs font-medium text-danger-600">{t(errorMessage)}</span>}
     </label>
   )
 }
@@ -71,7 +75,7 @@ export default function RegisterStudent({
   )
   const transferDate = parseFlexibleDate(transferDateOfBirth || '')
   const transferPhone = String(transferIdentity.sourceStudentPhone || '').trim()
-  const transferPhoneIsValid = transferPhone.length <= 40 && transferPhone.replace(/\D/g, '').length >= 7
+  const transferPhoneIsValid = isValidEthiopianMobilePhone(transferPhone)
   const transferHasCompleteIdentity = Boolean(
     transferIdentity.sourceStudentName
     && transferIdentity.sourceStudentGender
@@ -92,7 +96,7 @@ export default function RegisterStudent({
         dob: formatEthiopianDate(transferDateOfBirth || ''),
         birthYear: String(transferDate.ethiopianYear || transferIdentity.sourceStudentBirthYear || ''),
         gender: transferIdentity.sourceStudentGender || '',
-        phoneNumber: transferPhoneIsValid ? transferPhone : '',
+        phoneNumber: transferPhoneIsValid ? normalizeEthiopianMobilePhone(transferPhone) : '',
         previousSchool: transferIdentity.sourceSchoolName || '',
       }
     }
@@ -113,11 +117,19 @@ export default function RegisterStudent({
   const [studentId, setStudentId] = useState('')
   const [academicOptions, setAcademicOptions] = useState(fallbackAcademicOptions)
   const [activeAcademicPeriod, setActiveAcademicPeriod] = useState(null)
+  const [cameraOpen, setCameraOpen] = useState(false)
+  const [cameraTarget, setCameraTarget] = useState('student')
+  const [cameraError, setCameraError] = useState('')
+  const cameraVideoRef = useRef(null)
+  const cameraStreamRef = useRef(null)
   const setField = (field, value) => {
     const parsedDate = field === 'dob' ? parseFlexibleDate(value) : null
+    const fieldValue = ['phoneNumber', 'guardianPhone', 'emergencyContactPhone'].includes(field)
+      ? normalizeEthiopianMobilePhone(value)
+      : value
     setData((current) => ({
       ...current,
-      [field]: value,
+      [field]: fieldValue,
       ...(parsedDate?.valid && parsedDate.ethiopianYear
         ? { birthYear: String(parsedDate.ethiopianYear) }
         : {}),
@@ -212,6 +224,9 @@ export default function RegisterStudent({
     setParentPhotoPreview(previewUrl)
     return () => URL.revokeObjectURL?.(previewUrl)
   }, [data.parentPhoto])
+  useEffect(() => () => {
+    cameraStreamRef.current?.getTracks().forEach((track) => track.stop())
+  }, [])
   const isValid = (field) => {
     const value = data[field]?.trim?.() ?? data[field]
     if (field === 'dob') return !value || normalizeStudentBirthDetails(value, data.birthYear).valid
@@ -222,7 +237,7 @@ export default function RegisterStudent({
     if (field === 'houseNo') return !value || value.length <= 40
     if (field === 'email') return !value || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
     if (field === 'guardianEmail') return !value || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
-    if (['phoneNumber', 'guardianPhone', 'emergencyContactPhone'].includes(field)) return value.replace(/\D/g, '').length >= 7
+    if (['phoneNumber', 'guardianPhone', 'emergencyContactPhone'].includes(field)) return isValidEthiopianMobilePhone(value)
     return value !== undefined && value !== '' && value !== null
   }
   const required = {
@@ -254,15 +269,98 @@ export default function RegisterStudent({
   }
   const inputClass = (field) => `mt-1.5 h-10 w-full rounded-md border bg-white px-3 text-sm outline-none transition ${hasError(field) ? 'border-danger-500 ring-2 ring-danger-100' : touched[field] && isValid(field) ? 'border-success-500 ring-2 ring-success-100' : 'border-slate-300 focus:border-primary-500 focus:ring-2 focus:ring-primary-100'}`
   const fieldProps = { data, setField, touch, inputClass, hasError, touched, isValid }
+  const stopCamera = () => {
+    cameraStreamRef.current?.getTracks().forEach((track) => track.stop())
+    cameraStreamRef.current = null
+  }
+  const closeCamera = () => {
+    stopCamera()
+    setCameraOpen(false)
+    setCameraError('')
+  }
+  const openCamera = async (target = 'student') => {
+    setCameraTarget(target)
+    setCameraError('')
+    setCameraOpen(true)
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError(t('Camera access is not supported by this browser. Please upload a photo instead.'))
+      return
+    }
+    try {
+      stopCamera()
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 1280 } },
+        audio: false,
+      })
+      cameraStreamRef.current = stream
+      window.setTimeout(async () => {
+        if (cameraVideoRef.current) {
+          cameraVideoRef.current.srcObject = stream
+          await cameraVideoRef.current.play?.()
+        }
+      }, 0)
+    } catch (error) {
+      const message = error?.name === 'NotAllowedError'
+        ? t('Camera permission was denied. Allow camera access or upload a photo instead.')
+        : t('Unable to open the camera. Please upload a photo instead.')
+      setCameraError(message)
+      toast.error(message)
+    }
+  }
+  const capturePhoto = () => {
+    const video = cameraVideoRef.current
+    if (!video || !video.videoWidth || !video.videoHeight) {
+      const message = t('The camera is not ready yet. Please wait a moment and try again.')
+      setCameraError(message)
+      toast.error(message)
+      return
+    }
+    const canvas = document.createElement('canvas')
+    canvas.width = video.videoWidth
+    canvas.height = video.videoHeight
+    canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        const message = t('Unable to capture the photo. Please try again or upload a photo.')
+        setCameraError(message)
+        toast.error(message)
+        return
+      }
+      const file = new File([blob], `${cameraTarget}-photo.jpg`, { type: 'image/jpeg' })
+      if (cameraTarget === 'parent') setField('parentPhoto', file)
+      else setField('photoFile', file)
+      closeCamera()
+      toast.success(t('Photo captured successfully.'))
+    }, 'image/jpeg', 0.92)
+  }
+  const selectStudentPhoto = (file) => {
+    if (!file) return
+    if (/^image\/(jpeg|png|webp)$/.test(file.type)) {
+      setField('photoFile', file)
+      return
+    }
+    toast.error(t('Please select a clear JPG, PNG, or WebP photo.'))
+  }
   const selectParentPhoto = (file) => {
-    if (file && /^image\/(jpeg|png|webp)$/.test(file.type)) setField('parentPhoto', file)
+    if (!file) return
+    if (/^image\/(jpeg|png|webp)$/.test(file.type)) {
+      setField('parentPhoto', file)
+      return
+    }
+    toast.error(t('Please select a clear JPG, PNG, or WebP photo.'))
   }
   const completeRegistration = async () => {
     requiredFields.forEach(touch)
     if (!stepValid()) return
     setSaving(true)
     try {
-      const createdStudent = await onComplete?.(data)
+      const submissionData = {
+        ...data,
+        phoneNumber: normalizeEthiopianMobilePhone(data.phoneNumber),
+        guardianPhone: normalizeEthiopianMobilePhone(data.guardianPhone),
+        emergencyContactPhone: normalizeEthiopianMobilePhone(data.emergencyContactPhone),
+      }
+      const createdStudent = await onComplete?.(submissionData)
       if (transferMode) return
       setStudentId(createdStudent.studentId)
       toast.success(t(student ? 'Student details updated successfully.' : 'Student registration saved successfully.'))
@@ -285,7 +383,11 @@ export default function RegisterStudent({
           <div>
             <p className="mb-2 text-sm font-semibold text-slate-700">{t('Student photo')}</p>
             <div className="grid aspect-square w-full place-items-center overflow-hidden rounded-lg border-2 border-dashed border-slate-300 bg-slate-50 text-slate-400">{photoPreview ? <img src={photoPreview} alt={t('Student preview')} className="h-full w-full object-cover" /> : <Camera className="h-9 w-9" />}</div>
-            <label className="mt-3 flex cursor-pointer items-center justify-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"><Upload className="h-4 w-4" />{t('Upload photo')}<input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(event) => setField('photoFile', event.target.files?.[0] || null)} /></label>
+            <div className="mt-3 grid gap-2">
+              <button type="button" onClick={() => openCamera('student')} className="flex w-full items-center justify-center gap-2 rounded-md border border-primary-300 bg-primary-50 px-3 py-2 text-sm font-semibold text-primary-800 hover:bg-primary-100"><Camera className="h-4 w-4" />{t('Use camera')}</button>
+              <label className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"><Upload className="h-4 w-4" />{t('Upload clear photo')}<input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" className="hidden" onChange={(event) => selectStudentPhoto(event.target.files?.[0] || null)} /></label>
+            </div>
+            <p className="mt-2 text-xs text-slate-500">{t('Use a clear front-facing image in JPG, PNG, or WebP format.')}</p>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field {...fieldProps} name="fullName" label="Full name" placeholder="Student full name" />
@@ -293,7 +395,7 @@ export default function RegisterStudent({
             <Field {...fieldProps} name="birthYear" label="Birth year" type="number" requiredField={false} placeholder="Birth year" />
             <Field {...fieldProps} name="age" label="Age" requiredField={false} readOnly valueOverride={age ?? ''} hint="Automatically calculated from date of birth or birth year." />
             <Field {...fieldProps} name="gender" label="Gender" options={["Female", "Male"]} />
-            <Field {...fieldProps} name="phoneNumber" label="Phone number" requiredField={!transferMode} type="tel" placeholder="Student phone number" />
+            <Field {...fieldProps} name="phoneNumber" label="Phone number" requiredField={!transferMode} type="tel" placeholder="Student phone number" errorMessage="Enter a valid Ethiopian mobile number: 10 digits starting with 09 or 07." />
             <Field {...fieldProps} name="previousSchool" label="Previous school" placeholder="Previous school" />
             <Field {...fieldProps} name="email" label="Email (optional)" type="email" requiredField={false} placeholder="student@example.com" />
           </div>
@@ -319,7 +421,10 @@ export default function RegisterStudent({
             <div onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); selectParentPhoto(event.dataTransfer.files?.[0]) }} className="grid aspect-square w-full place-items-center overflow-hidden rounded-lg border-2 border-dashed border-slate-300 bg-slate-50 text-slate-400">
               {parentPhotoPreview ? <img src={parentPhotoPreview} alt={t('Parent or guardian preview')} className="h-full w-full object-cover" /> : <Camera className="h-9 w-9" />}
             </div>
-            <label className="mt-3 flex cursor-pointer items-center justify-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"><Upload className="h-4 w-4" />{t('Upload photo')}<input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(event) => selectParentPhoto(event.target.files?.[0] || null)} /></label>
+            <div className="mt-3 grid gap-2">
+              <button type="button" onClick={() => openCamera('parent')} className="flex w-full items-center justify-center gap-2 rounded-md border border-primary-300 bg-primary-50 px-3 py-2 text-sm font-semibold text-primary-800 hover:bg-primary-100"><Camera className="h-4 w-4" />{t('Use camera')}</button>
+              <label className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"><Upload className="h-4 w-4" />{t('Upload clear photo')}<input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" className="hidden" onChange={(event) => selectParentPhoto(event.target.files?.[0] || null)} /></label>
+            </div>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field {...fieldProps} name="region" label="Region" placeholder="Region" />
@@ -329,10 +434,10 @@ export default function RegisterStudent({
             <Field {...fieldProps} name="houseNo" label="House number (optional)" requiredField={false} placeholder="House number" />
             <Field {...fieldProps} name="guardianName" label="Guardian name" placeholder="Parent or guardian full name" />
             <Field {...fieldProps} name="guardianRelation" label="Guardian relation" options={["Mother", "Father", "Parent", "Uncle", "Aunt", "Sibling", "Guardian", "Other"]} />
-            <Field {...fieldProps} name="guardianPhone" label="Guardian phone" type="tel" placeholder="Guardian phone number" />
+            <Field {...fieldProps} name="guardianPhone" label="Guardian phone" type="tel" placeholder="Guardian phone number" errorMessage="Enter a valid Ethiopian mobile number: 10 digits starting with 09 or 07." />
             <Field {...fieldProps} name="guardianEmail" label="Guardian email (optional)" requiredField={false} type="email" placeholder="guardian@example.com" />
             <Field {...fieldProps} name="emergencyContactName" label="Emergency contact name" placeholder="Emergency contact full name" />
-            <Field {...fieldProps} name="emergencyContactPhone" label="Emergency contact phone" type="tel" placeholder="Emergency contact phone" />
+            <Field {...fieldProps} name="emergencyContactPhone" label="Emergency contact phone" type="tel" placeholder="Emergency contact phone" errorMessage="Enter a valid Ethiopian mobile number: 10 digits starting with 09 or 07." />
           </div>
         </div>}
         {step === 2 && <div className="grid gap-4 sm:grid-cols-2">
@@ -367,6 +472,26 @@ export default function RegisterStudent({
           </Button>}
       </div></section>
       </>}
+      {cameraOpen && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/70 p-4" role="dialog" aria-modal="true" aria-label={t('Take a photo')}>
+          <div className="w-full max-w-lg rounded-lg bg-white p-4 shadow-2xl">
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <h2 className="font-bold text-slate-900">{t(cameraTarget === 'parent' ? 'Parent photo camera' : 'Student photo camera')}</h2>
+                <p className="mt-1 text-xs text-slate-500">{t('Position the face clearly in the center and use good light.')}</p>
+              </div>
+              <button type="button" onClick={closeCamera} className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">{t('Close')}</button>
+            </div>
+            {cameraError
+              ? <div role="alert" className="rounded-md border border-danger-200 bg-danger-50 p-4 text-sm text-danger-700">{cameraError}</div>
+              : <video ref={cameraVideoRef} muted playsInline autoPlay className="aspect-square w-full rounded-md bg-slate-950 object-cover" aria-label={t('Camera preview')} />}
+            <div className="mt-4 flex justify-end gap-2">
+              <Button variant="secondary" onClick={closeCamera}>{t('Cancel')}</Button>
+              <Button onClick={capturePhoto} disabled={Boolean(cameraError)}><Camera className="h-4 w-4" />{t('Capture photo')}</Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

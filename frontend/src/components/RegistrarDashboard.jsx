@@ -7,7 +7,6 @@ import { formatAcademicPeriodEc } from '../utils/academicYearFormat.js'
 const registrarActions = [
   { task: 'student-records', label: 'Student Records', description: 'Browse and update student records.', icon: Users },
   { task: 're-enrollment', label: 'Student Re-Enrollment / Check-In', description: 'Confirm returning students for the current academic year.', icon: ClipboardCheck },
-  { task: 'attendance-reports', label: 'Submitted Attendance Reports', description: 'Inspect submitted monthly and semester attendance summaries.', icon: CalendarDays },
   { task: 'section-allocation', label: 'Student Section Allocation', description: 'Assign students to their grade sections.', icon: Users },
   { task: 'transcripts', label: 'Grade 9–12 Transcripts', description: 'Retrieve and review archived transcripts.', icon: FileText },
   { task: 'transfer-results', label: 'Transfer Results', description: 'Send archived student marks and receive transferred prior-school results.', icon: ArrowLeftRight },

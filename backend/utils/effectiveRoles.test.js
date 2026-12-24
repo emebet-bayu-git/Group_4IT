@@ -47,3 +47,17 @@ test('does not expose a previous role left active in user_roles', () => {
 test('keeps the primary role when no separate leadership role is assigned', () => {
   assert.deepEqual(getAssignedRolesFromRows('Teacher', null, [{ role: 'Teacher' }]), ['Teacher'])
 })
+
+test('preserves the Teacher role for a Unit Leader promoted from Teacher', () => {
+  assert.deepEqual(
+    getAssignedRolesFromRows('Unit Leader', 'Teacher', [{ role: 'Unit Leader' }]),
+    ['Unit Leader', 'Teacher']
+  )
+})
+
+test('preserves both assigned roles when a Teacher also has a Unit Leader assignment', () => {
+  assert.deepEqual(
+    getAssignedRolesFromRows('Teacher', null, [{ role: 'Teacher' }, { role: 'Unit Leader' }]),
+    ['Unit Leader', 'Teacher']
+  )
+})

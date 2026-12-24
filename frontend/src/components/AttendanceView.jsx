@@ -4,6 +4,7 @@ import { CalendarDays, Check, Printer, Save } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import Button from './ui/Button.jsx'
 import AttendanceRecordsTable from './AttendanceRecordsTable.jsx'
+import ResilientImage from './ResilientImage.jsx'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 import { formatAcademicYearEc } from '../utils/academicYearFormat.js'
@@ -35,7 +36,7 @@ function getMonthRange(month, term) {
   return { from, to, days }
 }
 
-export default function AttendanceView() {
+export default function AttendanceView({ homeroomOnly = false }) {
   const { t } = useTranslation()
   const [options, setOptions] = useState({
     academicYears: [],
@@ -50,6 +51,7 @@ export default function AttendanceView() {
   const [mode, setMode] = useState('daily')
   const [tableReportType, setTableReportType] = useState('Monthly')
   const [students, setStudents] = useState([])
+  const [administrativeAlerts, setAdministrativeAlerts] = useState([])
   const [dailyEntries, setDailyEntries] = useState({})
   const [reportSummaries, setReportSummaries] = useState({ Monthly: null, Semester: null })
   const [attendanceRecords, setAttendanceRecords] = useState([])
@@ -69,11 +71,12 @@ export default function AttendanceView() {
   const selectedTerm = options.terms.find((term) => String(term.id) === termId)
   const selectedYear = options.academicYears.find((year) => String(year.id) === academicYearId)
   const selectedSection = options.sections.find((section) => String(section.id) === sectionId)
+  const activeMode = homeroomOnly ? 'daily' : mode
   const printableRange = useMemo(() => getMonthRange(month, selectedTerm), [month, selectedTerm])
 
   const loadReportSummaries = async () => {
     const requestId = ++reportSummaryRequestId.current
-    if (mode !== 'reports' || !academicYearId || !termId || !sectionId || !printableRange) {
+    if (activeMode !== 'reports' || !academicYearId || !termId || !sectionId || !printableRange) {
       setReportSummaries({ Monthly: null, Semester: null })
       setLoadingReportSummaries(false)
       return
@@ -97,9 +100,13 @@ export default function AttendanceView() {
         Monthly: monthlyResponse.data.summary,
         Semester: semesterResponse.data.summary,
       })
+      setAdministrativeAlerts(Array.isArray(monthlyResponse.data.administrativeAlerts)
+        ? monthlyResponse.data.administrativeAlerts
+        : [])
     } catch (requestError) {
       if (requestId === reportSummaryRequestId.current) {
         setReportSummaries({ Monthly: null, Semester: null })
+        setAdministrativeAlerts([])
         toast.error(t(requestError.response?.data?.message || 'Unable to calculate attendance report summaries.'))
       }
     } finally {
@@ -109,12 +116,13 @@ export default function AttendanceView() {
 
   const loadAttendanceRecords = async () => {
     const requestId = ++attendanceRecordsRequestId.current
-    if (!['reports', 'print'].includes(mode) || !academicYearId || !termId || !sectionId
+    if (!['reports', 'print'].includes(activeMode) || !academicYearId || !termId || !sectionId
       || (tableReportType === 'Monthly' && !month)) {
       setAttendanceRecords([])
       setAttendanceRecordSummary(null)
       setAttendanceRecordRange(null)
       setAttendanceSchoolName('')
+      setAdministrativeAlerts([])
       setLoadingAttendanceRecords(false)
       return
     }
@@ -133,12 +141,14 @@ export default function AttendanceView() {
       setAttendanceRecordSummary(data.summary || null)
       setAttendanceRecordRange(data.range || null)
       setAttendanceSchoolName(data.schoolName || '')
+      setAdministrativeAlerts(Array.isArray(data.administrativeAlerts) ? data.administrativeAlerts : [])
     } catch (requestError) {
       if (requestId === attendanceRecordsRequestId.current) {
         setAttendanceRecords([])
         setAttendanceRecordSummary(null)
         setAttendanceRecordRange(null)
         setAttendanceSchoolName('')
+        setAdministrativeAlerts([])
         toast.error(t(requestError.response?.data?.message || 'Unable to load attendance records.'))
       }
     } finally {
@@ -177,12 +187,13 @@ export default function AttendanceView() {
 
   const loadRoster = async () => {
     const requestId = ++rosterRequestId.current
-    if (mode !== 'daily') {
+    if (activeMode !== 'daily') {
       setLoadingRoster(false)
       return
     }
     if (!academicYearId || !termId || !sectionId) {
       setStudents([])
+      setAdministrativeAlerts([])
       setLoadingRoster(false)
       return
     }
@@ -191,13 +202,14 @@ export default function AttendanceView() {
       termId,
       sectionId,
     })
-    if (mode === 'daily' && date) params.set('date', date)
+    if (activeMode === 'daily' && date) params.set('date', date)
     setLoadingRoster(true)
     try {
       const { data } = await axios.get(`/api/attendance/roster?${params.toString()}`, authConfig())
       if (requestId !== rosterRequestId.current) return
       const nextStudents = Array.isArray(data.students) ? data.students : []
       setStudents(nextStudents)
+      setAdministrativeAlerts(Array.isArray(data.administrativeAlerts) ? data.administrativeAlerts : [])
       setDailyEntries(Object.fromEntries(nextStudents.map((student) => {
         const stored = student.attendanceByDate?.[date]
         return [String(student.id), {
@@ -208,6 +220,7 @@ export default function AttendanceView() {
     } catch (requestError) {
       if (requestId === rosterRequestId.current) {
         setStudents([])
+        setAdministrativeAlerts([])
         toast.error(t(requestError.response?.data?.message || 'Unable to load this attendance roster.'))
       }
     } finally {
@@ -216,13 +229,13 @@ export default function AttendanceView() {
   }
 
   useEffect(() => { loadOptions() }, [])
-  useEffect(() => { loadRoster() }, [academicYearId, termId, sectionId, mode, date, printableRange?.from, printableRange?.to])
-  useEffect(() => { loadReportSummaries() }, [academicYearId, termId, sectionId, month, printableRange?.from, printableRange?.to, mode])
-  useEffect(() => { loadAttendanceRecords() }, [academicYearId, termId, sectionId, month, tableReportType, mode])
+  useEffect(() => { loadRoster() }, [academicYearId, termId, sectionId, activeMode, date, printableRange?.from, printableRange?.to])
+  useEffect(() => { loadReportSummaries() }, [academicYearId, termId, sectionId, month, printableRange?.from, printableRange?.to, activeMode])
+  useEffect(() => { loadAttendanceRecords() }, [academicYearId, termId, sectionId, month, tableReportType, activeMode])
   useEffect(() => {
-    document.body.classList.toggle('attendance-print-mode', mode === 'print')
+    document.body.classList.toggle('attendance-print-mode', activeMode === 'print')
     return () => document.body.classList.remove('attendance-print-mode')
-  }, [mode])
+  }, [activeMode])
   useEffect(() => {
     if (!selectedTerm) return
     const termStart = dateOnly(selectedTerm.startDate)
@@ -267,7 +280,7 @@ export default function AttendanceView() {
   const saveDaily = async () => {
     setSaving(true)
     try {
-      await axios.put('/api/attendance/daily', {
+      const { data } = await axios.put('/api/attendance/daily', {
         academicYearId,
         termId,
         sectionId,
@@ -278,6 +291,7 @@ export default function AttendanceView() {
           remarks: dailyEntries[String(student.id)]?.remarks || '',
         })),
       }, authConfig())
+      setAdministrativeAlerts(Array.isArray(data.administrativeAlerts) ? data.administrativeAlerts : [])
       toast.success(t('Daily attendance saved.'))
       await loadRoster()
     } catch (requestError) {
@@ -335,9 +349,11 @@ export default function AttendanceView() {
     <section className="space-y-5" aria-labelledby="attendance-heading">
       <header className="print:hidden flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-sm font-semibold text-primary-700">{t('Homeroom Teacher')}</p>
-          <h1 id="attendance-heading" className="mt-1 text-2xl font-bold text-slate-900">{t('Attendance Management')}</h1>
-          <p className="mt-1 max-w-3xl text-sm text-slate-500">{t('Record daily attendance for your assigned homeroom sections. Monthly and semester summaries are calculated from attendance saved here.')}</p>
+          <p className="text-sm font-semibold text-primary-700">{t(homeroomOnly ? 'Teacher workspace' : 'Unit Leader Workspace')}</p>
+          <h1 id="attendance-heading" className="mt-1 text-2xl font-bold text-slate-900">{t('Student Attendance')}</h1>
+          <p className="mt-1 max-w-3xl text-sm text-slate-500">{t(homeroomOnly
+            ? 'Record daily attendance for your homeroom section.'
+            : 'Record daily attendance for your assigned sections. Monthly and semester summaries are calculated from attendance saved here.')}</p>
         </div>
         <div className="flex items-center gap-2 rounded-md bg-primary-50 px-3 py-2 text-sm font-medium text-primary-800">
           <CalendarDays className="h-4 w-4" />
@@ -346,6 +362,17 @@ export default function AttendanceView() {
             : t('Choose an academic period')}
         </div>
       </header>
+
+      {administrativeAlerts.length > 0 && <section role="alert" className="space-y-1 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+        <h2 className="font-bold">{t('Administrative attendance alerts')}</h2>
+        {administrativeAlerts.map((alert) => <p key={alert.studentId}>
+          {t('Student {name} has {days} unauthorized absences, exceeding the annual threshold of {threshold}.', {
+            name: alert.name,
+            days: alert.unauthorizedAbsenceDays,
+            threshold: alert.threshold,
+          })}
+        </p>)}
+      </section>}
 
       <div className="print:hidden grid gap-3 rounded-lg border border-slate-200 bg-white p-4 shadow-panel sm:grid-cols-2 xl:grid-cols-4">
         <label className="text-sm font-medium text-slate-700">{t('Academic year')}
@@ -368,15 +395,15 @@ export default function AttendanceView() {
             </option>)}
           </select>
         </label>
-        {mode === 'daily' && <label className="text-sm font-medium text-slate-700">{t('Attendance date')}
+        {activeMode === 'daily' && <label className="text-sm font-medium text-slate-700">{t('Attendance date')}
           <input type="date" className={fieldClass} value={date} min={dateOnly(selectedTerm?.startDate)} max={dateOnly(selectedTerm?.endDate)} onChange={(event) => setDate(event.target.value)} />
         </label>}
-        {(mode === 'reports' || (mode === 'print' && tableReportType === 'Monthly')) && <label className="text-sm font-medium text-slate-700">{t(mode === 'print' ? 'Month' : 'Monthly report month')}
+        {(activeMode === 'reports' || (activeMode === 'print' && tableReportType === 'Monthly')) && <label className="text-sm font-medium text-slate-700">{t(activeMode === 'print' ? 'Month' : 'Monthly report month')}
           <input type="month" className={fieldClass} value={month} min={dateOnly(selectedTerm?.startDate).slice(0, 7)} max={dateOnly(selectedTerm?.endDate).slice(0, 7)} onChange={(event) => setMonth(event.target.value)} />
         </label>}
       </div>
 
-      <nav className="print:hidden flex flex-wrap gap-2" aria-label={t('Attendance views')}>
+      {!homeroomOnly && <nav className="print:hidden flex flex-wrap gap-2" aria-label={t('Attendance views')}>
         {[
           ['daily', 'Daily attendance'],
           ['reports', 'Attendance reports'],
@@ -385,12 +412,12 @@ export default function AttendanceView() {
           key={value}
           type="button"
           onClick={() => setMode(value)}
-          aria-pressed={mode === value}
-          className={`rounded-md px-4 py-2 text-sm font-semibold ${mode === value ? 'bg-primary-800 text-white' : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}`}
+          aria-pressed={activeMode === value}
+          className={`rounded-md px-4 py-2 text-sm font-semibold ${activeMode === value ? 'bg-primary-800 text-white' : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}`}
         >{t(label)}</button>)}
-      </nav>
+      </nav>}
 
-      {mode === 'reports' && <div className="grid gap-4 xl:grid-cols-2" aria-label={t('Attendance report summaries')}>
+      {activeMode === 'reports' && <div className="grid gap-4 xl:grid-cols-2" aria-label={t('Attendance report summaries')}>
         {[
           { type: 'Monthly', title: 'Monthly report summary', button: 'Submit Monthly Report' },
           { type: 'Semester', title: 'Semester report summary', button: 'Submit Semester Report' },
@@ -442,7 +469,7 @@ export default function AttendanceView() {
         })}
       </div>}
 
-      {mode === 'reports' && <section className="space-y-3" aria-label={t('Attendance record view')}>
+      {activeMode === 'reports' && <section className="space-y-3" aria-label={t('Attendance record view')}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-slate-600">{t('Review and correct saved records for the selected section and period.')}</p>
           <nav className="flex flex-wrap gap-2" aria-label={t('Attendance table period')}>
@@ -467,7 +494,7 @@ export default function AttendanceView() {
         />
       </section>}
 
-      {mode === 'daily' && <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-panel">
+      {activeMode === 'daily' && <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-panel">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-4">
           <div>
             <h2 className="font-bold text-slate-900">{t('Daily attendance')}</h2>
@@ -487,7 +514,7 @@ export default function AttendanceView() {
                   return <li key={student.id} className="flex flex-wrap items-center gap-3 p-3 sm:p-4">
                     <div className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-full bg-primary-50 text-sm font-bold text-primary-800">
                       {student.photoUrl
-                        ? <img src={student.photoUrl} alt="" className="h-full w-full object-cover" />
+                        ? <ResilientImage src={student.photoUrl} alt="" className="h-full w-full object-cover" />
                         : String(student.fullName || '?').split(/\s+/).slice(0, 2).map((part) => part[0] || '').join('').toUpperCase()}
                     </div>
                     <div className="min-w-[9rem] flex-1">
@@ -521,7 +548,7 @@ export default function AttendanceView() {
               </ul>}
       </div>}
 
-      {mode === 'print' && <div className="space-y-3">
+      {activeMode === 'print' && <div className="space-y-3">
         <div className="print:hidden flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="text-sm text-slate-600">{t('Print saved on-system attendance with the same student-by-date grid used in the report.')}</p>
@@ -564,7 +591,7 @@ export default function AttendanceView() {
               </article>}
       </div>}
 
-      {selectedSection && mode === 'daily' && !loadingRoster && students.length > 0 && (
+      {selectedSection && activeMode === 'daily' && !loadingRoster && students.length > 0 && (
         <p className="flex items-center gap-2 text-xs text-slate-500">
           <Check className="h-4 w-4" />{students.length} {t('students')} · {t('Attendance is scoped to the selected academic year and semester.')}
         </p>

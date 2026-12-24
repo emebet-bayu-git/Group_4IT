@@ -83,25 +83,30 @@ export function validateClassScheduleStatusChange({ role, status, entryCount }) 
   return { valid: true }
 }
 
-export function selectClassScheduleSectionsForTerm(sections, termId) {
+export function selectClassScheduleSectionsForTerm(sections, termId, termStartDate) {
   const normalize = (value) => String(value ?? '').trim().toLowerCase()
+  const dateOnly = (value) => value instanceof Date
+    ? value.toISOString().slice(0, 10)
+    : String(value ?? '').slice(0, 10)
   const selectedSections = new Map()
   const priority = (section) => (
-    Number(section.academicTermId) === Number(termId) ? 2
-      : section.academicTermId === null || section.academicTermId === undefined ? 1
-        : 0
+    Number(section.academicTermId) === Number(termId) ? 3
+      : section.academicTermId === null || section.academicTermId === undefined ? 2
+        : termStartDate && dateOnly(section.termStartDate) < dateOnly(termStartDate) ? 1
+          : 0
   )
 
   for (const section of sections) {
+    const sectionPriority = priority(section)
+    if (sectionPriority === 0) continue
     const grade = normalize(section.gradeLevel).replace(/^grade\s*/, '')
     const sectionName = normalize(section.sectionName).replace(/^section\s*/, '')
     const stream = ['11', '12'].includes(grade) ? normalize(section.stream) : ''
     const key = [grade, sectionName, stream].join('\u0000')
     const current = selectedSections.get(key)
-    const sectionPriority = priority(section)
     const currentPriority = current ? priority(current) : -1
-    const sectionTermStart = String(section.termStartDate ?? '')
-    const currentTermStart = String(current?.termStartDate ?? '')
+    const sectionTermStart = dateOnly(section.termStartDate)
+    const currentTermStart = dateOnly(current?.termStartDate)
     if (!current
       || sectionPriority > currentPriority
       || (sectionPriority === currentPriority
@@ -128,7 +133,7 @@ export function isActiveClassSchedulePeriod(context) {
     && Number(context.term.id) === Number(context.activeTermId)
 }
 
-export function buildClassScheduleViewerScope(role, { sectionId, userId }) {
+export function buildClassScheduleViewerScope(role, { sectionId, userId, teacherId = userId }) {
   if (role === 'Student') {
     return {
       sql: "AND schedule.status = 'Published' AND entry.section_id = ?",
@@ -138,41 +143,58 @@ export function buildClassScheduleViewerScope(role, { sectionId, userId }) {
   if (role === 'Teacher') {
     return {
       sql: "AND schedule.status = 'Published' AND (entry.teacher_id = ? OR section.homeroom_teacher_id = ?)",
+      parameters: [teacherId, userId],
+    }
+  }
+  if (role === 'Unit Leader') {
+    return {
+      sql: `AND schedule.status = 'Published' AND (
+        section.homeroom_teacher_id = ?
+        OR EXISTS (
+          SELECT 1 FROM unit_leader_section_assignments assignment
+          WHERE assignment.school_id = schedule.school_id
+            AND assignment.unit_leader_id = ?
+            AND assignment.section_id = section.id
+            AND assignment.academic_year_id = schedule.academic_year_id
+        )
+      )`,
       parameters: [userId, userId],
     }
   }
-  throw new Error('Only students and teachers can view class schedules.')
+  throw new Error('Only students, teachers, and Unit Leaders can view class schedules.')
 }
 
-export function selectPublishedScheduleEntriesForPeriod(entries, selectedTermId) {
-  const sections = new Map()
+export function selectPublishedScheduleEntriesForPeriod(entries, selectedTermId, selectedTermStartDate) {
+  const dateOnly = (value) => value instanceof Date
+    ? value.toISOString().slice(0, 10)
+    : String(value ?? '').slice(0, 10)
+  const entriesBySectionShift = new Map()
   for (const entry of entries) {
-    const sectionId = String(entry.sectionId)
-    if (!sections.has(sectionId)) sections.set(sectionId, [])
-    sections.get(sectionId).push(entry)
+    const key = `${entry.sectionId}:${entry.shift || 'Morning'}`
+    const candidates = entriesBySectionShift.get(key) || []
+    candidates.push(entry)
+    entriesBySectionShift.set(key, candidates)
   }
 
-  const visibleEntries = []
-  const termStart = (value) => {
-    const timestamp = new Date(value).getTime()
-    return Number.isNaN(timestamp) ? Number.NEGATIVE_INFINITY : timestamp
-  }
-  for (const sectionEntries of sections.values()) {
-    const selectedScheduleExists = sectionEntries.some((entry) => (
-      entry.hasSelectedSemesterSchedule === true
-      || Number(entry.hasSelectedSemesterSchedule) === 1
+  const carriedEntries = []
+  for (const candidates of entriesBySectionShift.values()) {
+    const selectedEntries = candidates.filter((entry) => Number(entry.termId) === Number(selectedTermId))
+    if (selectedEntries.length) {
+      carriedEntries.push(...selectedEntries)
+      continue
+    }
+    if (candidates.some((entry) => entry.hasSelectedSemesterSchedule)) continue
+    const earlierEntries = candidates.filter((entry) => (
+      dateOnly(entry.termStartDate) && dateOnly(selectedTermStartDate)
+      && dateOnly(entry.termStartDate) < dateOnly(selectedTermStartDate)
     ))
-    const latestEntry = sectionEntries.reduce((latest, entry) => {
-      const latestDate = termStart(latest?.termStartDate)
-      const entryDate = termStart(entry.termStartDate)
-      return !latest
-        || entryDate > latestDate
-        || (entryDate === latestDate && Number(entry.scheduleId) > Number(latest.scheduleId))
-        ? entry
-        : latest
-    }, null)
-    const termId = selectedScheduleExists ? Number(selectedTermId) : Number(latestEntry.termId)
-    visibleEntries.push(...sectionEntries.filter((entry) => Number(entry.termId) === termId))
+    if (!earlierEntries.length) continue
+    const latestStartDate = earlierEntries.reduce((latest, entry) => (
+      dateOnly(entry.termStartDate) > latest ? dateOnly(entry.termStartDate) : latest
+    ), '')
+    carriedEntries.push(...earlierEntries.filter((entry) => (
+      dateOnly(entry.termStartDate) === latestStartDate
+    )))
   }
-  return visibleEntries
+  return carriedEntries
 }

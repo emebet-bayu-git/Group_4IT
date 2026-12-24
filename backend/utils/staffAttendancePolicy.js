@@ -1,6 +1,6 @@
-export const STAFF_ATTENDANCE_ROLES = ['Teacher', 'Registrar', 'Vice Principal', 'Principal']
-const attendanceWriterRoles = new Set(['Admin', 'School Admin', 'Vice Principal'])
-const attendanceReportReaderRoles = new Set([...attendanceWriterRoles, 'Principal'])
+export const STAFF_ATTENDANCE_ROLES = ['Teacher']
+const attendanceWriterRoles = new Set(['Unit Leader'])
+const attendanceReportReaderRoles = new Set(['Unit Leader'])
 
 export function getStaffAttendanceLocalClock(now) {
   const parts = new Intl.DateTimeFormat('en-US', {

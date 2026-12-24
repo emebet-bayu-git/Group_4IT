@@ -6,6 +6,8 @@ import userEvent from '@testing-library/user-event'
 import axios from 'axios'
 import SupervisorTotalReportsView from './SupervisorTotalReportsView.jsx'
 
+const { translate } = vi.hoisted(() => ({ translate: (key) => key }))
+
 vi.mock('axios', () => ({
   default: { get: vi.fn(), post: vi.fn() },
 }))
@@ -19,7 +21,7 @@ vi.mock('../pages/LoginPage.jsx', () => ({
 }))
 
 vi.mock('../i18n/I18nContext.jsx', () => ({
-  useTranslation: () => ({ t: (key) => key }),
+  useTranslation: () => ({ t: translate }),
 }))
 
 const options = {
@@ -34,6 +36,8 @@ const options = {
   }],
   periods: [{ academicYear: '2019 E.C.', semester: 'Semester 1' }],
   supervisor: { name: 'Aster Bekele', signatureUrl: null },
+  scope: { region: 'Amhara' },
+  overview: { managedSchools: 1, totalStudents: 120, overallPassRate: 84 },
   dispatchCount: 0,
   recentDispatches: [],
 }
@@ -76,15 +80,27 @@ const generatedReport = {
     attendanceRate: 90,
     passRate: 84,
   },
+  subjectPerformance: [{
+    subject: 'Mathematics',
+    gradedStudents: 100,
+    passingStudents: 80,
+    averageScore: 74.5,
+  }],
   supervisor: { name: 'Aster Bekele', signatureUrl: null },
 }
 
-async function renderWithOptions() {
+async function renderWithOptions(activeTask = 'overview') {
   axios.get.mockResolvedValueOnce({ data: options })
   const user = userEvent.setup()
-  render(<SupervisorTotalReportsView />)
-  await screen.findByText('Generate Total Performance & Enrollment Report')
-  return user
+  const view = render(<SupervisorTotalReportsView activeTask={activeTask} />)
+  await screen.findAllByText(activeTask === 'generate-total-report'
+    ? 'Generate Total Performance & Enrollment Report'
+    : activeTask === 'dispatch-reports'
+      ? 'Dispatch Reports'
+      : activeTask === 'overview'
+        ? 'Leadership Overview'
+        : 'Supervisor Oversight & Total Report Center')
+  return { user, ...view }
 }
 
 describe('Supervisor total reports', () => {
@@ -93,14 +109,17 @@ describe('Supervisor total reports', () => {
     vi.clearAllMocks()
   })
 
-  it('generates scoped totals and displays a placeholder when the active Supervisor has no signature', async () => {
-    const user = await renderWithOptions()
+  it('loads live regional KPIs and switches to the selected report view', async () => {
+    const { user, rerender } = await renderWithOptions()
+    expect(screen.getByText('120')).toBeTruthy()
+    expect(screen.getByText('84.0%')).toBeTruthy()
+    rerender(<SupervisorTotalReportsView activeTask="generate-total-report" />)
+    await screen.findByText('Generate Total Performance & Enrollment Report')
     axios.post.mockResolvedValueOnce({ data: generatedReport })
 
     await user.click(screen.getByRole('button', { name: 'Generate Total Report' }))
 
-    expect(await screen.findByText('ENESSE Secondary')).toBeTruthy()
-    expect(screen.getByText('Signature not uploaded')).toBeTruthy()
+    expect((await screen.findAllByText('ENESSE Secondary')).length).toBeGreaterThan(0)
     expect(axios.post).toHaveBeenCalledWith(
       '/api/supervisor/reports/total',
       expect.objectContaining({
@@ -111,14 +130,24 @@ describe('Supervisor total reports', () => {
       }),
       expect.any(Object),
     )
+    rerender(<SupervisorTotalReportsView activeTask="report-pdf" />)
     expect(screen.getByRole('button', { name: 'Download PDF Report' }).disabled).toBe(false)
+    expect((await screen.findAllByText(/Regional · Amhara · 2019 E\.C\./)).length).toBeGreaterThan(0)
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {})
+    await user.click(screen.getByRole('button', { name: 'Download PDF Report' }))
+    expect(printSpy).toHaveBeenCalledOnce()
+    printSpy.mockRestore()
+    rerender(<SupervisorTotalReportsView activeTask="total-reports" />)
+    expect(await screen.findAllByText('Subject Performance')).toBeTruthy()
+    expect(screen.getByText('Mathematics')).toBeTruthy()
   })
 
-  it('records recipient metadata against the selected report period', async () => {
-    const user = await renderWithOptions()
+  it('records the report snapshot and supports history details and PDF re-download', async () => {
+    const { user, rerender } = await renderWithOptions('generate-total-report')
     axios.post.mockResolvedValueOnce({ data: generatedReport })
     await user.click(screen.getByRole('button', { name: 'Generate Total Report' }))
-    await screen.findByText('ENESSE Secondary')
+    await screen.findAllByText('ENESSE Secondary')
+    rerender(<SupervisorTotalReportsView activeTask="dispatch-reports" />)
     axios.post.mockResolvedValueOnce({
       data: {
         message: 'Report dispatch was recorded in the audit log. External delivery is not configured.',
@@ -129,6 +158,9 @@ describe('Supervisor total reports', () => {
           recipientOrganization: 'Regional Education Bureau',
           recipientEmail: 'bilen@example.org',
           deliveryStatus: 'recorded',
+          region: 'Amhara',
+          academicYear: '2019 E.C.',
+          semester: 'Semester 1',
           createdAt: '2026-12-18T10:10:00.000Z',
         },
       },
@@ -137,7 +169,7 @@ describe('Supervisor total reports', () => {
     await user.type(screen.getByLabelText('Recipient name'), 'Bilen Tadesse')
     await user.type(screen.getByLabelText('Recipient organization'), 'Regional Education Bureau')
     await user.type(screen.getByLabelText('Recipient email (optional)'), 'bilen@example.org')
-    await user.click(screen.getByRole('button', { name: 'Record Official Dispatch' }))
+    await user.click(screen.getByRole('button', { name: 'Send Report' }))
 
     await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(2))
     expect(axios.post).toHaveBeenLastCalledWith(
@@ -149,9 +181,25 @@ describe('Supervisor total reports', () => {
         recipientEmail: 'bilen@example.org',
         academicYear: '2019 E.C.',
         semester: 'Semester 1',
+        reportScope: expect.objectContaining({ region: 'Amhara' }),
+        reportSnapshot: expect.objectContaining({ totals: generatedReport.totals }),
       }),
       expect.any(Object),
     )
-    expect(await screen.findByText('Regional Education Office · Regional Education Bureau')).toBeTruthy()
+    expect(await screen.findByText(/Regional Education Bureau/)).toBeTruthy()
+
+    axios.get.mockResolvedValueOnce({
+      data: { dispatch: { ...options.recentDispatches[0], ...axios.post.mock.calls[1][1], id: 44, reportSnapshot: generatedReport } },
+    })
+    await user.click(screen.getByRole('button', { name: 'View Details' }))
+    expect(await screen.findByText(/Saved report snapshot:/)).toBeTruthy()
+    expect(axios.get).toHaveBeenLastCalledWith('/api/supervisor/reports/dispatches/44', expect.any(Object))
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {})
+    axios.get.mockResolvedValueOnce({
+      data: { dispatch: { id: 44, reportSnapshot: generatedReport } },
+    })
+    await user.click(screen.getByRole('button', { name: 'Re-download PDF' }))
+    await waitFor(() => expect(printSpy).toHaveBeenCalledOnce())
+    printSpy.mockRestore()
   })
 })

@@ -285,27 +285,27 @@ test('registering and accepting preserves transferred identity, saves the new gu
     'Debre Tabor',
     '01',
     '12',
-    '+251900000111',
-    '+251900000111',
+    '0900000111',
+    '0900000111',
   ])
   assert.deepEqual(state.newStudentValues.slice(21, 30), [
     'New ENESSE Guardian',
     'Aunt',
     'Aunt',
-    '+251911111111',
+    '0911111111',
     null,
     'Local Emergency Contact',
-    '+251933333333',
-    '+251911111111',
+    '0933333333',
+    '0911111111',
     'New ENESSE local address',
   ])
   assert.equal(state.newStudentValues[30], '/uploads/students/receiving-photo.png')
   assert.equal(state.newStudentValues[31], '/uploads/students/receiving-guardian.png')
   assert.deepEqual(state.studentRecordValues.slice(3, 8), [
-    '+251900000111',
+    '0900000111',
     'New ENESSE Guardian',
     'Aunt',
-    '+251911111111',
+    '0911111111',
     null,
   ])
   assert.equal(state.studentRecordValues[8], 'New ENESSE local address')

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import axios from 'axios'
 import { toast } from 'react-hot-toast'
 import { readSessionToken, updateSessionToken } from '../pages/LoginPage.jsx'
+import ResilientImage from './ResilientImage.jsx'
 import Button from './ui/Button.jsx'
 import Modal from './ui/Modal.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
@@ -203,7 +204,12 @@ export default function ProfileView({ open, onClose, onProfileUpdated }) {
             <div className="flex flex-col items-center gap-3 border-b border-slate-200 pb-4">
               <div className="grid h-24 w-24 place-items-center overflow-hidden rounded-full bg-primary-100 text-2xl font-bold text-primary-800 ring-4 ring-slate-100">
                 {photoPreview || profile.avatarPath
-                  ? <img src={photoPreview || profile.avatarPath} alt={`${profile.name} profile`} className="h-full w-full object-cover" />
+                  ? <ResilientImage
+                    src={photoPreview || profile.avatarPath}
+                    alt={`${profile.name} profile`}
+                    className="h-full w-full object-cover"
+                    fallback={<span>{profile.name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase() || '').join('') || 'U'}</span>}
+                  />
                   : profile.name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toUpperCase() || '').join('') || 'U'}
               </div>
               <label className="cursor-pointer rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
@@ -215,10 +221,11 @@ export default function ProfileView({ open, onClose, onProfileUpdated }) {
             <div className="flex flex-col gap-3 border-b border-slate-200 pb-4 sm:flex-row sm:items-center">
               <div className="grid h-20 w-40 shrink-0 place-items-center overflow-hidden rounded-md border border-slate-200 bg-slate-50 p-2">
                 {signaturePreview || profile.signatureUrl
-                  ? <img
+                  ? <ResilientImage
                     src={signaturePreview || profile.signatureUrl}
                     alt={t('Your signature')}
                     className="max-h-full max-w-full object-contain"
+                    fallback={<span className="text-sm italic text-slate-400">{t('No signature uploaded')}</span>}
                   />
                   : <span className="text-sm italic text-slate-400">{t('No signature uploaded')}</span>}
               </div>

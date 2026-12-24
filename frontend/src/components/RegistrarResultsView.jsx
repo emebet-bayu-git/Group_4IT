@@ -40,9 +40,17 @@ function getSectionDisplayName(gradeLevel, sectionName, t) {
 }
 
 function normalizeAcademicYear(value) {
-  return String(value ?? '').trim().toLowerCase()
-    .replace(/\s+/g, '')
-    .replace(/[-\u2010-\u2015]/g, '/')
+  const text = String(value ?? '').trim()
+  const year = /^(\d{4})/.exec(text)
+  return year ? year[1] : text.toLowerCase().replace(/\s+/g, '')
+}
+
+function normalizeGradeLabel(value) {
+  return String(value ?? '').trim().replace(/^grade\s*/i, '').replace(/\s+/g, '')
+}
+
+function normalizeSectionLabel(value) {
+  return String(value ?? '').trim().replace(/^section\s*/i, '').replace(/\s+/g, '').toUpperCase()
 }
 
 export default function RegistrarResultsView({ reportCardsMode = false }) {
@@ -141,6 +149,32 @@ export default function RegistrarResultsView({ reportCardsMode = false }) {
       const available = Array.isArray(data?.submissions) ? data.submissions : []
       setSubmissions(available)
       setAcademicYears(Array.isArray(data?.academicYears) ? data.academicYears : [])
+      if (!reportCardsMode && data?.period) {
+        const activeYear = String(data.period.academicYear || '')
+        const activeTermId = String(data.period.termId || '')
+        const activeYearSubmissions = available.filter((submission) => (
+          normalizeAcademicYear(submission.academicYear) === normalizeAcademicYear(activeYear)
+        ))
+        const activeTermSubmissions = activeYearSubmissions.filter((submission) => (
+          !activeTermId || String(submission.termId) === activeTermId
+        ))
+        const gradeSubmission = activeTermSubmissions.find((submission) => (
+          normalizeGradeLabel(submission.gradeLevel) === '9'
+        ))
+        const sectionSubmission = gradeSubmission
+          ? activeTermSubmissions.find((submission) => (
+            String(submission.gradeLevel) === String(gradeSubmission.gradeLevel)
+            && normalizeSectionLabel(submission.sectionName) === 'A'
+          ))
+          : null
+        setSelectedStatus('all')
+        setSelectedYearId(activeYear)
+        setSelectedTermId(activeTermId)
+        setSelectedGrade(gradeSubmission?.gradeLevel || '')
+        setSelectedSectionId(sectionSubmission?.sectionId ? String(sectionSubmission.sectionId) : '')
+        setSelectedStudentId('')
+        setStudentSearch('')
+      }
       setSelectedId((current) => available.some((submission) => String(submission.id) === current)
         ? current
         : String(available[0]?.id || ''))

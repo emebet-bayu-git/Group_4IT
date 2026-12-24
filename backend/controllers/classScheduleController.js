@@ -1,6 +1,8 @@
 import { pool } from '../config/db.js'
 import { getSchoolId } from './academicVicePrincipalController.js'
 import { getActiveAcademicPeriod, normalizeSemesterNumber } from '../utils/activeAcademicPeriod.js'
+import { resolveTeacherIdentity } from '../utils/teacherIdentity.js'
+import { getActiveEnrolledSectionCounts } from '../utils/activeEnrolledSectionCounts.js'
 import { CLASS_SCHEDULE_SHIFTS } from '../../shared/classScheduleTime.js'
 import {
   buildClassScheduleViewerScope,
@@ -42,6 +44,7 @@ async function loadAcademicOptions(executor, schoolId, query = {}) {
   )
   const [termRows] = await executor.execute(
     `SELECT id, academic_year_id AS academicYearId, name,
+            start_date AS startDate, end_date AS endDate,
             is_active AS isActive, is_current AS isCurrent
      FROM academic_terms
      WHERE school_id = ?
@@ -86,10 +89,17 @@ async function loadAcademicOptions(executor, schoolId, query = {}) {
     terms: terms.map((candidate) => ({
       id: Number(candidate.id),
       name: candidate.name,
+      startDate: candidate.startDate,
+      endDate: candidate.endDate,
       isActive: Boolean(candidate.isActive),
       isCurrent: Boolean(candidate.isCurrent),
     })),
-    term: { id: Number(term.id), name: term.name },
+    term: {
+      id: Number(term.id),
+      name: term.name,
+      startDate: term.startDate,
+      endDate: term.endDate,
+    },
     activeAcademicYearId: Number(activePeriod?.academicYearId ?? 0),
     activeTermId: Number(activePeriod?.termId ?? 0),
   }
@@ -111,7 +121,7 @@ async function loadEligibleSections(executor, schoolId, year, term) {
      ORDER BY section.grade_level, section.section_name, section.stream, section.id`,
     [schoolId, year.id, year.name]
   )
-  return selectClassScheduleSectionsForTerm(sections, term.id)
+  return selectClassScheduleSectionsForTerm(sections, term.id, term.startDate)
 }
 
 async function loadSectionAssignments(executor, schoolId, yearId, sectionId) {
@@ -124,7 +134,14 @@ async function loadSectionAssignments(executor, schoolId, yearId, sectionId) {
        ON subject.id = assignment.subject_id AND subject.school_id = assignment.school_id
      JOIN users teacher
        ON teacher.id = assignment.teacher_id AND teacher.school_id = assignment.school_id
-          AND teacher.role = 'Teacher' AND teacher.is_active = TRUE
+          AND teacher.is_active = TRUE
+          AND (teacher.role IN ('Teacher', 'Unit Leader')
+            OR teacher.previous_role = 'Teacher'
+            OR EXISTS (
+              SELECT 1 FROM user_roles assignedRole
+              WHERE assignedRole.user_id = teacher.id
+                AND assignedRole.role = 'Teacher' AND assignedRole.is_active = TRUE
+            ))
      WHERE assignment.school_id = ? AND assignment.academic_year_id = ?
        AND assignment.section_id = ? AND assignment.teacher_id IS NOT NULL
      ORDER BY subject.name, teacher.full_name`,
@@ -379,10 +396,10 @@ export async function copySemesterOneScheduleIfMissing(database, {
 export async function getClassScheduleOptions(req, res, next) {
   try {
     const schoolId = await getUserSchoolId(req)
-    const isVicePrincipal = req.user.role === 'Vice Principal'
-    const context = await loadAcademicOptions(pool, schoolId, isVicePrincipal ? {} : req.query)
-    if (isVicePrincipal) requireActiveBuilderPeriod(context)
-    const sections = ['Vice Principal', 'Principal'].includes(req.user.role)
+    const isBuilder = ['Vice Principal', 'Principal'].includes(req.user.role)
+    const context = await loadAcademicOptions(pool, schoolId, isBuilder ? {} : req.query)
+    if (isBuilder) requireActiveBuilderPeriod(context)
+    const sections = isBuilder
       ? await loadEligibleSections(pool, schoolId, context.year, context.term)
       : []
     const requestedSectionId = req.query.sectionId === undefined
@@ -396,11 +413,11 @@ export async function getClassScheduleOptions(req, res, next) {
       ? await loadSectionAssignments(pool, schoolId, context.year.id, section.id)
       : []
     return res.json({
-      academicYears: isVicePrincipal
+      academicYears: isBuilder
         ? context.academicYears.filter((year) => Number(year.id) === Number(context.year.id))
         : context.academicYears,
       selectedAcademicYearId: context.year.id,
-      terms: isVicePrincipal
+      terms: isBuilder
         ? context.terms.filter((term) => Number(term.id) === Number(context.term.id))
         : context.terms,
       selectedTermId: context.term.id,
@@ -562,6 +579,7 @@ export async function getClassScheduleApprovals(req, res, next) {
   try {
     const schoolId = await getUserSchoolId(req)
     const context = await loadAcademicOptions(pool, schoolId, req.query)
+    requireActiveBuilderPeriod(context)
     const [rows] = await pool.execute(
       `SELECT schedule.id AS scheduleId, schedule.shift, schedule.status,
               schedule.published_at AS publishedAt,
@@ -653,15 +671,11 @@ export async function updateClassScheduleStatus(req, res, next) {
       [scheduleId, schoolId]
     )
     if (!schedule) throw makeError('Schedule not found in your school.', 404)
-    if (status === 'Published' || req.user.role === 'Vice Principal') {
-      const activePeriod = await getActiveAcademicPeriod(connection, schoolId)
-      const isActiveSchedule = Number(schedule.academicYearId) === Number(activePeriod?.academicYearId)
-        && Number(schedule.termId) === Number(activePeriod?.termId)
-      if (!isActiveSchedule) {
-        throw makeError(req.user.role === 'Vice Principal'
-          ? 'Class schedules can only be managed for the active academic year and semester.'
-          : 'Only schedules for the active academic year and semester can be published.', 409)
-      }
+    const activePeriod = await getActiveAcademicPeriod(connection, schoolId)
+    const isActiveSchedule = Number(schedule.academicYearId) === Number(activePeriod?.academicYearId)
+      && Number(schedule.termId) === Number(activePeriod?.termId)
+    if (!isActiveSchedule) {
+      throw makeError('Class schedules can only be managed for the active academic year and semester.', 409)
     }
     if (status === 'Published') {
       const [[entryCount]] = await connection.execute(
@@ -710,6 +724,7 @@ export async function loadStudentSectionForAcademicYear(executor, userId, school
        AND section.school_id = student.school_id
      WHERE student.user_id = ? AND student.school_id = ?
        AND student.status = 'Active' AND student.section_id IS NOT NULL
+       AND section.is_active = TRUE
        AND (section.academic_year_id = ?
          OR (section.academic_year_id IS NULL AND section.academic_year_label = ?))
      ORDER BY student.id DESC
@@ -722,6 +737,15 @@ export async function loadStudentSectionForAcademicYear(executor, userId, school
 export async function getMyClassSchedule(req, res, next) {
   try {
     const schoolId = await getUserSchoolId(req)
+    const isTeacher = req.user.role === 'Teacher'
+      || (req.user.role === 'Unit Leader' && req.user.assignedRoles?.includes('Teacher'))
+    const isUnitLeader = req.user.role === 'Unit Leader'
+    const teacherIdentity = isTeacher
+      ? await resolveTeacherIdentity(pool, req.user.id, schoolId)
+      : null
+    if (isTeacher && !teacherIdentity) {
+      throw makeError('Your teacher account is not assigned to a school.', 403)
+    }
     const context = await loadAcademicOptions(pool, schoolId, req.query)
     const period = {
       academicYearId: context.year.id,
@@ -736,7 +760,7 @@ export async function getMyClassSchedule(req, res, next) {
         pool,
         req.user.id,
         schoolId,
-        { id: period.academicYearId, name: period.academicYear }
+        { id: period.academicYearId, name: period.academicYear, termId: period.termId }
       )
       if (!studentSection) {
         return res.json({
@@ -755,10 +779,20 @@ export async function getMyClassSchedule(req, res, next) {
       }
     }
 
-    const viewerScope = buildClassScheduleViewerScope(req.user.role, {
+    const viewerScope = buildClassScheduleViewerScope(isTeacher ? 'Teacher' : isUnitLeader ? 'Unit Leader' : req.user.role, {
       sectionId: section?.id,
       userId: req.user.id,
+      teacherId: teacherIdentity?.teacherId ?? req.user.id,
     })
+    const activeTeacherAssignmentSql = isTeacher
+      ? `AND EXISTS (
+           SELECT 1 FROM section_subject_teachers activeAssignment
+           WHERE activeAssignment.school_id = schedule.school_id
+             AND activeAssignment.academic_year_id = schedule.academic_year_id
+             AND activeAssignment.section_id = section.id
+             AND activeAssignment.teacher_id = entry.teacher_id
+         )`
+      : ''
     const [entries] = await pool.execute(
       `SELECT entry.id, schedule.id AS scheduleId,
               schedule.shift AS shift,
@@ -785,20 +819,42 @@ export async function getMyClassSchedule(req, res, next) {
        JOIN class_schedules schedule ON schedule.id = entry.schedule_id
          AND schedule.school_id = entry.school_id
        JOIN school_sections section ON section.id = entry.section_id
-         AND section.school_id = entry.school_id
+         AND section.school_id = entry.school_id AND section.is_active = TRUE
        JOIN school_subjects subject ON subject.id = entry.subject_id
          AND subject.school_id = entry.school_id
        JOIN users teacher ON teacher.id = entry.teacher_id
          AND teacher.school_id = entry.school_id
        JOIN academic_terms term ON term.id = schedule.academic_term_id
          AND term.school_id = schedule.school_id
+         AND term.academic_year_id = schedule.academic_year_id
        WHERE schedule.school_id = ? AND schedule.academic_year_id = ?
-         AND entry.academic_year_id = ? ${viewerScope.sql}
+         AND entry.academic_year_id = ?
+         AND entry.academic_term_id = schedule.academic_term_id
+         AND entry.section_id = schedule.section_id
+         AND (section.academic_year_id = ?
+           OR (section.academic_year_id IS NULL AND section.academic_year_label = ?))
+         ${viewerScope.sql}
+         ${activeTeacherAssignmentSql}
        ORDER BY FIELD(entry.day_of_week, 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'),
                 entry.period_number, section.grade_level, section.section_name`,
-      [period.termId, schoolId, period.academicYearId, period.academicYearId, ...viewerScope.parameters]
+      [period.termId, schoolId, period.academicYearId,
+        period.academicYearId, period.academicYearId,
+        period.academicYear, ...viewerScope.parameters]
     )
-    const periodEntries = selectPublishedScheduleEntriesForPeriod(entries, period.termId)
+    let periodEntries = selectPublishedScheduleEntriesForPeriod(
+      entries, period.termId, context.term.startDate
+    )
+    if (isTeacher) {
+      const activeSectionCounts = await getActiveEnrolledSectionCounts(
+        pool,
+        schoolId,
+        period,
+        periodEntries.map((entry) => Number(entry.sectionId))
+      )
+      periodEntries = periodEntries.filter((entry) => (
+        activeSectionCounts.get(Number(entry.sectionId)) > 0
+      ))
+    }
     const normalizedEntries = periodEntries.map(({
       scheduleId: _scheduleId,
       termId: _termId,

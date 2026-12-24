@@ -6,6 +6,7 @@ import { recordActivity } from '../utils/activityLog.js'
 import passwordResetMailer from '../utils/passwordResetMailer.js'
 import { getAssignedRoles, normalizeRole } from '../utils/effectiveRoles.js'
 import { hasActingPrincipalAuthority as checkActingPrincipalAuthority } from './resultApprovalController.js'
+import { existingPublicUploadPathSql } from '../utils/uploadedFileStorage.js'
 
 const rolePriority = ['Super Admin', 'School Admin', 'Principal', 'Vice Principal', 'Supervisor', 'Registrar', 'Unit Leader', 'Teacher', 'Student']
 
@@ -170,7 +171,8 @@ export async function login(req, res, next) {
   try {
     const [users] = await pool.execute(
       `SELECT id, full_name, password, role, school_id AS schoolId,
-              avatar_path, is_active, failed_login_attempts,
+              ${existingPublicUploadPathSql('users.avatar_path', 'uploads/staff-avatars')} AS avatar_path,
+              is_active, failed_login_attempts,
               locked_until, locked_until IS NOT NULL AND locked_until > NOW() AS is_locked,
               email = ? AS matched_by_email,
               EXISTS (

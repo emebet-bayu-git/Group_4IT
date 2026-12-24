@@ -1,15 +1,48 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import axios from 'axios'
 import { BookOpen, CalendarDays, GraduationCap, LoaderCircle, Pencil, Save, Trash2, Users, X } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import { toastApiError } from '../utils/toast.jsx'
 import { readSessionToken } from '../pages/LoginPage.jsx'
+import { useAcademicContext } from '../contexts/AcademicContext.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 import LeadershipResultsView from './LeadershipResultsView.jsx'
 import { formatAcademicPeriodEc, formatAcademicYearEc } from '../utils/academicYearFormat.js'
+import { normalizeAcademicYearName } from '../../../shared/ethiopianCalendar.js'
 
 const grades = ['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12']
 const streams = ['Natural Science', 'Social Science']
+const homeroomToastId = 'homeroom-assignment'
+const sectionPeriodError = 'Choose a section in the active academic year.'
+const sectionPeriodErrorToastId = 'active-academic-period-section'
+const normalizeAcademicYearLabel = (value) => {
+  const text = String(value ?? '').trim()
+  const ethiopianYear = /^(\d{4})\s*(?:e\.?\s*c\.?|ethiopian calendar)$/i.exec(text)
+  const comparable = ethiopianYear
+    ? `${ethiopianYear[1]}/${Number(ethiopianYear[1]) + 1}`
+    : text
+  return normalizeAcademicYearName(comparable)?.toLowerCase()
+    || comparable.toLowerCase().replace(/\s+/g, ' ')
+}
+export function filterSectionsForAcademicYear(sections, academicYearId, academicYear) {
+  return (Array.isArray(sections) ? sections : []).filter((section) => {
+    const sectionYearId = section.academicYearId
+    const hasYearId = sectionYearId !== null && sectionYearId !== undefined
+      && String(sectionYearId).trim() !== ''
+    const sectionYearLabel = String(section.academicYearLabel ?? '').trim()
+    const hasYearLabel = Boolean(sectionYearLabel)
+    if (hasYearId && Number(sectionYearId) !== Number(academicYearId)) return false
+    if (hasYearLabel
+      && normalizeAcademicYearLabel(sectionYearLabel) !== normalizeAcademicYearLabel(academicYear)) {
+      return false
+    }
+    return hasYearId || hasYearLabel
+  })
+}
+const normalizeGrade = (value) => {
+  const match = String(value || '').trim().toLowerCase().match(/^(?:grade\s*)?(\d+)$/)
+  return match ? grades.find((item) => item.endsWith(match[1])) || '' : ''
+}
 const departmentCategories = ['Natural', 'Social', 'Both']
 const requiresStream = (gradeLevel) => gradeLevel === 'Grade 11' || gradeLevel === 'Grade 12'
 const isValidWeeklyPeriodCount = (value) => {
@@ -58,10 +91,14 @@ export default function AcademicVicePrincipalWorkspace({
   onAuthorityLost,
 }) {
   const { t } = useTranslation()
+  const { period: activeAcademicPeriod } = useAcademicContext()
   const [workspace, setWorkspace] = useState(null)
+  const workspaceRequestRef = useRef(0)
   const [grade, setGrade] = useState(grades[0])
   const [sectionId, setSectionId] = useState('')
+  const [homeroomLookup, setHomeroomLookup] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   const [busy, setBusy] = useState('')
   const [workloadAcademicYearId, setWorkloadAcademicYearId] = useState('')
   const [workloadSemester, setWorkloadSemester] = useState('all')
@@ -88,6 +125,7 @@ export default function AcademicVicePrincipalWorkspace({
     termId = '',
     streamValue = '',
   ) => {
+    const requestId = ++workspaceRequestRef.current
     const requestStream = requiresStream(nextGrade)
       ? streamValue === 'Both' ? 'Both' : normalizeStream(streamValue) || normalizeStream(sectionStream) || streams[0]
       : 'General'
@@ -99,26 +137,38 @@ export default function AcademicVicePrincipalWorkspace({
       setSectionStream(requestStream)
     }
     setLoading(true)
+    setLoadError('')
+    const requestAcademicYearId = isWorkload
+      ? academicYearId
+      : activeAcademicPeriod?.academicYearId
+    const requestTermId = isWorkload
+      ? termId || 'all'
+      : activeAcademicPeriod?.semesterId
+    const params = {
+      ...(nextGrade ? { grade: nextGrade } : {}),
+      ...(nextSectionId ? { sectionId: nextSectionId } : {}),
+      ...(isSubjectAssignments && requestSectionName ? { section: requestSectionName } : {}),
+      ...(requestAcademicYearId ? { academicYearId: requestAcademicYearId } : {}),
+      ...(requestTermId ? { termId: requestTermId } : isWorkload ? { termId: 'all' } : {}),
+      ...(isSubjectRegister && (!requiresStream(nextGrade) || streams.includes(streamValue) || streamValue === 'Both')
+        ? { stream: requestStream }
+        : {}),
+      ...(!isSubjectRegister && includeAssignmentCurriculum
+        ? { includeCurriculum: 'true', stream: requestStream }
+        : {}),
+    }
+    if (import.meta.env.DEV) {
+      console.debug('Loading academic workspace with query params:', params)
+    }
     try {
       const { data } = await axios.get(
         isSubjectRegister ? `${curriculumApiBase}/curriculum` : '/api/vice-principal/academic-workspace',
         {
           ...authConfig(),
-          params: {
-            ...(nextGrade ? { grade: nextGrade } : {}),
-            ...(nextSectionId ? { sectionId: nextSectionId } : {}),
-            ...(isSubjectAssignments && requestSectionName ? { section: requestSectionName } : {}),
-            ...(isWorkload && academicYearId ? { academicYearId } : {}),
-            ...(isWorkload ? { termId: termId || 'all' } : {}),
-            ...(isSubjectRegister && (!requiresStream(nextGrade) || streams.includes(streamValue) || streamValue === 'Both')
-              ? { stream: requestStream }
-              : {}),
-            ...(!isSubjectRegister && includeAssignmentCurriculum
-              ? { includeCurriculum: 'true', stream: requestStream }
-              : {}),
-          },
+          params,
         },
       )
+      if (requestId !== workspaceRequestRef.current) return
       setWorkspace(data)
       if (isSubjectAssignments && requiresStream(nextGrade)) {
         setSectionStream(requestStream)
@@ -129,12 +179,16 @@ export default function AcademicVicePrincipalWorkspace({
       if (isWorkload && !workloadAcademicYearId && data.activeAcademicYearId) {
         setWorkloadAcademicYearId(String(data.activeAcademicYearId))
       }
-      const periodSections = data.sections.filter(
-        (section) => section.academicYearLabel === data.academicYear,
+      const periodSections = filterSectionsForAcademicYear(
+        data.sections,
+        data.academicYearId,
+        data.academicYear,
       )
       const sectionExists = periodSections.some((section) => String(section.id) === String(nextSectionId))
       if (!sectionExists && selectFirstSection) {
-        const gradeSections = periodSections.filter((section) => section.gradeLevel === nextGrade)
+        const gradeSections = periodSections.filter(
+          (section) => normalizeGrade(section.gradeLevel) === normalizeGrade(nextGrade),
+        )
         const firstSection = requiresStream(nextGrade)
           ? gradeSections.find((section) => normalizeStream(section.stream) === requestStream)
             || gradeSections.find((section) => isLegacySectionStream(section.stream))
@@ -147,15 +201,22 @@ export default function AcademicVicePrincipalWorkspace({
         }
       }
     } catch (error) {
+      if (requestId !== workspaceRequestRef.current) return
+      const message = error.response?.data?.message || 'Unable to load the academic director workspace.'
+      setWorkspace(null)
+      setSectionId('')
+      setLoadError(message)
       console.error('Unable to load the academic director workspace:', {
         status: error.response?.status,
         response: error.response?.data,
         message: error.message,
         code: error.code,
       })
-      toast.error(t(error.response?.data?.message || 'Unable to load the academic director workspace.'))
+      toast.error(t(message), {
+        id: message === sectionPeriodError ? sectionPeriodErrorToastId : `academic-workspace:${message}`,
+      })
     } finally {
-      setLoading(false)
+      if (requestId === workspaceRequestRef.current) setLoading(false)
     }
   }
 
@@ -168,7 +229,13 @@ export default function AcademicVicePrincipalWorkspace({
     }
     else if (isSubjectAssignments) load(grade, '', true, '', '', sectionStream)
     else load('', '')
-  }, [view, workloadAcademicYearId, workloadSemester])
+  }, [
+    view,
+    workloadAcademicYearId,
+    workloadSemester,
+    activeAcademicPeriod?.academicYearId,
+    activeAcademicPeriod?.semesterId,
+  ])
   useEffect(() => {
     if (isSubjectRegister) load(grade, '', false, '', '', curriculumStream)
   }, [isSubjectRegister, grade, curriculumStream, curriculumApiBase])
@@ -178,11 +245,48 @@ export default function AcademicVicePrincipalWorkspace({
       load(grade, sectionId, true, '', '', isSubjectAssignments ? selected?.stream || sectionStream : '')
     }
   }, [sectionId])
+  useEffect(() => {
+    const numericSectionId = Number(sectionId)
+    if (!isSubjectAssignments || !Number.isSafeInteger(numericSectionId) || numericSectionId < 1) {
+      setHomeroomLookup(null)
+      return undefined
+    }
 
-  const sections = (workspace?.sections || []).filter(
-    (section) => section.academicYearLabel === workspace?.academicYear,
+    const requestController = new AbortController()
+    const requestSectionId = String(numericSectionId)
+    setHomeroomLookup({ sectionId: requestSectionId, loading: true, homeroomTeacher: null, error: false })
+    axios.get(`/api/vice-principal/sections/${requestSectionId}/homeroom`, {
+      ...authConfig(),
+      signal: requestController.signal,
+    }).then(({ data }) => {
+      if (!requestController.signal.aborted) {
+        setHomeroomLookup({
+          sectionId: requestSectionId,
+          loading: false,
+          homeroomTeacher: data.homeroomTeacher || null,
+          error: false,
+        })
+      }
+    }).catch((error) => {
+      if (requestController.signal.aborted || axios.isCancel(error)) return
+      setHomeroomLookup({
+        sectionId: requestSectionId,
+        loading: false,
+        homeroomTeacher: null,
+        error: true,
+      })
+    })
+    return () => requestController.abort()
+  }, [isSubjectAssignments, sectionId])
+
+  const sections = filterSectionsForAcademicYear(
+    workspace?.sections,
+    workspace?.academicYearId,
+    workspace?.academicYear,
   )
-  const allGradeSections = sections.filter((section) => section.gradeLevel === grade)
+  const allGradeSections = sections.filter(
+    (section) => normalizeGrade(section.gradeLevel) === normalizeGrade(grade),
+  )
   const gradeSections = requiresStream(grade) && streams.includes(sectionStream)
     ? allGradeSections.filter((section) => (
       section.stream === sectionStream
@@ -192,12 +296,15 @@ export default function AcademicVicePrincipalWorkspace({
     ))
     : allGradeSections
   const selectedSection = sections.find((section) => String(section.id) === sectionId)
+  const currentHomeroomLookup = homeroomLookup?.sectionId === sectionId
+    ? homeroomLookup
+    : null
   const assignmentContextLabel = selectedSection
     ? `${t(selectedSection.gradeLevel)}${requiresStream(selectedSection.gradeLevel)
       ? ` · ${t(normalizeStream(selectedSection.stream) || normalizeStream(sectionStream) || streams[0])}`
       : ''} · ${t(selectedSection.sectionName)}`
     : `${t(grade)}${requiresStream(grade) ? ` · ${t(normalizeStream(sectionStream) || streams[0])}` : ''}`
-  const subjectSlots = workspace?.subjectSlots || []
+  const subjectSlots = selectedSection ? workspace?.subjectSlots || [] : []
   const sectionSubjectTeacherIds = new Set(
     subjectSlots.map((slot) => Number(slot.teacherId)).filter(Boolean),
   )
@@ -319,6 +426,8 @@ export default function AcademicVicePrincipalWorkspace({
     }
     const selected = sections.find((section) => String(section.id) === String(value))
     if (!selected) return
+    toast.dismiss(sectionPeriodErrorToastId)
+    toast.dismiss(homeroomToastId)
     setSectionId(value)
     setSectionStream(requiresStream(grade)
       ? normalizeStream(selected.stream) || normalizeStream(sectionStream) || streams[0]
@@ -374,12 +483,18 @@ export default function AcademicVicePrincipalWorkspace({
       if (data.sectionId && String(data.sectionId) !== sectionId) {
         setSectionId(String(data.sectionId))
       }
+      toast.dismiss(sectionPeriodErrorToastId)
       toast.success(t(teacherId ? 'Subject teacher assigned.' : 'Subject assignment removed.'))
       const assignedSectionId = String(data.sectionId || sectionId)
       setSectionStream(data.stream || sectionStream)
       await load(grade, assignedSectionId, true, '', '', data.stream || sectionStream)
     } catch (error) {
-      toastApiError(error, 'Unable to save the subject teacher assignment.', t)
+      const message = error.response?.data?.message
+      if (message === sectionPeriodError) {
+        toast.error(t(message), { id: sectionPeriodErrorToastId })
+      } else {
+        toastApiError(error, 'Unable to save the subject teacher assignment.', t)
+      }
     } finally {
       setBusy('')
     }
@@ -403,6 +518,7 @@ export default function AcademicVicePrincipalWorkspace({
         authConfig(),
       )
       setWeeklyPeriodDrafts((current) => ({ ...current, [slot.subjectId]: String(data.weeklyPeriods) }))
+      toast.dismiss(sectionPeriodErrorToastId)
       toast.success(t('Weekly periods saved.'))
       await load(grade, sectionId, true, '', '', sectionStream)
       setWeeklyPeriodDrafts((current) => {
@@ -411,7 +527,12 @@ export default function AcademicVicePrincipalWorkspace({
         return next
       })
     } catch (error) {
-      toastApiError(error, 'Unable to save weekly periods.', t)
+      const message = error.response?.data?.message
+      if (message === sectionPeriodError) {
+        toast.error(t(message), { id: sectionPeriodErrorToastId })
+      } else {
+        toastApiError(error, 'Unable to save weekly periods.', t)
+      }
     } finally {
       setBusy('')
     }
@@ -477,17 +598,72 @@ export default function AcademicVicePrincipalWorkspace({
   }
 
   const assignHomeroom = async (teacherId) => {
+    const targetSectionId = Number(sectionId)
+    const targetSection = sections.find((section) => Number(section.id) === targetSectionId)
+    const academicYearId = Number(workspace?.academicYearId)
+    const academicYear = String(workspace?.academicYear || '').trim()
+    const sectionMatchesYear = targetSection && (
+      targetSection.academicYearId !== null && targetSection.academicYearId !== undefined
+        ? Number(targetSection.academicYearId) === academicYearId
+        : targetSection.academicYearLabel === academicYear
+    )
+    const contextMatchesYear = !activeAcademicPeriod?.academicYearId
+      || Number(activeAcademicPeriod.academicYearId) === academicYearId
+    const contextMatchesSemester = !activeAcademicPeriod?.semesterId
+      || Number(activeAcademicPeriod.semesterId) === Number(workspace?.semesterId)
+    toast.dismiss(sectionPeriodErrorToastId)
+    toast.dismiss(homeroomToastId)
+    if (busy || loading
+      || !Number.isSafeInteger(targetSectionId) || targetSectionId < 1
+      || !Number.isSafeInteger(academicYearId) || academicYearId < 1
+      || !academicYear || !sectionMatchesYear
+      || !contextMatchesYear || !contextMatchesSemester) {
+      toast.error(t('Choose a section and active academic period before assigning a homeroom teacher.'), {
+        id: homeroomToastId,
+      })
+      return
+    }
+
+    workspaceRequestRef.current += 1
     setBusy('homeroom')
     try {
-      await axios.put(
-        `/api/vice-principal/sections/${sectionId}/homeroom`,
-        { teacherId: teacherId || null },
+      const { data } = await axios.put(
+        `/api/vice-principal/sections/${targetSectionId}/homeroom`,
+        {
+          teacherId: teacherId || null,
+          academicYearId,
+          academicYear,
+          semesterId: workspace.semesterId ?? null,
+          semester: workspace.semester ?? null,
+        },
         authConfig(),
       )
-      toast.success(t('Homeroom teacher assignment saved.'))
-      await load(grade, sectionId)
+      const homeroomTeacher = data.homeroomTeacher || null
+      setHomeroomLookup({
+        sectionId: String(targetSectionId),
+        loading: false,
+        homeroomTeacher,
+        error: false,
+      })
+      setWorkspace((current) => current && ({
+        ...current,
+        sections: (current.sections || []).map((section) => (
+          Number(section.id) === targetSectionId
+            ? {
+              ...section,
+              homeroomTeacherId: homeroomTeacher?.id ?? null,
+              homeroomTeacherName: homeroomTeacher?.name ?? null,
+            }
+            : section
+        )),
+      }))
+      toast.dismiss(sectionPeriodErrorToastId)
+      toast.success(t('Homeroom teacher assignment saved.'), { id: homeroomToastId })
     } catch (error) {
-      toast.error(t(error.response?.data?.message || 'Unable to save the homeroom teacher assignment.'))
+      const message = error.response?.data?.message || 'Unable to save the homeroom teacher assignment.'
+      toast.error(t(message), {
+        id: message === sectionPeriodError ? sectionPeriodErrorToastId : homeroomToastId,
+      })
     } finally {
       setBusy('')
     }
@@ -540,6 +716,10 @@ export default function AcademicVicePrincipalWorkspace({
         </div>
       </header>
 
+      {loadError && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+        {t(loadError)}
+      </p>}
+
       {loading && workspace && <p role="status" className="inline-flex items-center gap-2 text-sm font-medium text-primary-700">
         <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />{t('Refreshing…')}
       </p>}
@@ -550,6 +730,8 @@ export default function AcademicVicePrincipalWorkspace({
             <span className="mb-1.5 flex items-center gap-2"><GraduationCap className="h-4 w-4 text-primary-700" aria-hidden="true" />{t('Grade Level')}</span>
             <select value={grade} disabled={loading || isSubjectRegister && busy === 'curriculum'} onChange={(event) => {
               const nextGrade = event.target.value
+              toast.dismiss(sectionPeriodErrorToastId)
+              toast.dismiss(homeroomToastId)
               setGrade(nextGrade)
               if (isSubjectRegister) {
                 cancelCurriculumEdit()
@@ -602,12 +784,25 @@ export default function AcademicVicePrincipalWorkspace({
           {!isSubjectRegister && <label className="block text-sm font-semibold text-slate-700">
             <span className="mb-1.5 flex items-center gap-2"><Users className="h-4 w-4 text-primary-700" aria-hidden="true" />{t('Section')}</span>
             <select value={sectionId} disabled={loading} onChange={(event) => selectSection(event.target.value)} className={`${inputClass} h-12 rounded-xl transition focus:border-primary-500 focus:ring-4 focus:ring-primary-100 disabled:cursor-not-allowed disabled:bg-slate-50`}>
-              <option value="">{!gradeSections.length ? t('No allocated sections for this grade') : t('Select a section')}</option>
+              <option value="">
+                {loading
+                  ? t('Loading sections…')
+                  : loadError
+                    ? t('Sections unavailable')
+                    : !gradeSections.length
+                      ? t('No sections configured for this grade and academic period.')
+                      : t('Select a section')}
+              </option>
               {gradeSections.map((section) => <option key={section.id} value={section.id}>{t(section.sectionName)}</option>)}
             </select>
           </label>}
         </div>
       </div>}
+
+      {isSubjectAssignments && workspace && !loading && !loadError && !gradeSections.length
+        && <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+          {t('No sections configured for this grade and academic period.')}
+        </p>}
 
       {loading && !workspace
         ? <p role="status" className="rounded-lg border border-slate-200 bg-white p-5 text-sm text-slate-500">{t('Loading the academic director workspace…')}</p>
@@ -658,20 +853,28 @@ export default function AcademicVicePrincipalWorkspace({
                       </select>
                     </label>
                     <div className="flex min-h-[76px] items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
-                      <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${selectedSection.homeroomTeacherName ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-500'}`}>
+                      <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${(currentHomeroomLookup?.homeroomTeacher || selectedSection.homeroomTeacherName) ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-500'}`}>
                         <Users className="h-5 w-5" aria-hidden="true" />
                       </div>
                       <div className="min-w-0">
                         <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{t('Current homeroom teacher')}</p>
                         <p className="mt-1 truncate text-sm font-semibold text-slate-900">
-                          {busy === 'homeroom' ? t('Saving…') : selectedSection.homeroomTeacherName || t('No homeroom teacher assigned')}
+                          {busy === 'homeroom'
+                            ? t('Saving…')
+                            : currentHomeroomLookup?.loading
+                              ? t('Loading homeroom teacher…')
+                              : currentHomeroomLookup?.error
+                                ? t('Unable to load homeroom teacher.')
+                                : currentHomeroomLookup
+                                  ? currentHomeroomLookup.homeroomTeacher?.name || t('No homeroom teacher assigned')
+                                  : selectedSection.homeroomTeacherName || t('No homeroom teacher assigned')}
                         </p>
                       </div>
                     </div>
                   </div>
                 </article>}
 
-                {isSubjectAssignments && <article className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+                {isSubjectAssignments && selectedSection && <article className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                   <div className="flex flex-col gap-3 border-b border-slate-200 bg-slate-50/70 px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
                     <div className="flex items-center gap-3">
                       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary-50 text-primary-800">

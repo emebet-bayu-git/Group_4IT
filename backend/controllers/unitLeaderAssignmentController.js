@@ -4,22 +4,55 @@ import {
   getActiveSections,
   getSchoolId,
 } from './academicVicePrincipalController.js'
+import { normalizeAcademicYearName } from '../../shared/ethiopianCalendar.js'
 
 const validId = (value) => /^\d+$/.test(String(value)) && Number.isSafeInteger(Number(value)) && Number(value) > 0
+const gradeLevels = ['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12']
+const normalizeGrade = (value) => {
+  const match = String(value ?? '').trim().match(/^(?:grade\s*)?(\d+)$/i)
+  return match ? `Grade ${match[1]}` : String(value ?? '').trim()
+}
+const normalizeAcademicYearLabel = (value) => {
+  const text = String(value ?? '').trim()
+  const ethiopianYear = /^(\d{4})\s*(?:e\.?\s*c\.?|ethiopian calendar)$/i.exec(text)
+  const normalized = normalizeAcademicYearName(
+    ethiopianYear ? `${ethiopianYear[1]}/${Number(ethiopianYear[1]) + 1}` : text
+  )
+  return normalized?.toLowerCase() || text.toLowerCase().replace(/\s+/g, ' ')
+}
 
-async function getVicePrincipalContext(userId) {
-  const schoolId = await getSchoolId(userId)
+function matchesAcademicYear(section, period) {
+  if (!validId(period?.academicYearId)) return false
+  const sectionYearId = section.academicYearId ?? section.sectionAcademicYearId
+  const sectionYearLabel = section.academicYearLabel
+    ?? section.sectionAcademicYearLabel
+  if (sectionYearId !== null && sectionYearId !== undefined
+    && Number(sectionYearId) !== Number(period.academicYearId)) {
+    return false
+  }
+  if (sectionYearLabel && normalizeAcademicYearLabel(sectionYearLabel)
+    !== normalizeAcademicYearLabel(period.academicYear)) {
+    return false
+  }
+  return (sectionYearId !== null && sectionYearId !== undefined)
+    || Boolean(sectionYearLabel)
+}
+
+async function getAssignmentContext(user, gradeLevel = '') {
+  const schoolId = await getSchoolId(user.id, user.role)
   if (!validId(schoolId)) return null
   const period = await getActiveAcademicYear(pool, schoolId)
   const sections = period
-    ? await getActiveSections(pool, schoolId, period)
+    ? (await getActiveSections(pool, schoolId, period, gradeLevel))
+      .filter((section) => matchesAcademicYear(section, period))
     : []
   return { schoolId, period, sections }
 }
 
 async function getEligibleStaff(executor, schoolId) {
   const [staff] = await executor.execute(
-    `SELECT id, full_name AS name, role
+    `SELECT id, full_name AS name, role,
+            employee_id AS employeeId, phone, email
      FROM users
      WHERE school_id = ? AND is_active = TRUE
        AND (role IN ('Teacher', 'Unit Leader') OR previous_role = 'Teacher'
@@ -33,25 +66,45 @@ async function getEligibleStaff(executor, schoolId) {
   return staff
 }
 
-async function getAssignments(executor, schoolId) {
+async function getAssignments(executor, schoolId, academicYearId, gradeLevel = '') {
+  if (!validId(academicYearId)) return []
+  const gradeFilter = gradeLevel ? 'AND section.grade_level = ?' : ''
   const [assignments] = await executor.execute(
     `SELECT assignment.id, assignment.unit_leader_id AS unitLeaderId,
+            assignment.academic_year_id AS assignmentAcademicYearId,
+            assignmentYear.name AS assignmentAcademicYear,
             leader.full_name AS unitLeaderName, leader.role AS unitLeaderRole,
+            leader.employee_id AS employeeId, leader.phone, leader.email,
             assignment.section_id AS sectionId, section.grade_level AS gradeLevel,
             section.section_name AS sectionName, section.stream,
             section.is_active AS sectionIsActive,
-            section.academic_year_id AS academicYearId,
+            section.academic_year_id AS sectionAcademicYearId,
+            section.academic_year_label AS sectionAcademicYearLabel,
             section.academic_term_id AS termId
      FROM unit_leader_section_assignments assignment
      JOIN users leader ON leader.id = assignment.unit_leader_id
        AND leader.school_id = assignment.school_id
      JOIN school_sections section ON section.id = assignment.section_id
        AND section.school_id = assignment.school_id
-     WHERE assignment.school_id = ?
+     JOIN academic_years assignmentYear ON assignmentYear.id = assignment.academic_year_id
+       AND assignmentYear.school_id = assignment.school_id
+     WHERE assignment.school_id = ? AND assignment.academic_year_id = ?
+       AND (section.academic_year_id = assignmentYear.id OR (
+         section.academic_year_id IS NULL
+         AND (section.academic_year_label IS NULL
+           OR section.academic_year_label = assignmentYear.name)
+       ))
+       ${gradeFilter}
      ORDER BY section.grade_level, section.section_name, section.stream, leader.full_name`,
-    [schoolId]
+    gradeLevel ? [schoolId, academicYearId, gradeLevel] : [schoolId, academicYearId]
   )
-  return assignments
+  return assignments.filter((assignment) => matchesAcademicYear({
+    academicYearId: assignment.sectionAcademicYearId,
+    academicYearLabel: assignment.sectionAcademicYearLabel,
+  }, {
+    academicYearId: assignment.assignmentAcademicYearId,
+    academicYear: assignment.assignmentAcademicYear,
+  }))
 }
 
 function labelSection(section) {
@@ -62,7 +115,7 @@ function labelSection(section) {
     ...section,
     sectionName,
     id: Number(section.id),
-    gradeLevel: section.gradeLevel,
+    gradeLevel: normalizeGrade(section.gradeLevel),
   }
 }
 
@@ -134,35 +187,34 @@ async function restoreStaffRoleIfUnassigned(executor, unitLeaderId, schoolId) {
 
 export async function listUnitLeaderAssignments(req, res, next) {
   try {
-    const context = await getVicePrincipalContext(req.user.id)
-    if (!context) return res.status(403).json({ message: 'Your Vice Principal account is not assigned to a school.' })
+    const requestedGrade = req.query?.gradeLevel
+    if (typeof requestedGrade !== 'string' || !requestedGrade.trim()) {
+      return res.status(400).json({ message: 'Choose a grade level.' })
+    }
+    const gradeLevel = normalizeGrade(requestedGrade)
+    if (!gradeLevels.includes(gradeLevel)) {
+      return res.status(400).json({ message: 'Choose a valid grade level.' })
+    }
+    const context = await getAssignmentContext(req.user, gradeLevel)
+    if (!context) return res.status(403).json({ message: 'Your account is not assigned to a school.' })
 
     const [staff, existingAssignments] = await Promise.all([
       getEligibleStaff(pool, context.schoolId),
-      getAssignments(pool, context.schoolId),
+      getAssignments(pool, context.schoolId, context.period?.academicYearId, gradeLevel),
     ])
     const activeSectionIds = new Set(context.sections.map((section) => Number(section.id)))
-    const assignments = existingAssignments.map((assignment) => ({
-      ...assignment,
-      sectionIsActive: activeSectionIds.has(Number(assignment.sectionId)),
-    }))
+    const assignments = existingAssignments
+      .filter((assignment) => activeSectionIds.has(Number(assignment.sectionId)))
+      .map((assignment) => ({
+        ...assignment,
+        sectionIsActive: true,
+      }))
     const sectionsById = new Map(
       context.sections.map((section) => [
         Number(section.id),
         labelSection({ ...section, isActive: true }),
       ])
     )
-    for (const assignment of assignments) {
-      if (!sectionsById.has(Number(assignment.sectionId))) {
-        sectionsById.set(Number(assignment.sectionId), labelSection({
-          id: assignment.sectionId,
-          gradeLevel: assignment.gradeLevel,
-          sectionName: assignment.sectionName,
-          stream: assignment.stream,
-          isActive: false,
-        }))
-      }
-    }
 
     return res.json({
       staff,
@@ -189,8 +241,8 @@ export async function createUnitLeaderAssignment(req, res, next) {
 
   let connection
   try {
-    const context = await getVicePrincipalContext(req.user.id)
-    if (!context) return res.status(403).json({ message: 'Your Vice Principal account is not assigned to a school.' })
+    const context = await getAssignmentContext(req.user)
+    if (!context) return res.status(403).json({ message: 'Your account is not assigned to a school.' })
     if (!context.period) return res.status(409).json({ message: 'Configure an active academic year and term before assigning Unit Leaders.' })
     connection = await pool.getConnection()
     await connection.beginTransaction()
@@ -199,7 +251,8 @@ export async function createUnitLeaderAssignment(req, res, next) {
       await connection.rollback()
       return res.status(409).json({ message: 'Configure an active academic year and term before assigning Unit Leaders.' })
     }
-    const activeSections = await getActiveSections(connection, context.schoolId, period)
+    const activeSections = (await getActiveSections(connection, context.schoolId, period))
+      .filter((section) => matchesAcademicYear(section, period))
     const activeSectionIds = new Set(activeSections.map((section) => Number(section.id)))
     if (!activeSectionIds.has(Number(sectionId))) {
       await connection.rollback()
@@ -211,23 +264,23 @@ export async function createUnitLeaderAssignment(req, res, next) {
       return res.status(400).json({ message: 'Choose an active teacher or existing Unit Leader from your school.' })
     }
     const section = activeSections.find((item) => Number(item.id) === Number(sectionId))
-    if (!section || section.gradeLevel !== gradeLevel) {
+    if (!section || normalizeGrade(section.gradeLevel) !== normalizeGrade(gradeLevel)) {
       await connection.rollback()
       return res.status(400).json({ message: 'The selected section does not belong to the selected grade.' })
     }
     await promoteToUnitLeader(connection, staff)
     await connection.execute(
       `INSERT INTO unit_leader_section_assignments
-        (school_id, unit_leader_id, section_id, assigned_by)
-       VALUES (?, ?, ?, ?)`,
-      [context.schoolId, staff.id, Number(sectionId), req.user.id]
+        (school_id, academic_year_id, unit_leader_id, section_id, assigned_by)
+       VALUES (?, ?, ?, ?, ?)`,
+      [context.schoolId, period.academicYearId, staff.id, Number(sectionId), req.user.id]
     )
     await connection.commit()
     return res.status(201).json({ message: 'Unit Leader assigned to the section.' })
   } catch (error) {
     if (connection) await connection.rollback()
     if (error.code === 'ER_DUP_ENTRY') {
-      return res.status(409).json({ message: 'This Unit Leader is already assigned to the selected section.' })
+      return res.status(409).json({ message: 'This staff member is already assigned to the selected section.' })
     }
     return next(error)
   } finally {
@@ -246,19 +299,25 @@ export async function updateUnitLeaderAssignment(req, res, next) {
 
   let connection
   try {
-    const context = await getVicePrincipalContext(req.user.id)
-    if (!context) return res.status(403).json({ message: 'Your Vice Principal account is not assigned to a school.' })
+    const context = await getAssignmentContext(req.user)
+    if (!context) return res.status(403).json({ message: 'Your account is not assigned to a school.' })
+    if (!context.period) return res.status(409).json({ message: 'Configure an active academic year before updating Unit Leader assignments.' })
     connection = await pool.getConnection()
     await connection.beginTransaction()
     const period = await getActiveAcademicYear(connection, context.schoolId)
+    if (!period) {
+      await connection.rollback()
+      return res.status(409).json({ message: 'Configure an active academic year before updating Unit Leader assignments.' })
+    }
     const activeSections = period
-      ? await getActiveSections(connection, context.schoolId, period)
+      ? (await getActiveSections(connection, context.schoolId, period))
+        .filter((section) => matchesAcademicYear(section, period))
       : []
     const [[current]] = await connection.execute(
       `SELECT id, unit_leader_id AS unitLeaderId, section_id AS sectionId
        FROM unit_leader_section_assignments
-       WHERE id = ? AND school_id = ? LIMIT 1 FOR UPDATE`,
-      [id, context.schoolId]
+       WHERE id = ? AND school_id = ? AND academic_year_id = ? LIMIT 1 FOR UPDATE`,
+      [id, context.schoolId, period.academicYearId]
     )
     if (!current) {
       await connection.rollback()
@@ -273,7 +332,7 @@ export async function updateUnitLeaderAssignment(req, res, next) {
     const section = await validateSection(connection, Number(sectionId), context.schoolId, sameExistingSection)
     const activeSectionIds = new Set(activeSections.map((item) => Number(item.id)))
     if (!section || (!activeSectionIds.has(Number(sectionId)) && !sameExistingSection)
-      || section.gradeLevel !== gradeLevel) {
+      || normalizeGrade(section.gradeLevel) !== normalizeGrade(gradeLevel)) {
       await connection.rollback()
       return res.status(400).json({ message: 'Choose a section registered for the selected grade and active academic period.' })
     }
@@ -282,8 +341,8 @@ export async function updateUnitLeaderAssignment(req, res, next) {
     await connection.execute(
       `UPDATE unit_leader_section_assignments
        SET unit_leader_id = ?, section_id = ?, assigned_by = ?
-       WHERE id = ? AND school_id = ?`,
-      [staff.id, Number(sectionId), req.user.id, id, context.schoolId]
+       WHERE id = ? AND school_id = ? AND academic_year_id = ?`,
+      [staff.id, Number(sectionId), req.user.id, id, context.schoolId, period.academicYearId]
     )
     if (Number(current.unitLeaderId) !== Number(staff.id)) {
       await restoreStaffRoleIfUnassigned(connection, Number(current.unitLeaderId), context.schoolId)
@@ -293,7 +352,7 @@ export async function updateUnitLeaderAssignment(req, res, next) {
   } catch (error) {
     if (connection) await connection.rollback()
     if (error.code === 'ER_DUP_ENTRY') {
-      return res.status(409).json({ message: 'This Unit Leader is already assigned to the selected section.' })
+      return res.status(409).json({ message: 'This staff member is already assigned to the selected section.' })
     }
     return next(error)
   } finally {
@@ -305,15 +364,16 @@ export async function deleteUnitLeaderAssignment(req, res, next) {
   if (!validId(req.params.id)) return res.status(400).json({ message: 'Provide a valid assignment ID.' })
   let connection
   try {
-    const context = await getVicePrincipalContext(req.user.id)
-    if (!context) return res.status(403).json({ message: 'Your Vice Principal account is not assigned to a school.' })
+    const context = await getAssignmentContext(req.user)
+    if (!context) return res.status(403).json({ message: 'Your account is not assigned to a school.' })
+    if (!context.period) return res.status(409).json({ message: 'Configure an active academic year before removing Unit Leader assignments.' })
     connection = await pool.getConnection()
     await connection.beginTransaction()
     const [[assignment]] = await connection.execute(
       `SELECT unit_leader_id AS unitLeaderId
        FROM unit_leader_section_assignments
-       WHERE id = ? AND school_id = ? LIMIT 1 FOR UPDATE`,
-      [req.params.id, context.schoolId]
+       WHERE id = ? AND school_id = ? AND academic_year_id = ? LIMIT 1 FOR UPDATE`,
+      [req.params.id, context.schoolId, context.period.academicYearId]
     )
     if (!assignment) {
       await connection.rollback()
@@ -321,8 +381,8 @@ export async function deleteUnitLeaderAssignment(req, res, next) {
     }
     await connection.execute(
       `DELETE FROM unit_leader_section_assignments
-       WHERE id = ? AND school_id = ?`,
-      [req.params.id, context.schoolId]
+       WHERE id = ? AND school_id = ? AND academic_year_id = ?`,
+      [req.params.id, context.schoolId, context.period.academicYearId]
     )
     await restoreStaffRoleIfUnassigned(connection, Number(assignment.unitLeaderId), context.schoolId)
     await connection.commit()

@@ -6,20 +6,20 @@ import {
   getStaffAttendanceLocalClock,
 } from './staffAttendancePolicy.js'
 
-test('only designated administrators and Vice Principals can record staff roll-call', () => {
-  for (const role of ['Admin', 'School Admin', 'Vice Principal']) {
+test('only Unit Leaders can record teacher roll-call', () => {
+  for (const role of ['Unit Leader']) {
     assert.equal(canRecordStaffAttendance({ role }), true)
   }
-  for (const role of ['Principal', 'Teacher', 'Registrar']) {
+  for (const role of ['Admin', 'School Admin', 'Vice Principal', 'Principal', 'Teacher', 'Registrar']) {
     assert.equal(canRecordStaffAttendance({ role }), false)
   }
 })
 
-test('Principal can view reports but staff without leadership roles cannot', () => {
-  for (const role of ['Admin', 'School Admin', 'Vice Principal', 'Principal']) {
+test('only Unit Leaders can view teacher attendance reports', () => {
+  for (const role of ['Unit Leader']) {
     assert.equal(canViewStaffAttendanceReports({ role }), true)
   }
-  for (const role of ['Teacher', 'Registrar']) {
+  for (const role of ['Admin', 'School Admin', 'Vice Principal', 'Principal', 'Teacher', 'Registrar']) {
     assert.equal(canViewStaffAttendanceReports({ role }), false)
   }
 })

@@ -62,10 +62,12 @@ import {
 import {
   dispatchSupervisorTotalReport,
   generateSupervisorTotalReport,
+  getSupervisorReportDispatch,
   getSupervisorReportOptions,
 } from '../controllers/supervisorReportController.js'
 import {
   createAcademicSection,
+  getAcademicHomeroomTeacher,
   getAcademicVicePrincipalWorkspace,
   saveAcademicSectionStream,
   saveAcademicHomeroomTeacher,
@@ -95,6 +97,13 @@ import {
   getStaffAttendanceRoster,
   saveStaffDailyAttendance,
 } from '../controllers/staffAttendanceController.js'
+import {
+  getTeacherAttendanceOptions,
+  getTeacherAttendanceReports,
+  getTeacherAttendanceRoster,
+  saveTeacherAttendanceDraft,
+  submitTeacherAttendanceReport,
+} from '../controllers/teacherAttendanceController.js'
 import {
   getClassScheduleApprovals,
   getClassScheduleOptions,
@@ -144,21 +153,27 @@ router.get('/public/contact', getPublicContact)
 router.post('/public/contact-messages', createPublicContactMessage)
 router.get('/school-profile', getPublicSchoolProfile)
 router.get('/workspace-academic-period', authenticateUser, getWorkspaceAcademicPeriod)
-router.get('/attendance/options', authenticateUser, authorizeRoles('Teacher'), getAttendanceOptions)
-router.get('/attendance/roster', authenticateUser, authorizeRoles('Teacher'), getAttendanceRoster)
-router.put('/attendance/daily', authenticateUser, authorizeRoles('Teacher'), saveDailyAttendance)
-router.get('/attendance/reports/summary', authenticateUser, authorizeRoles('Teacher'), getAttendanceReportSummary)
-router.post('/attendance/reports', authenticateUser, authorizeRoles('Teacher'), submitAttendanceReport)
-router.get('/attendance/records', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), getAttendanceRecords)
-router.put('/attendance/records', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), updateAttendanceRecord)
-router.get('/attendance/reports/options', authenticateUser, authorizeRoles('Registrar', 'Unit Leader', 'Vice Principal', 'Admin', 'Principal', 'School Admin'), getAttendanceReportOptions)
-router.get('/attendance/reports', authenticateUser, authorizeRoles('Registrar', 'Unit Leader', 'Vice Principal', 'Admin', 'Principal', 'School Admin'), getSubmittedAttendanceReports)
-router.get('/staff-attendance/options', authenticateUser, authorizeRoles('Admin', 'School Admin', 'Vice Principal', 'Principal'), getStaffAttendanceOptions)
-router.get('/staff-attendance/roster', authenticateUser, authorizeRoles('Admin', 'School Admin', 'Vice Principal'), getStaffAttendanceRoster)
-router.put('/staff-attendance/daily', authenticateUser, authorizeRoles('Admin', 'School Admin', 'Vice Principal'), saveStaffDailyAttendance)
-router.get('/staff-attendance/reports', authenticateUser, authorizeRoles('Admin', 'School Admin', 'Vice Principal', 'Principal'), getStaffAttendanceReport)
-router.get('/class-schedules/my', authenticateUser, authorizeRoles('Teacher', 'Student'), getMyClassSchedule)
-router.get('/class-schedules/options', authenticateUser, authorizeRoles('Vice Principal', 'Principal', 'Teacher', 'Student'), getClassScheduleOptions)
+router.get('/attendance/options', authenticateUser, authorizeRoles('Unit Leader', 'Teacher'), getAttendanceOptions)
+router.get('/attendance/roster', authenticateUser, authorizeRoles('Unit Leader', 'Teacher'), getAttendanceRoster)
+router.put('/attendance/daily', authenticateUser, authorizeRoles('Unit Leader', 'Teacher'), saveDailyAttendance)
+router.get('/attendance/reports/summary', authenticateUser, authorizeRoles('Unit Leader'), getAttendanceReportSummary)
+router.post('/attendance/reports', authenticateUser, authorizeRoles('Unit Leader'), submitAttendanceReport)
+router.get('/attendance/records', authenticateUser, authorizeRoles('Unit Leader'), getAttendanceRecords)
+router.put('/attendance/records', authenticateUser, authorizeRoles('Unit Leader'), updateAttendanceRecord)
+router.get('/attendance/reports/options', authenticateUser, authorizeRoles('Unit Leader'), getAttendanceReportOptions)
+router.get('/attendance/reports', authenticateUser, authorizeRoles('Unit Leader'), getSubmittedAttendanceReports)
+router.get('/staff-attendance/options', authenticateUser, authorizeRoles('Unit Leader'), getStaffAttendanceOptions)
+router.get('/staff-attendance/roster', authenticateUser, authorizeRoles('Unit Leader'), getStaffAttendanceRoster)
+router.put('/staff-attendance/daily', authenticateUser, authorizeRoles('Unit Leader'), saveStaffDailyAttendance)
+router.get('/staff-attendance/reports', authenticateUser, authorizeRoles('Unit Leader'), getStaffAttendanceReport)
+router.get('/teacher-attendance/options', authenticateUser, authorizeRoles('Unit Leader', 'Teacher'), getTeacherAttendanceOptions)
+router.get('/teacher-attendance/roster', authenticateUser, authorizeRoles('Unit Leader', 'Teacher'), getTeacherAttendanceRoster)
+router.put('/teacher-attendance/daily', authenticateUser, authorizeRoles('Unit Leader', 'Teacher'), saveTeacherAttendanceDraft)
+router.post('/teacher-attendance/submit', authenticateUser, authorizeRoles('Unit Leader', 'Teacher'), submitTeacherAttendanceReport)
+router.get('/principal/teacher-attendance-reports', authenticateUser, authorizePrincipalOrActing, getTeacherAttendanceReports)
+router.get('/school-admin/teacher-attendance-reports', authenticateUser, authorizeRoles('School Admin'), getTeacherAttendanceReports)
+router.get('/class-schedules/my', authenticateUser, authorizeRoles('Teacher', 'Unit Leader', 'Student'), getMyClassSchedule)
+router.get('/class-schedules/options', authenticateUser, authorizeRoles('Vice Principal', 'Principal', 'Teacher', 'Unit Leader', 'Student'), getClassScheduleOptions)
 router.get('/class-schedules/section', authenticateUser, authorizeRoles('Vice Principal'), getManagedClassSchedule)
 router.put('/class-schedules/sections/:sectionId', authenticateUser, authorizeRoles('Vice Principal'), saveManagedClassSchedule)
 router.get('/class-schedules/approvals', authenticateUser, authorizePrincipalOrActing, getClassScheduleApprovals)
@@ -171,6 +186,7 @@ router.post('/vice-principal/sections', authenticateUser, authorizeRoles('Vice P
 router.put('/vice-principal/sections/:sectionId/stream', authenticateUser, authorizeRoles('Vice Principal'), saveAcademicSectionStream)
 router.put('/vice-principal/sections/:sectionId/subjects/:subjectId', authenticateUser, authorizeRoles('Vice Principal'), saveAcademicSubjectTeacher)
 router.put('/vice-principal/sections/:sectionId/subjects/:subjectId/weekly-periods', authenticateUser, authorizeRoles('Vice Principal'), saveAcademicSubjectWeeklyPeriods)
+router.get('/vice-principal/sections/:sectionId/homeroom', authenticateUser, authorizeRoles('Vice Principal', 'Principal', 'School Admin'), getAcademicHomeroomTeacher)
 router.put('/vice-principal/sections/:sectionId/homeroom', authenticateUser, authorizeRoles('Vice Principal'), saveAcademicHomeroomTeacher)
 router.get('/vice-principal/unit-leader-assignments', authenticateUser, authorizeRoles('Vice Principal'), listUnitLeaderAssignments)
 router.post('/vice-principal/unit-leader-assignments', authenticateUser, authorizeRoles('Vice Principal'), createUnitLeaderAssignment)
@@ -187,6 +203,7 @@ router.get('/principal/promotion-status', authenticateUser, authorizePrincipalOr
 router.get('/supervisor/reports/options', authenticateUser, authorizeRoles('Supervisor'), getSupervisorReportOptions)
 router.post('/supervisor/reports/total', authenticateUser, authorizeRoles('Supervisor'), generateSupervisorTotalReport)
 router.post('/supervisor/reports/dispatches', authenticateUser, authorizeRoles('Supervisor'), dispatchSupervisorTotalReport)
+router.get('/supervisor/reports/dispatches/:id', authenticateUser, authorizeRoles('Supervisor'), getSupervisorReportDispatch)
 router.get('/student/report-card', authenticateUser, authorizeRoles('Student'), getStudentApprovedReportCard)
 router.get('/student/academic-records', authenticateUser, authorizeRoles('Student'), getMyPermanentAcademicRecords)
 router.get('/registrar/transcripts/search', authenticateUser, authorizeRoles('Registrar'), searchRegistrarTranscriptStudents)
@@ -206,12 +223,16 @@ router.post('/registrar/assign-sections', authenticateUser, authorizeRoles('Regi
 router.post('/registrar/section-allocation/:studentId/transfer', authenticateUser, authorizeRoles('Registrar'), transferRegistrarStudent)
 router.post('/registrar/section-allocation/:studentId/unassign', authenticateUser, authorizeRoles('Registrar'), unassignRegistrarSection)
 router.post('/registrar/section-allocation/cleanup-premature', authenticateUser, authorizeRoles('Registrar'), cleanupPrematureGrade10Sections)
+router.get('/admin/unit-leader-assignments', authenticateUser, authorizeRoles('School Admin'), listUnitLeaderAssignments)
+router.post('/admin/unit-leader-assignments', authenticateUser, authorizeRoles('School Admin'), createUnitLeaderAssignment)
+router.put('/admin/unit-leader-assignments/:id', authenticateUser, authorizeRoles('School Admin'), updateUnitLeaderAssignment)
+router.delete('/admin/unit-leader-assignments/:id', authenticateUser, authorizeRoles('School Admin'), deleteUnitLeaderAssignment)
 router.get('/registrar/re-enrollment', authenticateUser, authorizeRoles('Registrar'), listRegistrarReEnrollment)
 router.post('/registrar/re-enrollment/:id/check-in', authenticateUser, authorizeRoles('Registrar'), checkInRegistrarStudent)
 router.get('/unit-leader/sections', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), listUnitLeaderSections)
 router.get('/unit-leader/sections/:id/results', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), getUnitLeaderSectionResults)
-router.post('/unit-leader/sections/:id/subjects/:assignmentId/return', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), returnUnitLeaderSubject)
-router.post('/unit-leader/sections/:id/submit', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), submitUnitLeaderSectionResults)
+router.post('/unit-leader/sections/:id/subjects/:assignmentId/return', authenticateUser, authorizeRoles('Unit Leader'), returnUnitLeaderSubject)
+router.post('/unit-leader/sections/:id/submit', authenticateUser, authorizeRoles('Unit Leader'), submitUnitLeaderSectionResults)
 router.get('/teacher/classes/:id/grades', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), getTeacherClassGrades)
 router.put('/teacher/classes/:id/grades', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), saveTeacherClassGrades)
 router.post('/teacher/classes/:id/submit', authenticateUser, authorizeRoles('Teacher', 'Unit Leader'), submitTeacherClassGrades)

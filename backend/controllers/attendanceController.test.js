@@ -6,12 +6,13 @@ import {
   getAttendanceRecords,
   getAttendanceReportOptions,
   getAttendanceReportSummary,
+  getAttendanceRoster,
   saveDailyAttendance,
   submitAttendanceReport,
   updateAttendanceRecord,
 } from './attendanceController.js'
 
-const user = { id: 42, role: 'Teacher', schoolId: 4 }
+const user = { id: 42, role: 'Unit Leader', schoolId: 4 }
 const year = { id: 10, name: '2019 E.C', startDate: '2026-09-01', endDate: '2027-06-30' }
 const term = { id: 21, name: 'Semester 1', academicYearId: 10, startDate: '2026-09-15', endDate: '2026-12-31' }
 const section = {
@@ -76,6 +77,7 @@ function periodQueryResult(query, overrides = {}) {
   }]]
   if (query.includes('FROM student_attendance') && query.includes('FOR UPDATE')) return [[{ id: 55 }]]
   if (query.includes('FROM students student')) return [roster]
+  if (query.includes('GROUP BY attendance.student_id, student.full_name')) return [[]]
   if (query.includes('FROM student_attendance') && query.includes('GROUP BY student_id')) {
     return [overrides.dailyRows || dailyRows]
   }
@@ -109,7 +111,7 @@ function expectAttendanceGrid(report) {
   })
 }
 
-test('attendance options include only the Teacher homeroom assignments for the selected school', async (t) => {
+test('attendance options include only assigned Unit Leader sections for the selected school', async (t) => {
   let sectionQuery
   t.mock.method(pool, 'execute', async (query, values) => {
     if (query.includes('SELECT id FROM schools')) return [[{ id: 4 }]]
@@ -128,8 +130,65 @@ test('attendance options include only the Teacher homeroom assignments for the s
   assert.equal(response.statusCode, 200)
   assert.deepEqual(response.body.sections.map((item) => item.id), [7])
   assert.match(sectionQuery.query, /section\.school_id = \?/)
+  assert.match(sectionQuery.query, /unit_leader_section_assignments/)
+  assert.match(sectionQuery.query, /assignment\.academic_year_id = \?/)
+  assert.match(sectionQuery.query, /assignment\.unit_leader_id = \?/)
+  assert.deepEqual(sectionQuery.values, [4, 10, '2019 E.C', user.id, 10])
+  assert.doesNotMatch(sectionQuery.query, /AND section\.academic_term_id/)
+})
+
+test('homeroom Teachers receive only their active homeroom in attendance options', async (t) => {
+  let sectionQuery
+  t.mock.method(pool, 'execute', async (query, values = []) => {
+    if (query.includes('SELECT id FROM schools')) return [[{ id: 4 }]]
+    if (query.includes('FROM academic_years WHERE school_id')) return [[year]]
+    if (query.includes('FROM academic_terms')) return [[{ ...term, isActive: true }]]
+    if (query.includes('FROM school_sections section')) {
+      sectionQuery = { query, values }
+      return [[section]]
+    }
+    assert.fail(`Unexpected homeroom attendance options query: ${query}`)
+  })
+
+  const response = createResponse()
+  await getAttendanceOptions({
+    user: { id: 42, role: 'Teacher', schoolId: 4, assignedRoles: ['Teacher'] },
+    query: {},
+  }, response, (error) => { throw error })
+
+  assert.equal(response.statusCode, 200)
+  assert.deepEqual(response.body.sections.map((item) => item.id), [7])
   assert.match(sectionQuery.query, /section\.homeroom_teacher_id = \?/)
-  assert.deepEqual(sectionQuery.values, [4, 10, '2019 E.C', 21, user.id])
+  assert.doesNotMatch(sectionQuery.query, /unit_leader_section_assignments/)
+  assert.deepEqual(sectionQuery.values, [4, 10, '2019 E.C', 42])
+  assert.doesNotMatch(sectionQuery.query, /AND section\.academic_term_id/)
+})
+
+test('homeroom Teachers can read attendance only for their own active homeroom section', async (t) => {
+  let sectionScopeQuery
+  t.mock.method(pool, 'execute', async (query, values = []) => {
+    const result = periodQueryResult(query)
+    if (result) {
+      if (query.includes('FROM school_sections section')) {
+        sectionScopeQuery = { query, values }
+      }
+      return result
+    }
+    if (query.includes('SELECT id FROM schools')) return [[{ id: 4 }]]
+    assert.fail(`Unexpected homeroom attendance roster query: ${query}`)
+  })
+
+  const response = createResponse()
+  await getAttendanceRoster({
+    user: { id: 42, role: 'Teacher', schoolId: 4, assignedRoles: ['Teacher'] },
+    query: { academicYearId: 10, termId: 21, sectionId: 7 },
+  }, response, (error) => { throw error })
+
+  assert.equal(response.statusCode, 200)
+  assert.equal(response.body.section.id, 7)
+  assert.match(sectionScopeQuery.query, /section\.homeroom_teacher_id = \?/)
+  assert.deepEqual(sectionScopeQuery.values, [10, 7, 4, 10, '2019 E.C', 42])
+  assert.doesNotMatch(sectionScopeQuery.query, /section\.academic_term_id = \?/)
 })
 
 test('daily attendance saves every roster student with selected statuses and notes', async (t) => {
@@ -204,7 +263,9 @@ test('monthly and semester previews calculate status totals from saved attendanc
 
   const sectionLookup = queries.find(({ query }) => query.includes('FROM school_sections section'))
   assert.match(sectionLookup.query, /section\.school_id = \?/)
-  assert.match(sectionLookup.query, /section\.homeroom_teacher_id = \?/)
+  assert.match(sectionLookup.query, /unit_leader_section_assignments/)
+  assert.match(sectionLookup.query, /assignment\.academic_year_id = \?/)
+  assert.match(sectionLookup.query, /assignment\.unit_leader_id = \?/)
   assert.equal(queries.some(({ query }) => query.includes('student_attendance_semester_totals')), false)
 })
 
@@ -289,13 +350,13 @@ test('report submission rejects a period with no saved attendance days', async (
   assert.equal(connection.released, true)
 })
 
-test('attendance options reject Unit Leader oversight users', async (t) => {
+test('attendance options reject users without Unit Leader or Teacher roles', async (t) => {
   t.mock.method(pool, 'execute', async () => {
-    assert.fail('Non-Teacher attendance options must be rejected before school lookup.')
+    assert.fail('Unauthorized attendance options must be rejected before school lookup.')
   })
 
   const response = createResponse()
-  await getAttendanceOptions({ user: { ...user, role: 'Unit Leader' }, query: {} }, response, (error) => { throw error })
+  await getAttendanceOptions({ user: { ...user, role: 'Student' }, query: {} }, response, (error) => { throw error })
 
   assert.equal(response.statusCode, 403)
 })
@@ -321,7 +382,7 @@ test('Unit Leader report options identify only assigned sections as editable', a
   assert.equal(response.body.sections[0].canEditAttendance, 1)
   assert.match(sectionLookup.query, /unit_leader_section_assignments/)
   assert.match(sectionLookup.query, /assignment\.unit_leader_id = \?/)
-  assert.deepEqual(sectionLookup.values, [unitLeader.id, 4, 10, '2019 E.C', 21])
+  assert.deepEqual(sectionLookup.values, [unitLeader.id, 10, 4, 10, '2019 E.C', unitLeader.id, 10])
 })
 
 test('attendance detail records include date, month, student ID, and student status totals in assigned Unit Leader scope', async (t) => {
@@ -366,7 +427,7 @@ test('attendance detail records include date, month, student ID, and student sta
   assert.deepEqual(response.body.summary.students.map((student) => student.fullName), ['Ada Student', 'Ben Student'])
   const sectionLookup = queries.find(({ query }) => query.includes('FROM school_sections section'))
   assert.match(sectionLookup.query, /unit_leader_section_assignments/)
-  assert.deepEqual(sectionLookup.values, ['10', '7', 4, '10', '2019 E.C', '21', unitLeader.id])
+  assert.deepEqual(sectionLookup.values, ['10', '7', 4, '10', '2019 E.C', unitLeader.id, '10'])
 })
 
 test('attendance date columns contain only unique saved dates in chronological order', async (t) => {

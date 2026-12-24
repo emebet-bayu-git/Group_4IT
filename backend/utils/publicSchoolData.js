@@ -1,4 +1,5 @@
 import { pool } from '../config/db.js'
+import { existingPublicUploadPathSql } from './uploadedFileStorage.js'
 
 const publicSettingKeys = [
   'school_id',
@@ -36,7 +37,11 @@ const publicSettingKeys = [
 
 export async function getPublicSchoolData(executor = pool) {
   const [settings] = await executor.execute(
-    `SELECT setting_key AS settingKey, setting_value AS settingValue
+    `SELECT setting_key AS settingKey,
+            CASE WHEN setting_key IN ('logo_path', 'stamp_path')
+              THEN ${existingPublicUploadPathSql('setting_value', 'uploads/school-assets')}
+              ELSE setting_value
+            END AS settingValue
      FROM school_settings
      WHERE setting_key IN (${publicSettingKeys.map(() => '?').join(', ')})`,
     publicSettingKeys
@@ -48,7 +53,8 @@ export async function getPublicSchoolData(executor = pool) {
     : 1
   const [schools] = await executor.execute(
     `SELECT id AS school_id, name AS school_name, address, region, zone, wereda,
-            contact, contact_details, logo_path
+            contact, contact_details,
+            ${existingPublicUploadPathSql('schools.logo_path', 'uploads/school-assets')} AS logo_path
      FROM schools WHERE id = ? AND is_active = TRUE LIMIT 1`,
     [schoolId]
   )
@@ -69,7 +75,7 @@ export async function getPublicSchoolData(executor = pool) {
     wereda: school.wereda || profile.wereda || '',
     contact: school.contact || profile.contact || '',
     contact_details: school.contact_details || profile.contact_details || '',
-    logo_path: school.logo_path || profile.logo_path || '',
+    logo_path: school.logo_path || profile.logo_path || null,
   }
 }
 

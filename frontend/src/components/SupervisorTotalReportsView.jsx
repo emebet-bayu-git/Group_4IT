@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import axios from 'axios'
-import { BarChart3, Download, Mail, Send } from 'lucide-react'
+import { BarChart3, Download, LoaderCircle, Mail } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
@@ -30,7 +30,14 @@ function reportScopeLabel(scope, t) {
 
 export default function SupervisorTotalReportsView({ activeTask = 'overview' }) {
   const { t } = useTranslation()
-  const [options, setOptions] = useState({ schools: [], periods: [], supervisor: null, dispatchCount: 0, recentDispatches: [] })
+  const [options, setOptions] = useState({
+    schools: [],
+    periods: [],
+    supervisor: null,
+    overview: { managedSchools: 0, totalStudents: 0, overallPassRate: 0 },
+    dispatchCount: 0,
+    recentDispatches: [],
+  })
   const [loadingOptions, setLoadingOptions] = useState(true)
   const [reportingLevel, setReportingLevel] = useState('Regional')
   const [region, setRegion] = useState('')
@@ -47,9 +54,9 @@ export default function SupervisorTotalReportsView({ activeTask = 'overview' }) 
   const [targetWoreda, setTargetWoreda] = useState('')
   const [recipient, setRecipient] = useState(emptyDispatch)
   const [expandedSchoolId, setExpandedSchoolId] = useState(null)
-  const generateRef = useRef(null)
-  const printRef = useRef(null)
-  const dispatchRef = useRef(null)
+  const [expandedDispatchId, setExpandedDispatchId] = useState(null)
+  const [dispatchDetails, setDispatchDetails] = useState(null)
+  const [loadingDispatchId, setLoadingDispatchId] = useState(null)
 
   useEffect(() => {
     let active = true
@@ -57,8 +64,7 @@ export default function SupervisorTotalReportsView({ activeTask = 'overview' }) 
       .then(({ data }) => {
         if (!active) return
         setOptions(data)
-        const regions = [...new Set(data.schools.map((school) => school.region).filter(Boolean))]
-        setRegion(regions[0] || '')
+        setRegion(data.scope?.region || '')
         setAcademicYear(data.periods[0]?.academicYear || '')
         setSemester(data.periods[0]?.semester || '')
       })
@@ -68,17 +74,6 @@ export default function SupervisorTotalReportsView({ activeTask = 'overview' }) 
       .finally(() => { if (active) setLoadingOptions(false) })
     return () => { active = false }
   }, [t])
-
-  useEffect(() => {
-    const target = activeTask === 'generate-total-report'
-      ? generateRef.current
-      : activeTask === 'report-pdf'
-        ? printRef.current
-        : activeTask === 'dispatch-reports'
-          ? dispatchRef.current
-          : null
-    target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  }, [activeTask])
 
   const regions = useMemo(() => [...new Set(
     options.schools.map((school) => school.region).filter(Boolean)
@@ -144,6 +139,7 @@ export default function SupervisorTotalReportsView({ activeTask = 'overview' }) 
       setTargetZone(data.scope.zone || '')
       setTargetWoreda(data.scope.woreda || '')
       setExpandedSchoolId(null)
+      toast.success(t('Report generated successfully.'))
     } catch (error) {
       toast.error(t(error.response?.data?.message || 'Unable to generate the total report.'))
     } finally {
@@ -154,6 +150,7 @@ export default function SupervisorTotalReportsView({ activeTask = 'overview' }) 
   const downloadReport = () => {
     if (!report) return
     window.print()
+    toast.success(t('Use the print dialog to save this report as PDF.'))
   }
 
   const dispatchReport = async (event) => {
@@ -169,11 +166,13 @@ export default function SupervisorTotalReportsView({ activeTask = 'overview' }) 
         woreda: targetLevel === 'Woreda' ? selectedDispatchWoreda : '',
         academicYear: report.scope.academicYear,
         semester: report.scope.semester,
+        reportScope: report.scope,
+        reportSnapshot: report,
       }, authConfig())
       setOptions((current) => ({
         ...current,
         dispatchCount: Number(current.dispatchCount) + 1,
-        recentDispatches: [data.dispatch, ...current.recentDispatches].slice(0, 10),
+        recentDispatches: [data.dispatch, ...current.recentDispatches].slice(0, 100),
       }))
       setRecipient(emptyDispatch)
       toast.success(t(data.message))
@@ -184,27 +183,60 @@ export default function SupervisorTotalReportsView({ activeTask = 'overview' }) 
     }
   }
 
+  const loadDispatchDetails = async (item, shouldPrint = false) => {
+    if (loadingDispatchId) return
+    setLoadingDispatchId(item.id)
+    try {
+      const { data } = await axios.get(
+        `/api/supervisor/reports/dispatches/${item.id}`,
+        authConfig(),
+      )
+      setDispatchDetails(data.dispatch)
+      setExpandedDispatchId(item.id)
+      if (shouldPrint) {
+        setReport(data.dispatch.reportSnapshot)
+        window.setTimeout(() => {
+          window.print()
+          toast.success(t('Use the print dialog to save this report as PDF.'))
+        }, 0)
+      }
+    } catch (error) {
+      toast.error(t(error.response?.data?.message || 'Unable to load the dispatched report.'))
+    } finally {
+      setLoadingDispatchId(null)
+    }
+  }
+
   const scopeChanged = (setter) => (event) => {
     setter(event.target.value)
     setReport(null)
   }
 
   const summaryCards = [
-    { label: 'Total Managed Schools', value: summary?.schoolCount ?? '—' },
-    { label: 'Total Students (Regional)', value: summary?.enrollment?.toLocaleString() ?? '—' },
-    { label: 'Overall Pass Rate', value: percentage(combinedPassRate) },
-    { label: 'Dispatched Reports', value: `${options.dispatchCount} (${t('Recorded')})` },
+    { label: 'Total Managed Schools', value: Number(options.overview.managedSchools || 0).toLocaleString() },
+    { label: 'Total Students (Regional)', value: Number(options.overview.totalStudents || 0).toLocaleString() },
+    { label: 'Overall Pass Rate', value: percentage(Number(options.overview.overallPassRate || 0)) },
+    { label: 'Dispatched Reports', value: Number(options.dispatchCount || 0).toLocaleString() },
   ]
+  const activeTitle = {
+    overview: 'Leadership Overview',
+    'total-reports': 'Total Reports & Analytics',
+    'generate-total-report': 'Generate Total Report',
+    'report-pdf': 'PDF Export & Download',
+    'dispatch-reports': 'Dispatch Reports',
+  }[activeTask] || 'Supervisor Oversight & Total Report Center'
 
   return (
     <div className="space-y-5">
       <header>
-        <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">{t('Supervisor Oversight & Total Report Center')}</h1>
-        <p className="mt-1 text-sm text-slate-500">{t('Dashboard')} <span className="px-1">›</span> {t('Total Reports')}</p>
+        <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">{t(activeTitle)}</h1>
+        <p className="mt-1 text-sm text-slate-500">{t('Dashboard')} <span className="px-1">›</span> {t(activeTitle)}</p>
       </header>
 
-      {loadingOptions
-        ? <p role="status" className="rounded-lg border border-slate-200 bg-white p-5 text-sm text-slate-600">{t('Loading regional report options…')}</p>
+      {loadingOptions && activeTask !== 'overview' && <p role="status" className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-600"><LoaderCircle className="h-4 w-4 animate-spin" />{t('Loading regional report options…')}</p>}
+
+      {activeTask === 'overview' && (loadingOptions
+        ? <p role="status" className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white p-5 text-sm text-slate-600"><LoaderCircle className="h-4 w-4 animate-spin" />{t('Loading regional report options…')}</p>
         : <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           {summaryCards.map((card) => (
             <section key={card.label} className="rounded-lg border border-slate-200 bg-white p-4 shadow-panel">
@@ -212,10 +244,10 @@ export default function SupervisorTotalReportsView({ activeTask = 'overview' }) 
               <p className="mt-1 text-xl font-bold text-slate-900">{card.value}</p>
             </section>
           ))}
-        </div>}
+        </div>)}
 
-      <section ref={generateRef} className="scroll-mt-20 rounded-lg border border-slate-200 bg-white p-5 shadow-panel">
-        <h2 className="font-bold text-slate-900">{t('Generate Total Performance & Enrollment Report')}</h2>
+      {['generate-total-report', 'total-reports'].includes(activeTask) && <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-panel">
+        <h2 className="font-bold text-slate-900">{t(activeTask === 'total-reports' ? 'Total Reports & Analytics' : 'Generate Total Performance & Enrollment Report')}</h2>
         <form className="mt-4 space-y-4" onSubmit={generateReport}>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <label className="block text-xs font-semibold text-slate-700">
@@ -235,7 +267,7 @@ export default function SupervisorTotalReportsView({ activeTask = 'overview' }) 
                 setWoreda('')
                 setSchoolId('')
                 setReport(null)
-              }} className="mt-1.5 block h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900">
+              }} disabled={regions.length <= 1} className="mt-1.5 block h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900 disabled:bg-slate-100">
                 <option value="">{t('Choose a region')}</option>
                 {regions.map((item) => <option key={item} value={item}>{item}</option>)}
               </select>
@@ -287,19 +319,26 @@ export default function SupervisorTotalReportsView({ activeTask = 'overview' }) 
           </div>
           <div className="flex flex-wrap gap-2">
             <button type="submit" disabled={generating || loadingOptions || !region || !academicYear || !semester} className="inline-flex items-center gap-2 rounded-md bg-[#00AEEF] px-4 py-2 text-sm font-semibold text-white hover:bg-[#008CC2] disabled:cursor-not-allowed disabled:opacity-60">
-              <BarChart3 className="h-4 w-4" />{generating ? t('Generating…') : t('Generate Total Report')}
-            </button>
-            <button type="button" ref={printRef} onClick={downloadReport} disabled={!report} className="inline-flex items-center gap-2 rounded-md bg-[#0F2A5E] px-4 py-2 text-sm font-semibold text-white hover:bg-primary-800 disabled:cursor-not-allowed disabled:opacity-50">
-              <Download className="h-4 w-4" />{t('Download PDF Report')}
-            </button>
-            <button type="button" onClick={() => dispatchRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })} disabled={!report} className="inline-flex items-center gap-2 rounded-md bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50">
-              <Send className="h-4 w-4" />{t('Send Report')}
+              {generating ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <BarChart3 className="h-4 w-4" />}{generating ? t('Generating…') : t(activeTask === 'total-reports' ? 'Refresh Analytics' : 'Generate Total Report')}
             </button>
           </div>
+          {!options.periods.length && <p role="status" className="text-sm text-slate-500">{t('No academic periods are available in your assigned region.')}</p>}
         </form>
-      </section>
+      </section>}
 
-      <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.65fr)_minmax(300px,0.8fr)]">
+      {activeTask === 'total-reports' && report && <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {[
+          ['Managed schools', Number(summary.schoolCount).toLocaleString()],
+          ['Enrollment', Number(summary.enrollment).toLocaleString()],
+          ['Attendance rate', percentage(combinedAttendanceRate)],
+          ['Pass rate', percentage(combinedPassRate)],
+        ].map(([label, value]) => <section key={label} className="rounded-lg border border-slate-200 bg-white p-4 shadow-panel">
+          <p className="text-sm text-slate-600">{t(label)}</p>
+          <p className="mt-1 text-xl font-bold text-slate-900">{value}</p>
+        </section>)}
+      </div>}
+
+      {['total-reports', 'generate-total-report'].includes(activeTask) && <div className="grid items-start gap-5">
         <section className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-panel">
           <div className="border-b border-slate-200 p-5">
             <h2 className="font-bold text-slate-900">{t('Consolidated Regional Schools & Woreda Summary')}</h2>
@@ -308,9 +347,9 @@ export default function SupervisorTotalReportsView({ activeTask = 'overview' }) 
           {!report
             ? <p className="p-5 text-sm text-slate-500">{t('Generate a report to view enrollment, attendance, and pass/fail totals.')}</p>
             : <div className="overflow-x-auto">
-              <table className="w-full min-w-[820px] text-left text-xs">
+              <table className="w-full min-w-[1020px] text-left text-xs">
                 <thead className="bg-slate-50 text-slate-700">
-                  <tr>{['Zone', 'Woreda', 'School Name', 'Total Students', 'Active Teachers', 'Attendance Rate', 'Pass Rate', 'Status', 'Actions'].map((heading) => <th key={heading} className="px-3 py-3 font-semibold">{t(heading)}</th>)}</tr>
+                  <tr>{['Zone', 'Woreda', 'School Name', 'Total Students', 'Active Teachers', 'Attendance', 'Passing students', 'Failing students', 'Pass Rate', 'Status', 'Actions'].map((heading) => <th key={heading} className="px-3 py-3 font-semibold">{t(heading)}</th>)}</tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {report.schools.map((school) => {
@@ -330,17 +369,19 @@ export default function SupervisorTotalReportsView({ activeTask = 'overview' }) 
                         </td>
                         <td className="px-3 py-3">{Number(school.enrollment).toLocaleString()}</td>
                         <td className="px-3 py-3">{Number(school.activeTeachers).toLocaleString()}</td>
-                        <td className="px-3 py-3">{percentage(attendanceRate)}</td>
+                        <td className="px-3 py-3">{Number(school.presentRecords).toLocaleString()} / {Number(school.attendanceRecords).toLocaleString()} ({percentage(attendanceRate)})</td>
+                        <td className="px-3 py-3">{Number(school.passingStudents).toLocaleString()}</td>
+                        <td className="px-3 py-3">{Number(school.gradedStudents - school.passingStudents).toLocaleString()}</td>
                         <td className="px-3 py-3">{percentage(passRate)}</td>
                         <td className="px-3 py-3"><span className={`rounded-full px-2 py-1 font-semibold ${Number(school.gradedStudents) ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>{t(Number(school.gradedStudents) ? 'Verified' : 'No approved results')}</span></td>
                         <td className="px-3 py-3"><button type="button" aria-expanded={expanded} onClick={() => setExpandedSchoolId(expanded ? null : school.schoolId)} className="rounded border border-slate-300 px-2 py-1 font-semibold text-slate-700 hover:bg-slate-50">{t(expanded ? 'Hide Details' : 'View Details')}</button></td>
                       </tr>
-                      {expanded && <tr><td colSpan="9" className="bg-slate-50 px-4 py-3 text-slate-700">
+                      {expanded && <tr><td colSpan="11" className="bg-slate-50 px-4 py-3 text-slate-700">
                         {t('Enrollment')}: {Number(school.enrollment).toLocaleString()} · {t('Attendance records')}: {Number(school.attendanceRecords).toLocaleString()} · {t('Present')}: {Number(school.presentRecords).toLocaleString()} · {t('Passing students')}: {Number(school.passingStudents).toLocaleString()} · {t('Failing students')}: {Number(school.gradedStudents - school.passingStudents).toLocaleString()}
                       </td></tr>}
                     </React.Fragment>
                   })}
-                  {!report.schools.length && <tr><td colSpan="9" className="px-4 py-8 text-center text-sm text-slate-500">{t('No active schools match these filters.')}</td></tr>}
+                  {!report.schools.length && <tr><td colSpan="11" className="px-4 py-8 text-center text-sm text-slate-500">{t('No records found for this period.')}</td></tr>}
                 </tbody>
               </table>
             </div>}
@@ -349,80 +390,147 @@ export default function SupervisorTotalReportsView({ activeTask = 'overview' }) 
             <p><span className="text-slate-500">{t('Pass / Fail')}:</span> <strong>{summary.passingStudents.toLocaleString()} / {summary.failingStudents.toLocaleString()}</strong></p>
             <p><span className="text-slate-500">{t('Attendance')}:</span> <strong>{percentage(combinedAttendanceRate)}</strong></p>
           </div>}
-        </section>
-
-        <section ref={dispatchRef} className="scroll-mt-20 rounded-lg border border-slate-200 bg-white p-5 shadow-panel">
-          <h2 className="font-bold text-slate-900">{t('Official Dispatch & PDF Export Status')}</h2>
-          <div className="mt-4 rounded-md border border-slate-200 bg-slate-50 p-3">
-            <p className="text-sm font-semibold text-slate-900">{t('Export Preview & Signatory')}</p>
-            {report
-              ? <div className="mt-2 flex items-center justify-between gap-3">
-                <div className="text-xs text-slate-600">
-                  <p>{t('Active Supervisor Signature')}: {report.supervisor?.name || options.supervisor?.name || '—'}</p>
-                  <p className="mt-1">{report.supervisor?.signatureUrl ? t('Verified via My Profile') : t('Signature not uploaded')}</p>
-                </div>
-                {report.supervisor?.signatureUrl && <img src={report.supervisor.signatureUrl} alt={t('{name} digital signature', { name: report.supervisor.name })} className="h-10 max-w-24 object-contain" />}
+          {activeTask === 'total-reports' && report && <div className="border-t border-slate-200 p-5">
+            <h3 className="font-bold text-slate-900">{t('Subject Performance')}</h3>
+            {report.subjectPerformance?.length
+              ? <div className="mt-3 overflow-x-auto">
+                <table className="w-full min-w-[560px] text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-700">
+                    <tr>{['Subject', 'Graded students', 'Passing students', 'Failing students', 'Average score'].map((heading) => <th key={heading} className="px-3 py-2 font-semibold">{t(heading)}</th>)}</tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {report.subjectPerformance.map((subject) => <tr key={subject.subject}>
+                      <td className="px-3 py-2">{subject.subject}</td>
+                      <td className="px-3 py-2">{Number(subject.gradedStudents).toLocaleString()}</td>
+                      <td className="px-3 py-2">{Number(subject.passingStudents).toLocaleString()}</td>
+                      <td className="px-3 py-2">{(Number(subject.gradedStudents) - Number(subject.passingStudents)).toLocaleString()}</td>
+                      <td className="px-3 py-2">{subject.averageScore == null ? '—' : Number(subject.averageScore).toFixed(1)}</td>
+                    </tr>)}
+                  </tbody>
+                </table>
               </div>
-              : <p className="mt-2 text-xs text-slate-500">{t('Generate a report to preview its current signatory.')}</p>}
-            <p className="mt-2 text-xs text-slate-600">{t('Official school logos and stamps are loaded from School Admin settings.')}</p>
-          </div>
-
-          <form onSubmit={dispatchReport} className="mt-4 space-y-3">
-            <label className="block text-xs font-semibold text-slate-700">
-              {t('Dispatch recipient level')}
-              <select value={targetLevel} onChange={(event) => setTargetLevel(event.target.value)} disabled={!report} className="mt-1.5 block h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900 disabled:bg-slate-100">
-                {['Regional', 'Zone', 'Woreda'].map((level) => <option key={level} value={level}>{t(`${level} Education Office`)}</option>)}
-              </select>
-            </label>
-            {targetLevel !== 'Regional' && <label className="block text-xs font-semibold text-slate-700">
-              {t('Recipient zone')}
-              <select value={selectedDispatchZone} onChange={(event) => {
-                setTargetZone(event.target.value)
-                setTargetWoreda('')
-              }} required disabled={!dispatchZones.length} className="mt-1.5 block h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900 disabled:bg-slate-100">
-                {dispatchZones.map((item) => <option key={item} value={item}>{item}</option>)}
-              </select>
-            </label>}
-            {targetLevel === 'Woreda' && <label className="block text-xs font-semibold text-slate-700">
-              {t('Recipient woreda')}
-              <select value={selectedDispatchWoreda} onChange={(event) => {
-                setTargetWoreda(event.target.value)
-              }} required disabled={!dispatchWoredas.length} className="mt-1.5 block h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900 disabled:bg-slate-100">
-                {dispatchWoredas.map((item) => <option key={item} value={item}>{item}</option>)}
-              </select>
-            </label>}
-            <label className="block text-xs font-semibold text-slate-700">
-              {t('Recipient name')}
-              <input required maxLength="150" value={recipient.recipientName} onChange={(event) => setRecipient({ ...recipient, recipientName: event.target.value })} disabled={!report} className="mt-1.5 block h-10 w-full rounded-md border border-slate-300 px-3 text-sm font-normal text-slate-900 disabled:bg-slate-100" />
-            </label>
-            <label className="block text-xs font-semibold text-slate-700">
-              {t('Recipient organization')}
-              <input required maxLength="200" value={recipient.recipientOrganization} onChange={(event) => setRecipient({ ...recipient, recipientOrganization: event.target.value })} disabled={!report} className="mt-1.5 block h-10 w-full rounded-md border border-slate-300 px-3 text-sm font-normal text-slate-900 disabled:bg-slate-100" />
-            </label>
-            <label className="block text-xs font-semibold text-slate-700">
-              {t('Recipient email (optional)')}
-              <input type="email" maxLength="254" value={recipient.recipientEmail} onChange={(event) => setRecipient({ ...recipient, recipientEmail: event.target.value })} disabled={!report} className="mt-1.5 block h-10 w-full rounded-md border border-slate-300 px-3 text-sm font-normal text-slate-900 disabled:bg-slate-100" />
-            </label>
-            <p className="text-xs leading-5 text-slate-500">{t('Dispatches are recorded for audit. External email delivery is not configured.')}</p>
-            <button type="submit" disabled={!report || dispatching || (targetLevel !== 'Regional' && !selectedDispatchZone) || (targetLevel === 'Woreda' && !selectedDispatchWoreda)} className="inline-flex items-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">
-              <Mail className="h-4 w-4" />{dispatching ? t('Recording…') : t('Record Official Dispatch')}
-            </button>
-          </form>
-
-          <div className="mt-5 border-t border-slate-200 pt-4">
-            <h3 className="text-sm font-semibold text-slate-900">{t('Recent Dispatches')}</h3>
-            {options.recentDispatches.length
-              ? <ul className="mt-2 space-y-2">
-                {options.recentDispatches.map((item) => <li key={item.id} className="rounded-md border border-slate-200 p-2 text-xs">
-                  <p className="font-semibold text-slate-800">{t(`${item.targetLevel} Education Office`)} · {item.recipientOrganization}</p>
-                  <p className="mt-1 text-slate-500">{item.recipientName}{item.recipientEmail ? ` · ${item.recipientEmail}` : ''}</p>
-                  <p className="mt-1 text-slate-500">{t(item.deliveryStatus)} · {new Date(item.createdAt).toLocaleString()}</p>
-                </li>)}
-              </ul>
-              : <p className="mt-2 text-xs text-slate-500">{t('No reports have been dispatched yet.')}</p>}
-          </div>
+              : <p className="mt-2 text-sm text-slate-500">{t('No subject results found for this period.')}</p>}
+          </div>}
         </section>
-      </div>
+      </div>}
+
+      {activeTask === 'report-pdf' && <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-panel">
+        <h2 className="font-bold text-slate-900">{t('PDF Export & Download')}</h2>
+        <p className="mt-1 text-sm text-slate-600">{t('Generate a report first, then open the print dialog and save it as PDF.')}</p>
+        {report && <p className="mt-3 text-sm text-slate-700">{reportScopeLabel(report.scope, t)}</p>}
+        <button type="button" onClick={downloadReport} disabled={!report} className="mt-4 inline-flex items-center gap-2 rounded-md bg-[#0F2A5E] px-4 py-2 text-sm font-semibold text-white hover:bg-primary-800 disabled:cursor-not-allowed disabled:opacity-50">
+          <Download className="h-4 w-4" />{t('Download PDF Report')}
+        </button>
+        {!report && <p className="mt-3 text-sm text-slate-500">{t('No report generated yet. Visit Generate Total Report first.')}</p>}
+      </section>}
+
+      {activeTask === 'dispatch-reports' && <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-panel">
+        <h2 className="font-bold text-slate-900">{t('Dispatch Reports')}</h2>
+        <div className="mt-4 rounded-md border border-slate-200 bg-slate-50 p-3">
+          <p className="text-sm font-semibold text-slate-900">{t('Export Preview & Signatory')}</p>
+          {report
+            ? <div className="mt-2 flex items-center justify-between gap-3">
+              <div className="text-xs text-slate-600">
+                <p>{t('Active Supervisor Signature')}: {report.supervisor?.name || options.supervisor?.name || '—'}</p>
+                <p className="mt-1">{report.supervisor?.signatureUrl ? t('Verified via My Profile') : t('Signature not uploaded')}</p>
+              </div>
+              {report.supervisor?.signatureUrl && <img src={report.supervisor.signatureUrl} alt={t('{name} digital signature', { name: report.supervisor.name })} className="h-10 max-w-24 object-contain" />}
+            </div>
+            : <p className="mt-2 text-xs text-slate-500">{t('Generate a report to preview its current signatory.')}</p>}
+          <p className="mt-2 text-xs text-slate-600">{t('Official school logos and stamps are loaded from School Admin settings.')}</p>
+        </div>
+
+        <form onSubmit={dispatchReport} className="mt-4 grid gap-3 md:grid-cols-2">
+          <label className="block text-xs font-semibold text-slate-700">
+            {t('Dispatch recipient level')}
+            <select value={targetLevel} onChange={(event) => setTargetLevel(event.target.value)} disabled={!report} className="mt-1.5 block h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900 disabled:bg-slate-100">
+              {['Regional', 'Zone', 'Woreda'].map((level) => <option key={level} value={level}>{t(`${level} Education Office`)}</option>)}
+            </select>
+          </label>
+          {targetLevel !== 'Regional' && <label className="block text-xs font-semibold text-slate-700">
+            {t('Recipient zone')}
+            <select value={selectedDispatchZone} onChange={(event) => {
+              setTargetZone(event.target.value)
+              setTargetWoreda('')
+            }} required disabled={!dispatchZones.length} className="mt-1.5 block h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900 disabled:bg-slate-100">
+              {dispatchZones.map((item) => <option key={item} value={item}>{item}</option>)}
+            </select>
+          </label>}
+          {targetLevel === 'Woreda' && <label className="block text-xs font-semibold text-slate-700">
+            {t('Recipient woreda')}
+            <select value={selectedDispatchWoreda} onChange={(event) => setTargetWoreda(event.target.value)} required disabled={!dispatchWoredas.length} className="mt-1.5 block h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm font-normal text-slate-900 disabled:bg-slate-100">
+              {dispatchWoredas.map((item) => <option key={item} value={item}>{item}</option>)}
+            </select>
+          </label>}
+          <label className="block text-xs font-semibold text-slate-700">
+            {t('Recipient name')}
+            <input required maxLength="150" value={recipient.recipientName} onChange={(event) => setRecipient({ ...recipient, recipientName: event.target.value })} disabled={!report} className="mt-1.5 block h-10 w-full rounded-md border border-slate-300 px-3 text-sm font-normal text-slate-900 disabled:bg-slate-100" />
+          </label>
+          <label className="block text-xs font-semibold text-slate-700">
+            {t('Recipient organization')}
+            <input required maxLength="200" value={recipient.recipientOrganization} onChange={(event) => setRecipient({ ...recipient, recipientOrganization: event.target.value })} disabled={!report} className="mt-1.5 block h-10 w-full rounded-md border border-slate-300 px-3 text-sm font-normal text-slate-900 disabled:bg-slate-100" />
+          </label>
+          <label className="block text-xs font-semibold text-slate-700">
+            {t('Recipient email (optional)')}
+            <input type="email" maxLength="254" value={recipient.recipientEmail} onChange={(event) => setRecipient({ ...recipient, recipientEmail: event.target.value })} disabled={!report} className="mt-1.5 block h-10 w-full rounded-md border border-slate-300 px-3 text-sm font-normal text-slate-900 disabled:bg-slate-100" />
+          </label>
+          <div className="md:col-span-2">
+            <p className="text-xs leading-5 text-slate-500">{t('Dispatches are saved for audit. External email delivery is not configured.')}</p>
+            <button type="submit" disabled={!report || dispatching || (targetLevel !== 'Regional' && !selectedDispatchZone) || (targetLevel === 'Woreda' && !selectedDispatchWoreda)} className="mt-2 inline-flex items-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50">
+              {dispatching ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}{dispatching ? t('Sending…') : t('Send Report')}
+            </button>
+          </div>
+        </form>
+
+        <div className="mt-5 border-t border-slate-200 pt-4">
+          <h3 className="text-sm font-semibold text-slate-900">{t('Dispatched Reports History')}</h3>
+          {options.recentDispatches.length
+            ? <div className="mt-2 overflow-x-auto">
+              <table className="w-full min-w-[760px] text-left text-xs">
+                <thead className="bg-slate-50 text-slate-700">
+                  <tr>{['Recipient', 'Scope', 'Academic Period', 'Status', 'Sent', 'Actions'].map((heading) => <th key={heading} className="px-3 py-2 font-semibold">{t(heading)}</th>)}</tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {options.recentDispatches.map((item) => <React.Fragment key={item.id}>
+                    <tr>
+                      <td className="px-3 py-2">{item.recipientName}<br />{item.recipientOrganization}</td>
+                      <td className="px-3 py-2">{t(`${item.targetLevel} Education Office`)} · {[item.zone, item.woreda].filter(Boolean).join(' · ') || item.region}</td>
+                      <td className="px-3 py-2">{item.academicYear} · {t(item.semester)}</td>
+                      <td className="px-3 py-2">{t(item.deliveryStatus)}</td>
+                      <td className="px-3 py-2">{new Date(item.createdAt).toLocaleString()}</td>
+                      <td className="px-3 py-2">
+                        <div className="flex gap-2">
+                          <button type="button" onClick={() => {
+                            if (expandedDispatchId === item.id) {
+                              setExpandedDispatchId(null)
+                              return
+                            }
+                            loadDispatchDetails(item)
+                          }} disabled={loadingDispatchId === item.id} className="rounded border border-slate-300 px-2 py-1 font-semibold hover:bg-slate-50 disabled:opacity-50">
+                            {loadingDispatchId === item.id
+                              ? <LoaderCircle className="inline h-3 w-3 animate-spin" />
+                              : t(expandedDispatchId === item.id ? 'Hide Details' : 'View Details')}
+                          </button>
+                          <button type="button" onClick={() => loadDispatchDetails(item, true)} disabled={loadingDispatchId === item.id} className="rounded border border-slate-300 px-2 py-1 font-semibold hover:bg-slate-50 disabled:opacity-50">
+                            {loadingDispatchId === item.id
+                              ? <LoaderCircle className="inline h-3 w-3 animate-spin" />
+                              : t('Re-download PDF')}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                    {expandedDispatchId === item.id && dispatchDetails?.id === item.id && <tr>
+                      <td colSpan="6" className="bg-slate-50 px-3 py-3 text-slate-700">
+                        {t('Saved report snapshot')}: {Number(dispatchDetails.reportSnapshot.totals.schoolCount || 0).toLocaleString()} {t('schools')} · {Number(dispatchDetails.reportSnapshot.totals.enrollment || 0).toLocaleString()} {t('students')} · {t('Pass rate')}: {percentage(dispatchDetails.reportSnapshot.totals.passRate)}
+                      </td>
+                    </tr>}
+                  </React.Fragment>)}
+                </tbody>
+              </table>
+            </div>
+            : <p className="mt-2 text-sm text-slate-500">{t('No reports have been dispatched yet.')}</p>}
+        </div>
+      </section>}
 
       {report && <article className="supervisor-report-print">
         <header className="border-b-2 border-slate-800 pb-4">
@@ -444,7 +552,7 @@ export default function SupervisorTotalReportsView({ activeTask = 'overview' }) 
           <p>{t('Attendance rate')}: <strong>{percentage(combinedAttendanceRate)}</strong></p>
         </div>
         <table className="mt-5 w-full border-collapse text-xs">
-          <thead><tr>{['Zone', 'Woreda', 'School Name', 'Students', 'Teachers', 'Attendance', 'Pass', 'Fail', 'Official Stamp'].map((heading) => <th key={heading} className="border border-slate-400 px-2 py-2 text-left">{t(heading)}</th>)}</tr></thead>
+          <thead><tr>{['Zone', 'Woreda', 'School Name', 'Students', 'Teachers', 'Attendance', 'Pass', 'Fail', 'Pass Rate', 'Official Stamp'].map((heading) => <th key={heading} className="border border-slate-400 px-2 py-2 text-left">{t(heading)}</th>)}</tr></thead>
           <tbody>{report.schools.map((school) => (
             <tr key={school.schoolId}>
               <td className="border border-slate-300 px-2 py-2">{school.zone || '—'}</td>
@@ -452,12 +560,15 @@ export default function SupervisorTotalReportsView({ activeTask = 'overview' }) 
               <td className="border border-slate-300 px-2 py-2"><span className="flex items-center gap-2">{school.logoPath && <img src={school.logoPath} alt="" className="h-6 w-6 object-contain" />}{school.schoolName}</span></td>
               <td className="border border-slate-300 px-2 py-2">{Number(school.enrollment).toLocaleString()}</td>
               <td className="border border-slate-300 px-2 py-2">{Number(school.activeTeachers).toLocaleString()}</td>
-              <td className="border border-slate-300 px-2 py-2">{percentage(totalRate(Number(school.presentRecords), Number(school.attendanceRecords)))}</td>
+              <td className="border border-slate-300 px-2 py-2">{Number(school.presentRecords).toLocaleString()} / {Number(school.attendanceRecords).toLocaleString()} ({percentage(totalRate(Number(school.presentRecords), Number(school.attendanceRecords)))})</td>
               <td className="border border-slate-300 px-2 py-2">{Number(school.passingStudents).toLocaleString()}</td>
               <td className="border border-slate-300 px-2 py-2">{Number(school.gradedStudents - school.passingStudents).toLocaleString()}</td>
+              <td className="border border-slate-300 px-2 py-2">{percentage(totalRate(Number(school.passingStudents), Number(school.gradedStudents)))}</td>
               <td className="border border-slate-300 px-2 py-2 text-center">{school.stampPath ? <img src={school.stampPath} alt={t('Official school stamp')} className="mx-auto h-8 w-8 object-contain" /> : '—'}</td>
             </tr>
-          ))}</tbody>
+          ))}
+            {!report.schools.length && <tr><td colSpan="10" className="border border-slate-300 px-2 py-5 text-center">{t('No records found for this period.')}</td></tr>}
+          </tbody>
         </table>
         <footer className="mt-8 flex items-end justify-between gap-8 border-t border-slate-400 pt-4 text-xs">
           <div>

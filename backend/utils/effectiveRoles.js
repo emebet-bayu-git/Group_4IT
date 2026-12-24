@@ -14,7 +14,12 @@ export function getAssignedRolesFromRows(primaryRoleValue, previousRoleValue, ro
   const previousRole = normalizeRole(previousRoleValue)
   const roleNames = roleRows.map((row) => normalizeRole(typeof row === 'string' ? row : row?.role)).filter(Boolean)
   const hasAssignedLeadershipRole = roleNames.some((role) => role !== primaryRole && leadershipRoles.includes(role))
-  const suppressBaseStaffRole = hasAssignedLeadershipRole && ['Teacher', 'Registrar'].includes(primaryRole)
+  const hasUnitLeaderRole = primaryRole === 'Unit Leader' || roleNames.includes('Unit Leader')
+  const isTeacherUnitLeader = hasUnitLeaderRole
+    && (primaryRole === 'Teacher' || (primaryRole === 'Unit Leader' && previousRole === 'Teacher'))
+  const suppressBaseStaffRole = hasAssignedLeadershipRole
+    && ['Teacher', 'Registrar'].includes(primaryRole)
+    && !(primaryRole === 'Teacher' && hasUnitLeaderRole)
   const assignedRoles = new Set()
 
   if (primaryRole && !suppressBaseStaffRole) assignedRoles.add(primaryRole)
@@ -23,6 +28,7 @@ export function getAssignedRolesFromRows(primaryRoleValue, previousRoleValue, ro
     if (suppressBaseStaffRole && assignedRole === primaryRole) continue
     assignedRoles.add(assignedRole)
   }
+  if (isTeacherUnitLeader) assignedRoles.add('Teacher')
 
   return [...assignedRoles].sort((left, right) => rolePriority.indexOf(left) - rolePriority.indexOf(right))
 }

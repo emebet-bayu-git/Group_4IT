@@ -24,6 +24,10 @@ import {
 } from '../utils/reEnrollmentProgression.js'
 import { evaluateAnnualPromotion } from '../../shared/promotionRules.js'
 import { normalizeStudentBirthDetails } from '../../shared/studentAge.js'
+import {
+  isValidEthiopianMobilePhone,
+  normalizeEthiopianMobilePhone,
+} from '../../shared/ethiopianMobilePhone.js'
 import { parseFlexibleDate } from '../../shared/ethiopianCalendar.js'
 
 const studentGrades = ['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12']
@@ -1799,13 +1803,13 @@ export async function updateStudent(req, res, next) {
     const woreda = field('woreda', 'woreda')
     const kebele = field('kebele', 'kebele')
     const houseNo = field('houseNo', 'house_no')
-    const phoneNumber = field('phoneNumber', 'phone_number', existing.phone)
+    const phoneNumber = normalizeEthiopianMobilePhone(field('phoneNumber', 'phone_number', existing.phone))
     const guardianName = field('guardianName', 'guardian_name')
     const guardianRelation = field('guardianRelation', 'guardian_relation', existing.relationship)
-    const guardianPhone = field('guardianPhone', 'guardian_phone')
+    const guardianPhone = normalizeEthiopianMobilePhone(field('guardianPhone', 'guardian_phone'))
     const guardianEmail = field('guardianEmail', 'guardian_email')
     const emergencyContactName = field('emergencyContactName', 'emergency_contact_name')
-    const emergencyContactPhone = field('emergencyContactPhone', 'emergency_contact_phone', existing.emergency_contact)
+    const emergencyContactPhone = normalizeEthiopianMobilePhone(field('emergencyContactPhone', 'emergency_contact_phone', existing.emergency_contact))
     const academicYear = field('academicYear', 'academic_year')
     const registrationDateInput = typeof body.registrationDate === 'string'
       ? body.registrationDate.trim()
@@ -1824,9 +1828,12 @@ export async function updateStudent(req, res, next) {
       await cleanupUploadedPhotos()
       return res.status(400).json({ message: 'Complete all required student and guardian fields.' })
     }
+    if (![phoneNumber, guardianPhone, emergencyContactPhone].every(isValidEthiopianMobilePhone)) {
+      await cleanupUploadedPhotos()
+      return res.status(400).json({ message: 'Enter a valid Ethiopian mobile number: 10 digits starting with 09 or 07.' })
+    }
     if (fullName.length > 100 || previousSchool.length > 200 || houseNo.length > 40
       || [region, zone, woreda, kebele].some((value) => value.length > 100)
-      || [phoneNumber, guardianPhone, emergencyContactPhone].some((value) => value.length > 40 || value.replace(/\D/g, '').length < 7)
       || guardianName.length > 150 || guardianRelation.length > 50 || guardianEmail.length > 100
       || emergencyContactName.length > 150 || section.length > 30 || academicYear.length > 20
       || email.length > 100 || address.length > 1000) {
@@ -2039,16 +2046,17 @@ export async function registerStudent(req, res, next) {
   const birthDetails = normalizeStudentBirthDetails(values.dob, values.birthYear)
   const fullName = values.fullName || [values.firstName, values.lastName].filter(Boolean).join(' ')
   const grade = values.grade || values.className
-  const phoneNumber = values.phoneNumber || values.phone
+  const phoneNumber = normalizeEthiopianMobilePhone(values.phoneNumber || values.phone)
+  const guardianPhone = normalizeEthiopianMobilePhone(values.guardianPhone)
   const guardianRelation = values.guardianRelation || values.relationship
-  const emergencyContactPhone = values.emergencyContactPhone || values.emergencyContact
+  const emergencyContactPhone = normalizeEthiopianMobilePhone(values.emergencyContactPhone || values.emergencyContact)
   const registrationDateInput = values.registrationDate || new Date().toISOString().slice(0, 10)
   const registrationDateDetails = parseFlexibleDate(registrationDateInput)
   const registrationDate = registrationDateDetails.date
   const address = values.address || [values.region, values.zone, values.woreda, values.kebele, values.houseNo].filter(Boolean).join(', ')
   const requiredFields = [
     fullName, values.gender, phoneNumber, values.previousSchool,
-    values.guardianName, guardianRelation, values.guardianPhone,
+    values.guardianName, guardianRelation, guardianPhone,
     values.emergencyContactName, emergencyContactPhone,
     values.region, values.zone, values.woreda, values.kebele,
     grade, ...(req.user.role === 'Registrar' ? [] : [values.section]),
@@ -2057,6 +2065,10 @@ export async function registerStudent(req, res, next) {
   if (requiredFields.some((field) => !field)) {
     await cleanupUploadedPhotos()
     return res.status(400).json({ message: 'Complete all required student details.' })
+  }
+  if (![phoneNumber, guardianPhone, emergencyContactPhone].every(isValidEthiopianMobilePhone)) {
+    await cleanupUploadedPhotos()
+    return res.status(400).json({ message: 'Enter a valid Ethiopian mobile number: 10 digits starting with 09 or 07.' })
   }
   const maximumLengths = {
     email: 100, phoneNumber: 40, previousSchool: 200, guardianName: 150,
@@ -2069,10 +2081,9 @@ export async function registerStudent(req, res, next) {
     await cleanupUploadedPhotos()
     return res.status(400).json({ message: 'One or more student details exceed the allowed length.' })
   }
-  if (fullName.length > 100
-    || [phoneNumber, values.guardianPhone, emergencyContactPhone].some((phone) => phone.replace(/\D/g, '').length < 7)) {
+  if (fullName.length > 100) {
     await cleanupUploadedPhotos()
-    return res.status(400).json({ message: 'Enter a full name of at most 100 characters and valid contact numbers.' })
+    return res.status(400).json({ message: 'Enter a full name of at most 100 characters.' })
   }
   if ((values.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.email))
     || (values.guardianEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.guardianEmail))) {
@@ -2177,7 +2188,7 @@ export async function registerStudent(req, res, next) {
         values.guardianName,
         guardianRelation,
         guardianRelation,
-        values.guardianPhone,
+        guardianPhone,
         values.guardianEmail || null,
         values.emergencyContactName,
         emergencyContactPhone,
@@ -2205,7 +2216,7 @@ export async function registerStudent(req, res, next) {
         phoneNumber,
         values.guardianName,
         guardianRelation,
-        values.guardianPhone,
+        guardianPhone,
         values.guardianEmail || null,
         address,
         sectionName,
@@ -2686,6 +2697,7 @@ export async function getHomeImages(_req, res, next) {
 
 export async function getPublicSchoolProfile(_req, res, next) {
   try {
+    res.set('Cache-Control', 'no-store')
     res.json(await getPublicSchoolData())
   } catch (error) { next(error) }
 }

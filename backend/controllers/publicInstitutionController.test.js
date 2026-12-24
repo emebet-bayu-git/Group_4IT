@@ -122,6 +122,33 @@ test('public school settings replace generated migration names and include the A
   assert.equal(school.mission_am, 'ጥራት ያለው ትምህርት መስጠት።')
 })
 
+test('public school profile omits logo paths missing from uploaded-file storage', async (t) => {
+  t.mock.method(pool, 'execute', async (query, parameters = []) => {
+    if (query.includes('FROM school_settings')) {
+      assert.match(query, /FROM uploaded_files storedImage/)
+      return [[
+        { settingKey: 'school_id', settingValue: '4' },
+        { settingKey: 'logo_path', settingValue: null },
+      ]]
+    }
+    if (query.includes('FROM schools WHERE id = ?')) {
+      assert.match(query, /FROM uploaded_files storedImage/)
+      assert.deepEqual(parameters, [4])
+      return [[{
+        school_id: 4,
+        school_name: 'ENESSE',
+        logo_path: null,
+      }]]
+    }
+    assert.fail(`Unexpected public school profile query: ${query}`)
+  })
+
+  const school = await getPublicSchoolData()
+
+  assert.equal(school.school_name, 'ENESSE')
+  assert.equal(school.logo_path, null)
+})
+
 test('public about returns regional metadata and aggregate live counts without leadership or photos', async (t) => {
   t.mock.method(pool, 'execute', async (query, parameters = []) => {
     if (query.includes('FROM school_settings')) return [[

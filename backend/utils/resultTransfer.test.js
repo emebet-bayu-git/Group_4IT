@@ -62,6 +62,8 @@ test('validates transfer identity and receiving registration details without req
   assert.deepEqual(validateTransferStudentProfile(validProfile), {
     value: {
       ...validProfile,
+      phone: '0911111111',
+      emergencyContactPhone: '0922222222',
       birthYear: 2002,
       age: null,
       address: '',
@@ -73,6 +75,7 @@ test('validates transfer identity and receiving registration details without req
   })
   assert.equal(validateTransferStudentProfile({ ...validProfile, phone: '' }).value.phone, null)
   assert.match(validateTransferStudentProfile({ ...validProfile, phone: '123' }).error, /phone number/)
+  assert.match(validateTransferStudentProfile({ ...validProfile, phone: '123456789012345678901234' }).error, /phone number/)
   assert.match(validateTransferStudentProfile({ ...validProfile, dateOfBirth: '15/03/2010' }).value.dateOfBirth, /^\d{4}-\d{2}-\d{2}$/)
   assert.match(validateTransferStudentProfile({ ...validProfile, region: '' }).error, /address and emergency contact/)
 })
@@ -105,7 +108,9 @@ test('requires a valid receiving-school guardian and local address', () => {
     relationship: 'Aunt',
     address: 'ENESSE local address',
   }
-  assert.deepEqual(validateReceivingTransferGuardian(guardian), { value: guardian })
+  assert.deepEqual(validateReceivingTransferGuardian(guardian), {
+    value: { ...guardian, guardianPhone: '0911111111' },
+  })
   assert.match(validateReceivingTransferGuardian({ ...guardian, guardianName: '' }).error, /guardian name/)
   assert.match(validateReceivingTransferGuardian({ ...guardian, guardianPhone: '555' }).error, /phone number/)
   assert.match(validateReceivingTransferGuardian({ ...guardian, relationship: '' }).error, /relationship/)

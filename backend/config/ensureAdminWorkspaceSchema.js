@@ -63,6 +63,52 @@ async function ensureIndex(table, indexName, columns) {
   )
 }
 
+function verifiedPrincipalApprovalSql(submissionAlias) {
+  return `(
+    ${submissionAlias}.status IN ('approved_by_principal', 'published')
+    AND ${submissionAlias}.approved_by IS NOT NULL
+    AND ${submissionAlias}.approved_at IS NOT NULL
+    AND ${submissionAlias}.approved_by_role IN ('Principal', 'Vice Principal')
+    AND EXISTS (
+      SELECT 1 FROM section_result_approval_history approvalHistory
+      WHERE approvalHistory.submission_id = ${submissionAlias}.id
+        AND approvalHistory.school_id = ${submissionAlias}.school_id
+        AND approvalHistory.approved_by_user_id = ${submissionAlias}.approved_by
+        AND approvalHistory.approved_by_role = ${submissionAlias}.approved_by_role
+        AND approvalHistory.approved_at IS NOT NULL
+    )
+    AND EXISTS (
+      SELECT 1 FROM activity_logs approvalEvent
+      WHERE approvalEvent.action = 'result_approval.approved'
+        AND approvalEvent.module = 'evaluations'
+        AND approvalEvent.actor_id = ${submissionAlias}.approved_by
+        AND approvalEvent.actor_role = ${submissionAlias}.approved_by_role
+        AND CAST(JSON_UNQUOTE(JSON_EXTRACT(approvalEvent.details, '$.submissionId')) AS UNSIGNED)
+          = ${submissionAlias}.id
+        AND CAST(JSON_UNQUOTE(JSON_EXTRACT(approvalEvent.details, '$.schoolId')) AS UNSIGNED)
+          = ${submissionAlias}.school_id
+    )
+    AND (${submissionAlias}.status <> 'published' OR (
+      ${submissionAlias}.published_by IS NOT NULL
+      AND ${submissionAlias}.published_at IS NOT NULL
+      AND EXISTS (
+        SELECT 1 FROM permanent_academic_records archived
+        WHERE archived.source_submission_id = ${submissionAlias}.id
+          AND archived.school_id = ${submissionAlias}.school_id
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM permanent_academic_records archivedMismatch
+        WHERE archivedMismatch.source_submission_id = ${submissionAlias}.id
+          AND archivedMismatch.school_id = ${submissionAlias}.school_id
+          AND (archivedMismatch.approved_by IS NULL
+            OR archivedMismatch.approved_by <> ${submissionAlias}.approved_by
+            OR archivedMismatch.approved_by_role IS NULL
+            OR archivedMismatch.approved_by_role <> ${submissionAlias}.approved_by_role)
+      )
+    ))
+  )`
+}
+
 async function ensureSchoolScopedUniqueIndex(table, indexName, columns, legacyColumns) {
   const [indexes] = await pool.execute(
     `SELECT index_name AS indexName, non_unique AS nonUnique,
@@ -508,6 +554,7 @@ export async function ensureAdminWorkspaceSchema() {
     CONSTRAINT fk_supervisor_dispatch_sender FOREIGN KEY (sent_by_user_id)
       REFERENCES users(id) ON DELETE SET NULL
   ) ENGINE=InnoDB`)
+  await ensureColumn('supervisor_report_dispatches', 'report_snapshot', 'JSON NULL')
   await pool.query(`CREATE TABLE IF NOT EXISTS activity_logs (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     actor_id INT NULL,
@@ -966,17 +1013,81 @@ export async function ensureAdminWorkspaceSchema() {
   await pool.query(`CREATE TABLE IF NOT EXISTS unit_leader_section_assignments (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     school_id INT NOT NULL,
+    academic_year_id INT NOT NULL,
     unit_leader_id INT NOT NULL,
     section_id INT NOT NULL,
     assigned_by INT NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE KEY uq_unit_leader_section (school_id, unit_leader_id, section_id),
+    UNIQUE KEY uq_unit_leader_section (school_id, academic_year_id, unit_leader_id, section_id),
     INDEX idx_unit_leader_assignments_section (school_id, section_id),
+    INDEX idx_unit_leader_assignments_year_section (school_id, academic_year_id, section_id),
     CONSTRAINT fk_unit_leader_assignment_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+    CONSTRAINT fk_unit_leader_assignment_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
     CONSTRAINT fk_unit_leader_assignment_user FOREIGN KEY (unit_leader_id) REFERENCES users(id) ON DELETE CASCADE,
     CONSTRAINT fk_unit_leader_assignment_section FOREIGN KEY (section_id) REFERENCES school_sections(id) ON DELETE CASCADE,
     CONSTRAINT fk_unit_leader_assignment_actor FOREIGN KEY (assigned_by) REFERENCES users(id) ON DELETE SET NULL
   )`)
+  await ensureColumn('unit_leader_section_assignments', 'academic_year_id', 'INT NULL')
+  await pool.execute(
+    `UPDATE unit_leader_section_assignments assignment
+     JOIN school_sections section ON section.id = assignment.section_id
+       AND section.school_id = assignment.school_id
+     LEFT JOIN academic_years sectionYear ON sectionYear.id = section.academic_year_id
+       AND sectionYear.school_id = assignment.school_id
+     LEFT JOIN academic_years labeledYear ON labeledYear.school_id = assignment.school_id
+       AND labeledYear.name = section.academic_year_label
+     SET assignment.academic_year_id = COALESCE(
+       sectionYear.id,
+       labeledYear.id,
+       (SELECT fallbackYear.id
+        FROM academic_years fallbackYear
+        WHERE fallbackYear.school_id = assignment.school_id
+        ORDER BY fallbackYear.is_active DESC, fallbackYear.start_date DESC, fallbackYear.id DESC
+        LIMIT 1)
+     )
+     WHERE assignment.academic_year_id IS NULL`
+  )
+  const [unscopedUnitLeaderAssignments] = await pool.execute(
+    `SELECT id FROM unit_leader_section_assignments
+     WHERE academic_year_id IS NULL LIMIT 1`
+  )
+  if (unscopedUnitLeaderAssignments.length) {
+    throw new Error('Cannot assign an academic year to every Unit Leader assignment.')
+  }
+  await pool.query(
+    'ALTER TABLE unit_leader_section_assignments MODIFY COLUMN academic_year_id INT NOT NULL'
+  )
+  await ensureForeignKey(
+    'unit_leader_section_assignments',
+    'fk_unit_leader_assignment_year',
+    `ALTER TABLE unit_leader_section_assignments
+     ADD CONSTRAINT fk_unit_leader_assignment_year
+     FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE`
+  )
+  const [assignmentRelationshipMigration] = await pool.execute(
+    `SELECT 1 FROM schema_migrations
+     WHERE migration_key = 'unit_leader_assignment_academic_year_scope' LIMIT 1`
+  )
+  if (!assignmentRelationshipMigration.length) {
+    await ensureSchoolScopedUniqueIndex(
+      'unit_leader_section_assignments',
+      'uq_unit_leader_section',
+      ['school_id', 'academic_year_id', 'unit_leader_id', 'section_id'],
+      [
+        ['school_id', 'unit_leader_id', 'section_id'],
+        ['unit_leader_id', 'section_id'],
+      ]
+    )
+    await ensureIndex(
+      'unit_leader_section_assignments',
+      'idx_unit_leader_assignments_year_section',
+      ['school_id', 'academic_year_id', 'section_id']
+    )
+    await pool.execute(
+      `INSERT INTO schema_migrations (migration_key)
+       VALUES ('unit_leader_assignment_academic_year_scope')`
+    )
+  }
   const [unitLeaderAssignmentMigration] = await pool.execute(
     `SELECT 1 FROM schema_migrations
      WHERE migration_key = 'unit_leader_section_assignments_backfill' LIMIT 1`
@@ -984,17 +1095,41 @@ export async function ensureAdminWorkspaceSchema() {
   if (!unitLeaderAssignmentMigration.length) {
     await pool.execute(
       `INSERT IGNORE INTO unit_leader_section_assignments
-        (school_id, unit_leader_id, section_id)
-       SELECT DISTINCT section.school_id, leader.id, section.id
+        (school_id, academic_year_id, unit_leader_id, section_id)
+       SELECT DISTINCT section.school_id, assignmentYear.id, leader.id, section.id
        FROM school_sections section
+       JOIN academic_years assignmentYear ON assignmentYear.id = COALESCE(
+         (SELECT sectionYear.id FROM academic_years sectionYear
+          WHERE sectionYear.id = section.academic_year_id
+            AND sectionYear.school_id = section.school_id LIMIT 1),
+         (SELECT labeledYear.id FROM academic_years labeledYear
+          WHERE labeledYear.school_id = section.school_id
+            AND labeledYear.name = section.academic_year_label LIMIT 1),
+         (SELECT currentYear.id FROM academic_years currentYear
+          WHERE currentYear.school_id = section.school_id
+          ORDER BY currentYear.is_active DESC, currentYear.start_date DESC, currentYear.id DESC
+          LIMIT 1)
+       )
        JOIN users leader ON leader.id = section.homeroom_teacher_id
          AND leader.school_id = section.school_id
          AND leader.role = 'Unit Leader'
        UNION
-       SELECT DISTINCT section.school_id, leader.id, section.id
+       SELECT DISTINCT section.school_id, assignmentYear.id, leader.id, section.id
        FROM teacher_class_assignments assignment
        JOIN school_sections section ON section.id = assignment.section_id
          AND section.school_id = assignment.school_id
+       JOIN academic_years assignmentYear ON assignmentYear.id = COALESCE(
+         (SELECT sectionYear.id FROM academic_years sectionYear
+          WHERE sectionYear.id = section.academic_year_id
+            AND sectionYear.school_id = section.school_id LIMIT 1),
+         (SELECT labeledYear.id FROM academic_years labeledYear
+          WHERE labeledYear.school_id = section.school_id
+            AND labeledYear.name = section.academic_year_label LIMIT 1),
+         (SELECT currentYear.id FROM academic_years currentYear
+          WHERE currentYear.school_id = section.school_id
+          ORDER BY currentYear.is_active DESC, currentYear.start_date DESC, currentYear.id DESC
+          LIMIT 1)
+       )
        JOIN users leader ON leader.id = assignment.teacher_id
          AND leader.school_id = assignment.school_id
          AND leader.role = 'Unit Leader'`
@@ -1518,6 +1653,50 @@ export async function ensureAdminWorkspaceSchema() {
     CONSTRAINT fk_staff_attendance_term FOREIGN KEY (term_id) REFERENCES academic_terms(id) ON DELETE CASCADE,
     CONSTRAINT fk_staff_attendance_recorder FOREIGN KEY (recorded_by) REFERENCES users(id) ON DELETE RESTRICT
   ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
+  await pool.query(`CREATE TABLE IF NOT EXISTS teacher_attendance (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    school_id INT NOT NULL,
+    academic_year_id INT NOT NULL,
+    term_id INT NOT NULL,
+    attendance_date DATE NOT NULL,
+    section_id INT NOT NULL,
+    teacher_id INT NOT NULL,
+    recorded_by INT NOT NULL,
+    status ENUM('Present', 'Absent', 'Late', 'Excused/Permission') NOT NULL,
+    remarks VARCHAR(500) NULL,
+    submission_status ENUM('Draft', 'Submitted') NOT NULL DEFAULT 'Draft',
+    submitted_at TIMESTAMP NULL DEFAULT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_teacher_attendance_entry
+      (school_id, academic_year_id, term_id, attendance_date, section_id, teacher_id),
+    INDEX idx_teacher_attendance_report (school_id, attendance_date, section_id, submission_status),
+    CONSTRAINT fk_teacher_attendance_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+    CONSTRAINT fk_teacher_attendance_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
+    CONSTRAINT fk_teacher_attendance_term FOREIGN KEY (term_id) REFERENCES academic_terms(id) ON DELETE CASCADE,
+    CONSTRAINT fk_teacher_attendance_section FOREIGN KEY (section_id) REFERENCES school_sections(id) ON DELETE CASCADE,
+    CONSTRAINT fk_teacher_attendance_teacher FOREIGN KEY (teacher_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_teacher_attendance_recorder FOREIGN KEY (recorded_by) REFERENCES users(id) ON DELETE RESTRICT
+  ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
+  await pool.query(`CREATE TABLE IF NOT EXISTS teacher_attendance_submissions (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    school_id INT NOT NULL,
+    academic_year_id INT NOT NULL,
+    term_id INT NOT NULL,
+    attendance_date DATE NOT NULL,
+    section_id INT NOT NULL,
+    submitted_by INT NOT NULL,
+    snapshot_json JSON NOT NULL,
+    submitted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_teacher_attendance_submission
+      (school_id, academic_year_id, term_id, attendance_date, section_id),
+    INDEX idx_teacher_attendance_submissions (school_id, attendance_date, section_id),
+    CONSTRAINT fk_teacher_attendance_submission_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+    CONSTRAINT fk_teacher_attendance_submission_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
+    CONSTRAINT fk_teacher_attendance_submission_term FOREIGN KEY (term_id) REFERENCES academic_terms(id) ON DELETE CASCADE,
+    CONSTRAINT fk_teacher_attendance_submission_section FOREIGN KEY (section_id) REFERENCES school_sections(id) ON DELETE CASCADE,
+    CONSTRAINT fk_teacher_attendance_submission_submitter FOREIGN KEY (submitted_by) REFERENCES users(id) ON DELETE RESTRICT
+  ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
   await pool.query(`CREATE TABLE IF NOT EXISTS section_result_submissions (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     section_id INT NOT NULL,
@@ -1547,9 +1726,9 @@ export async function ensureAdminWorkspaceSchema() {
     school_id INT NOT NULL,
     academic_year_id INT NOT NULL,
     term_id INT NOT NULL,
-    status ENUM('DRAFT', 'SUBMITTED_TO_UNIT_LEADER', 'RETURNED_TO_TEACHER', 'SUBMITTED_TO_REGISTRAR') NOT NULL DEFAULT 'DRAFT',
+    status ENUM('DRAFT', 'SUBMITTED_TO_UNIT_LEADER', 'RETURNED_TO_TEACHER', 'FORWARDED_TO_REGISTRAR', 'SUBMITTED_TO_REGISTRAR', 'APPROVED', 'LOCKED') NOT NULL DEFAULT 'DRAFT',
     submitted_by INT NOT NULL,
-    submitted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    submitted_at TIMESTAMP NULL DEFAULT NULL,
     UNIQUE KEY uq_teacher_subject_submission_period (assignment_id, academic_year_id, term_id),
     INDEX idx_teacher_subject_submission_section (section_id, academic_year_id, term_id),
     CONSTRAINT fk_teacher_subject_submission_assignment FOREIGN KEY (assignment_id) REFERENCES teacher_class_assignments(id) ON DELETE CASCADE,
@@ -1559,9 +1738,10 @@ export async function ensureAdminWorkspaceSchema() {
     CONSTRAINT fk_teacher_subject_submission_term FOREIGN KEY (term_id) REFERENCES academic_terms(id) ON DELETE CASCADE,
     CONSTRAINT fk_teacher_subject_submission_teacher FOREIGN KEY (submitted_by) REFERENCES users(id) ON DELETE RESTRICT
   )`)
-  await pool.query("ALTER TABLE teacher_subject_result_submissions MODIFY status ENUM('submitted_to_homeroom', 'DRAFT', 'SUBMITTED_TO_UNIT_LEADER', 'RETURNED_TO_TEACHER', 'SUBMITTED_TO_REGISTRAR') NOT NULL DEFAULT 'DRAFT'")
+  await pool.query("ALTER TABLE teacher_subject_result_submissions MODIFY status ENUM('submitted_to_homeroom', 'DRAFT', 'SUBMITTED_TO_UNIT_LEADER', 'RETURNED_TO_TEACHER', 'FORWARDED_TO_REGISTRAR', 'SUBMITTED_TO_REGISTRAR', 'APPROVED', 'LOCKED') NOT NULL DEFAULT 'DRAFT'")
   await pool.query("UPDATE teacher_subject_result_submissions SET status = 'SUBMITTED_TO_UNIT_LEADER' WHERE status = 'submitted_to_homeroom'")
-  await pool.query("ALTER TABLE teacher_subject_result_submissions MODIFY status ENUM('DRAFT', 'SUBMITTED_TO_UNIT_LEADER', 'RETURNED_TO_TEACHER', 'SUBMITTED_TO_REGISTRAR') NOT NULL DEFAULT 'DRAFT'")
+  await pool.query("ALTER TABLE teacher_subject_result_submissions MODIFY status ENUM('DRAFT', 'SUBMITTED_TO_UNIT_LEADER', 'RETURNED_TO_TEACHER', 'FORWARDED_TO_REGISTRAR', 'SUBMITTED_TO_REGISTRAR', 'APPROVED', 'LOCKED') NOT NULL DEFAULT 'DRAFT'")
+  await pool.query('ALTER TABLE teacher_subject_result_submissions MODIFY submitted_at TIMESTAMP NULL DEFAULT NULL')
   const [[sectionSubmissionStatusColumn]] = await pool.execute(
     `SELECT column_type AS columnType FROM information_schema.columns
      WHERE table_schema = DATABASE() AND table_name = 'section_result_submissions'
@@ -1903,6 +2083,181 @@ export async function ensureAdminWorkspaceSchema() {
      WHERE archived.approved_by IS NULL OR archived.approved_at IS NULL
         OR archived.approved_by_role IS NULL OR archived.approval_context IS NULL`
   )
+  const [unforwardedWorkflowRepair] = await pool.query(
+    `UPDATE teacher_subject_result_submissions subjectSubmission
+     LEFT JOIN section_result_submissions sectionSubmission
+       ON sectionSubmission.section_id = subjectSubmission.section_id
+       AND sectionSubmission.school_id = subjectSubmission.school_id
+       AND sectionSubmission.academic_year_id = subjectSubmission.academic_year_id
+       AND sectionSubmission.term_id = subjectSubmission.term_id
+     SET subjectSubmission.status = CASE
+       WHEN subjectSubmission.submitted_at IS NOT NULL AND EXISTS (
+         SELECT 1 FROM student_grades grade
+         WHERE grade.assignment_id = subjectSubmission.assignment_id
+           AND grade.school_id = subjectSubmission.school_id
+           AND grade.academic_year_id = subjectSubmission.academic_year_id
+           AND grade.term_id = subjectSubmission.term_id
+           AND grade.assessment_40 IS NOT NULL AND grade.final_60 IS NOT NULL
+       ) THEN 'SUBMITTED_TO_UNIT_LEADER'
+       ELSE 'DRAFT'
+     END,
+     subjectSubmission.submitted_at = CASE
+       WHEN subjectSubmission.submitted_at IS NOT NULL AND EXISTS (
+         SELECT 1 FROM student_grades grade
+         WHERE grade.assignment_id = subjectSubmission.assignment_id
+           AND grade.school_id = subjectSubmission.school_id
+           AND grade.academic_year_id = subjectSubmission.academic_year_id
+           AND grade.term_id = subjectSubmission.term_id
+           AND grade.assessment_40 IS NOT NULL AND grade.final_60 IS NOT NULL
+       ) THEN subjectSubmission.submitted_at
+       ELSE NULL
+     END
+     WHERE subjectSubmission.status IN
+       ('FORWARDED_TO_REGISTRAR', 'SUBMITTED_TO_REGISTRAR', 'APPROVED', 'LOCKED')
+       AND COALESCE(sectionSubmission.status, '') NOT IN ('approved_by_principal', 'published')
+       AND (subjectSubmission.submitted_at IS NULL
+         OR sectionSubmission.id IS NULL
+         OR sectionSubmission.status NOT IN
+           ('submitted_to_registrar', 'submitted_to_principal', 'approved_by_principal', 'published')
+         OR sectionSubmission.submitted_at IS NULL)
+       AND NOT EXISTS (
+         SELECT 1 FROM section_result_submissions finalSection
+         WHERE finalSection.section_id = subjectSubmission.section_id
+           AND finalSection.school_id = subjectSubmission.school_id
+           AND finalSection.academic_year_id = subjectSubmission.academic_year_id
+           AND finalSection.term_id = subjectSubmission.term_id
+           AND ${verifiedPrincipalApprovalSql('finalSection')}
+       )`
+  )
+  const [incompleteWorkflowRepair] = await pool.query(
+    `UPDATE teacher_subject_result_submissions subjectSubmission
+     SET subjectSubmission.status = 'DRAFT', subjectSubmission.submitted_at = NULL
+     WHERE subjectSubmission.status IN
+       ('SUBMITTED_TO_UNIT_LEADER', 'FORWARDED_TO_REGISTRAR', 'SUBMITTED_TO_REGISTRAR', 'APPROVED', 'LOCKED')
+       AND NOT EXISTS (
+         SELECT 1 FROM section_result_submissions finalSection
+         WHERE finalSection.section_id = subjectSubmission.section_id
+           AND finalSection.school_id = subjectSubmission.school_id
+           AND finalSection.academic_year_id = subjectSubmission.academic_year_id
+           AND finalSection.term_id = subjectSubmission.term_id
+           AND finalSection.status IN ('approved_by_principal', 'published')
+       )
+       AND (subjectSubmission.submitted_at IS NULL OR NOT EXISTS (
+           SELECT 1 FROM student_grades grade
+           WHERE grade.assignment_id = subjectSubmission.assignment_id
+             AND grade.school_id = subjectSubmission.school_id
+             AND grade.academic_year_id = subjectSubmission.academic_year_id
+             AND grade.term_id = subjectSubmission.term_id
+             AND grade.assessment_40 IS NOT NULL AND grade.final_60 IS NOT NULL
+         ))
+       `
+  )
+  const repairedWorkflowRows = Number(unforwardedWorkflowRepair.affectedRows || 0)
+    + Number(incompleteWorkflowRepair.affectedRows || 0)
+  if (repairedWorkflowRows > 0) {
+    console.warn(
+      `[teacher-marks-workflow] Repaired ${repairedWorkflowRows} unverified stale subject workflow row(s); verified Principal approvals were preserved.`
+    )
+  }
+
+  const [finalizedSubjectRows] = await pool.query(
+    `SELECT sectionSubmission.id AS submissionId,
+            subjectSubmission.id AS subjectSubmissionId,
+            subjectSubmission.section_id AS sectionId,
+            subjectSubmission.assignment_id AS assignmentId,
+            subjectSubmission.school_id AS schoolId,
+            subjectSubmission.academic_year_id AS academicYearId,
+            subjectSubmission.term_id AS termId,
+            subjectSubmission.status AS subjectStatus
+     FROM teacher_subject_result_submissions subjectSubmission
+     JOIN section_result_submissions sectionSubmission
+       ON sectionSubmission.section_id = subjectSubmission.section_id
+       AND sectionSubmission.school_id = subjectSubmission.school_id
+       AND sectionSubmission.academic_year_id = subjectSubmission.academic_year_id
+       AND sectionSubmission.term_id = subjectSubmission.term_id
+     WHERE ${verifiedPrincipalApprovalSql('sectionSubmission')}
+     ORDER BY subjectSubmission.school_id, subjectSubmission.academic_year_id,
+              subjectSubmission.section_id, subjectSubmission.assignment_id`
+  )
+  const [unverifiedFinalSections] = await pool.query(
+    `SELECT sectionSubmission.id AS submissionId,
+            sectionSubmission.school_id AS schoolId,
+            sectionSubmission.academic_year_id AS academicYearId,
+            sectionSubmission.section_id AS sectionId,
+            COUNT(DISTINCT subjectSubmission.id) AS subjectRows,
+            COUNT(DISTINCT CASE WHEN subjectSubmission.status <> 'LOCKED'
+              THEN subjectSubmission.id END) AS unlockedSubjectRows
+     FROM section_result_submissions sectionSubmission
+     LEFT JOIN teacher_subject_result_submissions subjectSubmission
+       ON subjectSubmission.section_id = sectionSubmission.section_id
+       AND subjectSubmission.school_id = sectionSubmission.school_id
+       AND subjectSubmission.academic_year_id = sectionSubmission.academic_year_id
+       AND subjectSubmission.term_id = sectionSubmission.term_id
+     WHERE sectionSubmission.status IN ('approved_by_principal', 'published')
+       AND NOT ${verifiedPrincipalApprovalSql('sectionSubmission')}
+     GROUP BY sectionSubmission.id, sectionSubmission.school_id,
+              sectionSubmission.academic_year_id, sectionSubmission.section_id`
+  )
+
+  const summaryByScope = new Map()
+  const getScopeSummary = (row) => {
+    const key = `${row.schoolId}:${row.academicYearId}`
+    if (!summaryByScope.has(key)) {
+      summaryByScope.set(key, {
+        schoolId: Number(row.schoolId),
+        academicYearId: Number(row.academicYearId),
+        verifiedSections: new Set(),
+        rowsAlreadyLocked: 0,
+        rowsToLock: 0,
+        unverifiedSections: new Set(),
+        unverifiedSubjectRows: 0,
+        unverifiedUnlockedRows: 0,
+      })
+    }
+    return summaryByScope.get(key)
+  }
+  for (const row of finalizedSubjectRows) {
+    const summary = getScopeSummary(row)
+    summary.verifiedSections.add(Number(row.submissionId))
+    if (row.subjectStatus === 'LOCKED') summary.rowsAlreadyLocked += 1
+    else summary.rowsToLock += 1
+  }
+  for (const row of unverifiedFinalSections) {
+    const summary = getScopeSummary(row)
+    summary.unverifiedSections.add(Number(row.submissionId))
+    summary.unverifiedSubjectRows += Number(row.subjectRows || 0)
+    summary.unverifiedUnlockedRows += Number(row.unlockedSubjectRows || 0)
+  }
+  const reconciliationSummary = [...summaryByScope.values()]
+    .map((summary) => ({
+      schoolId: summary.schoolId,
+      academicYearId: summary.academicYearId,
+      verifiedSections: summary.verifiedSections.size,
+      rowsAlreadyLocked: summary.rowsAlreadyLocked,
+      rowsToLock: summary.rowsToLock,
+      unverifiedSections: summary.unverifiedSections.size,
+      unverifiedSubjectRows: summary.unverifiedSubjectRows,
+      unverifiedUnlockedRows: summary.unverifiedUnlockedRows,
+    }))
+    .sort((left, right) => left.schoolId - right.schoolId
+      || left.academicYearId - right.academicYearId)
+  if (finalizedSubjectRows.some((row) => row.subjectStatus !== 'LOCKED')) {
+    const [relockResult] = await pool.query(
+      `UPDATE teacher_subject_result_submissions subjectSubmission
+       JOIN section_result_submissions sectionSubmission
+         ON sectionSubmission.section_id = subjectSubmission.section_id
+         AND sectionSubmission.school_id = subjectSubmission.school_id
+         AND sectionSubmission.academic_year_id = subjectSubmission.academic_year_id
+         AND sectionSubmission.term_id = subjectSubmission.term_id
+       SET subjectSubmission.status = 'LOCKED'
+       WHERE subjectSubmission.status <> 'LOCKED'
+         AND ${verifiedPrincipalApprovalSql('sectionSubmission')}`
+    )
+    console.info(
+      `[teacher-marks-workflow] Principal approval reconciliation applied ${Number(relockResult.affectedRows || 0)} row(s); summary:`,
+      JSON.stringify(reconciliationSummary)
+    )
+  }
   const [sectionYearMigration] = await pool.execute(
     `SELECT 1 FROM schema_migrations
      WHERE migration_key = 'section_assignment_academic_year_labels_v1' LIMIT 1`

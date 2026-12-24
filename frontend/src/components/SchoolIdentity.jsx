@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import axios from 'axios'
 import { GraduationCap } from 'lucide-react'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import ResilientImage from './ResilientImage.jsx'
 
 export function useSchoolProfile() {
   const [school, setSchool] = useState({})
@@ -22,7 +23,12 @@ export function useSchoolProfile() {
 
 export function SchoolMark({ school, className = 'h-16 w-16' }) {
   return school.logo_path
-    ? <img src={school.logo_path} alt={`${school.school_name || 'School'} logo`} className={`${className} shrink-0 object-contain`} />
+    ? <ResilientImage
+      src={school.logo_path}
+      alt={`${school.school_name || 'School'} logo`}
+      className={`${className} shrink-0 object-contain`}
+      fallback={<div className={`${className} grid shrink-0 place-items-center rounded-full border-2 border-primary-900 text-primary-900`}><GraduationCap className="h-9 w-9" /></div>}
+    />
     : <div className={`${className} grid shrink-0 place-items-center rounded-full border-2 border-primary-900 text-primary-900`}><GraduationCap className="h-9 w-9" /></div>
 }
 

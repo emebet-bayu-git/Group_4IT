@@ -622,6 +622,52 @@ CREATE TABLE IF NOT EXISTS staff_attendance (
   CONSTRAINT fk_staff_attendance_recorder FOREIGN KEY (recorded_by) REFERENCES users(id) ON DELETE RESTRICT
 );
 
+CREATE TABLE IF NOT EXISTS teacher_attendance (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  school_id INT NOT NULL,
+  academic_year_id INT NOT NULL,
+  term_id INT NOT NULL,
+  attendance_date DATE NOT NULL,
+  section_id INT NOT NULL,
+  teacher_id INT NOT NULL,
+  recorded_by INT NOT NULL,
+  status ENUM('Present', 'Absent', 'Late', 'Excused/Permission') NOT NULL,
+  remarks VARCHAR(500) NULL,
+  submission_status ENUM('Draft', 'Submitted') NOT NULL DEFAULT 'Draft',
+  submitted_at TIMESTAMP NULL DEFAULT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_teacher_attendance_entry
+    (school_id, academic_year_id, term_id, attendance_date, section_id, teacher_id),
+  INDEX idx_teacher_attendance_report (school_id, attendance_date, section_id, submission_status),
+  CONSTRAINT fk_teacher_attendance_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+  CONSTRAINT fk_teacher_attendance_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
+  CONSTRAINT fk_teacher_attendance_term FOREIGN KEY (term_id) REFERENCES academic_terms(id) ON DELETE CASCADE,
+  CONSTRAINT fk_teacher_attendance_section FOREIGN KEY (section_id) REFERENCES school_sections(id) ON DELETE CASCADE,
+  CONSTRAINT fk_teacher_attendance_teacher FOREIGN KEY (teacher_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_teacher_attendance_recorder FOREIGN KEY (recorded_by) REFERENCES users(id) ON DELETE RESTRICT
+);
+
+CREATE TABLE IF NOT EXISTS teacher_attendance_submissions (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  school_id INT NOT NULL,
+  academic_year_id INT NOT NULL,
+  term_id INT NOT NULL,
+  attendance_date DATE NOT NULL,
+  section_id INT NOT NULL,
+  submitted_by INT NOT NULL,
+  snapshot_json JSON NOT NULL,
+  submitted_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_teacher_attendance_submission
+    (school_id, academic_year_id, term_id, attendance_date, section_id),
+  INDEX idx_teacher_attendance_submissions (school_id, attendance_date, section_id),
+  CONSTRAINT fk_teacher_attendance_submission_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+  CONSTRAINT fk_teacher_attendance_submission_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
+  CONSTRAINT fk_teacher_attendance_submission_term FOREIGN KEY (term_id) REFERENCES academic_terms(id) ON DELETE CASCADE,
+  CONSTRAINT fk_teacher_attendance_submission_section FOREIGN KEY (section_id) REFERENCES school_sections(id) ON DELETE CASCADE,
+  CONSTRAINT fk_teacher_attendance_submission_submitter FOREIGN KEY (submitted_by) REFERENCES users(id) ON DELETE RESTRICT
+);
+
 CREATE TABLE IF NOT EXISTS section_result_submissions (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   section_id INT NOT NULL,
@@ -730,13 +776,16 @@ CREATE TABLE IF NOT EXISTS transcript_verifications (
 CREATE TABLE IF NOT EXISTS unit_leader_section_assignments (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   school_id INT NOT NULL,
+  academic_year_id INT NOT NULL,
   unit_leader_id INT NOT NULL,
   section_id INT NOT NULL,
   assigned_by INT NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE KEY uq_unit_leader_section (school_id, unit_leader_id, section_id),
+  UNIQUE KEY uq_unit_leader_section (school_id, academic_year_id, unit_leader_id, section_id),
   INDEX idx_unit_leader_assignments_section (school_id, section_id),
+  INDEX idx_unit_leader_assignments_year_section (school_id, academic_year_id, section_id),
   CONSTRAINT fk_unit_leader_assignment_school FOREIGN KEY (school_id) REFERENCES schools(id) ON DELETE CASCADE,
+  CONSTRAINT fk_unit_leader_assignment_year FOREIGN KEY (academic_year_id) REFERENCES academic_years(id) ON DELETE CASCADE,
   CONSTRAINT fk_unit_leader_assignment_user FOREIGN KEY (unit_leader_id) REFERENCES users(id) ON DELETE CASCADE,
   CONSTRAINT fk_unit_leader_assignment_section FOREIGN KEY (section_id) REFERENCES school_sections(id) ON DELETE CASCADE,
   CONSTRAINT fk_unit_leader_assignment_actor FOREIGN KEY (assigned_by) REFERENCES users(id) ON DELETE SET NULL
@@ -751,17 +800,41 @@ BEGIN
     WHERE migration_key = 'unit_leader_section_assignments_backfill'
   ) THEN
     INSERT IGNORE INTO unit_leader_section_assignments
-      (school_id, unit_leader_id, section_id)
-    SELECT DISTINCT section.school_id, leader.id, section.id
+      (school_id, academic_year_id, unit_leader_id, section_id)
+    SELECT DISTINCT section.school_id, assignmentYear.id, leader.id, section.id
     FROM school_sections section
+    JOIN academic_years assignmentYear ON assignmentYear.id = COALESCE(
+      (SELECT sectionYear.id FROM academic_years sectionYear
+       WHERE sectionYear.id = section.academic_year_id
+         AND sectionYear.school_id = section.school_id LIMIT 1),
+      (SELECT labeledYear.id FROM academic_years labeledYear
+       WHERE labeledYear.school_id = section.school_id
+         AND labeledYear.name = section.academic_year_label LIMIT 1),
+      (SELECT currentYear.id FROM academic_years currentYear
+       WHERE currentYear.school_id = section.school_id
+       ORDER BY currentYear.is_active DESC, currentYear.start_date DESC, currentYear.id DESC
+       LIMIT 1)
+    )
     JOIN users leader ON leader.id = section.homeroom_teacher_id
       AND leader.school_id = section.school_id
       AND leader.role = 'Unit Leader'
     UNION
-    SELECT DISTINCT section.school_id, leader.id, section.id
+    SELECT DISTINCT section.school_id, assignmentYear.id, leader.id, section.id
     FROM teacher_class_assignments assignment
     JOIN school_sections section ON section.id = assignment.section_id
       AND section.school_id = assignment.school_id
+    JOIN academic_years assignmentYear ON assignmentYear.id = COALESCE(
+      (SELECT sectionYear.id FROM academic_years sectionYear
+       WHERE sectionYear.id = section.academic_year_id
+         AND sectionYear.school_id = section.school_id LIMIT 1),
+      (SELECT labeledYear.id FROM academic_years labeledYear
+       WHERE labeledYear.school_id = section.school_id
+         AND labeledYear.name = section.academic_year_label LIMIT 1),
+      (SELECT currentYear.id FROM academic_years currentYear
+       WHERE currentYear.school_id = section.school_id
+       ORDER BY currentYear.is_active DESC, currentYear.start_date DESC, currentYear.id DESC
+       LIMIT 1)
+    )
     JOIN users leader ON leader.id = assignment.teacher_id
       AND leader.school_id = assignment.school_id
       AND leader.role = 'Unit Leader';
@@ -787,6 +860,7 @@ CREATE TABLE IF NOT EXISTS supervisor_report_dispatches (
   recipient_organization VARCHAR(200) NOT NULL,
   recipient_email VARCHAR(254) NULL,
   delivery_status ENUM('recorded', 'sent', 'failed') NOT NULL DEFAULT 'recorded',
+  report_snapshot JSON NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   INDEX idx_supervisor_dispatch_sender_created (sent_by_user_id, created_at),
   INDEX idx_supervisor_dispatch_target_created (target_level, created_at),

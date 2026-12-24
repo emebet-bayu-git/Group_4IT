@@ -14,6 +14,30 @@ export function normalizeStoredFileKey(value) {
   return key
 }
 
+export function existingPublicUploadPathSql(columnExpression, legacyDirectory = '') {
+  const normalizedPath = `TRIM(LEADING '/' FROM REPLACE(REPLACE(${columnExpression}, CHAR(92), '/'), 'uploads/uploads/', 'uploads/'))`
+  const legacyKey = /^uploads\/[a-z0-9/_-]+$/i.test(legacyDirectory)
+    ? `CONCAT('${legacyDirectory}/', ${columnExpression})`
+    : ''
+  return `CASE
+    WHEN ${columnExpression} LIKE 'http://%' OR ${columnExpression} LIKE 'https://%'
+      THEN ${columnExpression}
+    WHEN ${normalizedPath} LIKE 'uploads/%'
+      AND EXISTS (
+        SELECT 1 FROM uploaded_files storedImage
+        WHERE storedImage.storage_key = ${normalizedPath}
+      )
+      THEN CONCAT('/', ${normalizedPath})
+    ${legacyKey ? `WHEN INSTR(REPLACE(${columnExpression}, CHAR(92), '/'), '/') = 0
+      AND EXISTS (
+        SELECT 1 FROM uploaded_files storedImage
+        WHERE storedImage.storage_key = ${legacyKey}
+      )
+      THEN CONCAT('/', ${legacyKey})` : ''}
+    ELSE NULL
+  END`
+}
+
 export async function saveUploadedFile(storageKey, file, executor = pool) {
   const key = normalizeStoredFileKey(storageKey)
   if (!Buffer.isBuffer(file?.buffer)) throw new TypeError('Uploaded file content must be a Buffer.')

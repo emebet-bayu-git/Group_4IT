@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   getAcademicPeriodHint,
   normalizeSemesterNumber,
+  matchesAcademicPeriod,
   selectAcademicTerm,
 } from './activeAcademicPeriod.js'
 
@@ -52,4 +53,31 @@ test('reads academic period hints from headers and query parameters', () => {
   assert.equal(hint.academicYearId, '7')
   assert.equal(hint.termId, '14')
   assert.equal(hint.semester, 'Semester 1')
+})
+
+test('matches section periods by authoritative IDs and legacy year/semester labels', () => {
+  const activePeriod = {
+    academicYearId: 16,
+    academicYear: '2019/2020',
+    termId: 10,
+    semester: 'Semester 1',
+  }
+  assert.equal(matchesAcademicPeriod({
+    academicYearId: 16,
+    academicYearLabel: '2027/2028',
+    academicTermId: 10,
+  }, activePeriod), true)
+  assert.equal(matchesAcademicPeriod({
+    academicYearId: 15,
+    academicYearLabel: '2019/2020',
+    academicTermId: 10,
+  }, activePeriod), false)
+  assert.equal(matchesAcademicPeriod({
+    academic_year: '2019 E.C',
+    semester: '1',
+  }, activePeriod), true)
+  assert.equal(matchesAcademicPeriod({
+    academicYearId: 16,
+    academicTermId: 11,
+  }, activePeriod), false)
 })

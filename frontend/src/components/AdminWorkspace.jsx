@@ -634,11 +634,13 @@ export default function AdminWorkspace({ activeTask, user }) {
             <Field label="Region" maxLength={100} value={setup.school.region || ''} onChange={(event) => updateSchool('region', event.target.value)} />
             <Field label="Zone" maxLength={100} value={setup.school.zone || ''} onChange={(event) => updateSchool('zone', event.target.value)} />
             <Field label="Woreda" maxLength={100} value={setup.school.wereda || ''} onChange={(event) => updateSchool('wereda', event.target.value)} />
-            <Field label="Campus city" maxLength={100} value={setup.school.campus_city || ''} onChange={(event) => updateSchool('campus_city', event.target.value)} />
-            <Field label="Campus latitude" type="number" step="any" min="-90" max="90" value={setup.school.campus_latitude || ''} onChange={(event) => updateSchool('campus_latitude', event.target.value)} />
-            <Field label="Campus longitude" type="number" step="any" min="-180" max="180" value={setup.school.campus_longitude || ''} onChange={(event) => updateSchool('campus_longitude', event.target.value)} />
-            <Field label="Contact information" maxLength={255} placeholder="Phone or email" value={setup.school.contact_details || setup.school.contact || ''} onChange={(event) => updateSchool('contact_details', event.target.value)} />
-            <p className="text-sm text-slate-500 sm:col-span-2 lg:col-span-3">{t('Enter only the verified campus city and GPS coordinates. The map and directions stay unavailable until valid coordinates are saved.')}</p>
+            <div className="grid gap-4 sm:col-span-2 sm:grid-cols-2 lg:col-span-3">
+              <Field label="Campus city" maxLength={100} value={setup.school.campus_city || ''} onChange={(event) => updateSchool('campus_city', event.target.value)} />
+              <div>
+                <Field label="Contact information" maxLength={255} placeholder="Phone or email" value={setup.school.contact_details || setup.school.contact || ''} onChange={(event) => updateSchool('contact_details', event.target.value)} />
+                <p className="mt-1 text-sm text-slate-500">{t('Keep the verified campus city and contact information up to date.')}</p>
+              </div>
+            </div>
           </div>
           {isSuperAdmin && <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-4">
             <div>

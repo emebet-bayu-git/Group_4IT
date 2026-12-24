@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import axios from 'axios'
 import { toast } from 'react-hot-toast'
 import AdminDashboard from '../components/AdminDashboard.jsx'
@@ -20,12 +20,13 @@ import LeadershipResultsView from '../components/LeadershipResultsView.jsx'
 import PrincipalWorkspaceOverview from '../components/PrincipalWorkspaceOverview.jsx'
 import PrincipalPromotionStatusView from '../components/PrincipalPromotionStatusView.jsx'
 import SectionAllocationView from '../components/SectionAllocationView.jsx'
+import UnitLeaderAssignmentView from '../components/UnitLeaderAssignmentView.jsx'
 import ReEnrollmentView from '../components/ReEnrollmentView.jsx'
 import AcademicVicePrincipalWorkspace from '../components/AcademicVicePrincipalWorkspace.jsx'
 import UnitLeaderResultsView from '../components/UnitLeaderResultsView.jsx'
 import AttendanceView from '../components/AttendanceView.jsx'
 import AttendanceReportsView from '../components/AttendanceReportsView.jsx'
-import StaffAttendanceView from '../components/StaffAttendanceView.jsx'
+import TeacherAttendanceView, { TeacherAttendanceReportsView } from '../components/TeacherAttendanceView.jsx'
 import SupervisorTotalReportsView from '../components/SupervisorTotalReportsView.jsx'
 import {
   ClassScheduleApprovalView,
@@ -47,40 +48,32 @@ const taskDetails = {
     'audit-logs': ['System Security & Audit Logs', 'Inspect system-wide audit activity and security events.'],
   },
   'School Admin': {
-    'staff-attendance': ['Staff Attendance', 'Record staff attendance on campus and print daily or period summaries.'],
     'academic-infrastructure': ['Academic Infrastructure', 'Manage semesters, grade levels, and sections for this school.'],
+    'teacher-attendance-reports': ['Teacher Attendance Reports', 'Review submitted daily teacher attendance reports for this school.'],
     'subject-register': ['Subject Register', 'Register and manage subjects for each grade in your school curriculum.'],
     'school-profile': ['School Profile & Metadata', 'Manage school stamp, header, and profile information.'],
     'staff-registration': ['Register School Staff', ''],
     'staff-oversight': ['School Staff Oversight', 'Review staff and operational assignments for this school.'],
     'role-assign': ['Role Assign', 'Assign school leadership roles to teachers and registrars.'],
     'student-rosters': ['Student Rosters', 'Review roster and enrollment status for this school only.'],
-    'attendance-reports': ['Submitted Attendance Reports', 'Inspect submitted monthly and semester attendance summaries.'],
   },
-  Admin: {
-    'staff-attendance': ['Staff Attendance', 'Record staff attendance on campus and print daily or period summaries.'],
-    'attendance-reports': ['Submitted Attendance Reports', 'Inspect submitted monthly and semester attendance summaries.'],
-  },
+  Admin: {},
   Registrar: {},
   Teacher: {
     schedule: ['Class Schedule', 'View your teaching timetable for the active semester.'],
     'grade-entry': ['Marks Entry', 'Enter and review marks for your assigned classes.'],
     roster: ['Student Roster', 'View students assigned to your classes.'],
     'section-results': ['Section Results Review', 'Review marks for every subject in your homeroom section and submit them to the Registrar.'],
-    attendance: ['Attendance Management', 'Record daily attendance and submit calculated monthly or semester reports for your assigned homeroom sections.'],
-    'attendance-reports': ['Submitted Attendance Reports', 'Inspect submitted monthly and semester attendance summaries.'],
   },
   Principal: {
-    'staff-attendance': ['Staff Attendance', 'Record staff attendance on campus and print daily or period summaries.'],
     overview: ['Leadership Overview', 'Review your school leadership responsibilities.'],
     'promotion-status': ['Pass & Fail Students', 'Review annual promotion decisions and subject pass rates for your school.'],
     'subject-overview': ['Subject Pass & Fail Overview', 'Review pass and fail rates for every school subject.'],
     'leadership-results': ['Review Student Results', 'Review and approve submitted student results.'],
     'schedule-approval': ['Class Schedule Approval', 'Review and publish timetable drafts for your school.'],
-    'attendance-reports': ['Submitted Attendance Reports', 'Inspect submitted monthly and semester attendance summaries.'],
+    'teacher-attendance-reports': ['Teacher Attendance Reports', 'Review submitted daily teacher attendance reports for this school.'],
   },
   'Vice Principal': {
-    'staff-attendance': ['Staff Attendance', 'Record staff attendance on campus and print daily or period summaries.'],
     overview: ['Academic Overview', 'Review section coverage, curriculum assignment gaps, homeroom allocation, and teacher period loads.'],
     'teacher-assignments': ['View Teacher Assignments', 'Assign qualified teachers to required curriculum subjects in each active section.'],
     'subject-assignments': ['Subject Assignment', 'Assign a teacher to each curriculum subject for the selected class.'],
@@ -90,17 +83,18 @@ const taskDetails = {
     'acting-principal-overview': ['Leadership Overview', 'Review school leadership information while acting under delegated Principal authority.'],
     'promotion-status': ['Pass & Fail Students', 'Review annual promotion decisions and subject pass rates for your school.'],
     'subject-overview': ['Subject Pass & Fail Overview', 'Review pass and fail rates for every school subject.'],
-    'attendance-reports': ['Submitted Attendance Reports', 'Inspect submitted monthly and semester attendance summaries.'],
   },
   Supervisor: {
-    overview: ['Leadership Overview', 'Review your school leadership responsibilities.'],
+    overview: ['Leadership Overview', 'Review live school, student, pass-rate, and dispatch totals in your assigned region.'],
     'total-reports': ['Total Reports & Analytics', 'Review regional enrollment, attendance, and academic outcomes.'],
     'generate-total-report': ['Generate Total Report', 'Choose the reporting scope and academic period.'],
-    'report-pdf': ['PDF Export & Download', 'Download a formatted regional report for the selected scope.'],
-    'dispatch-reports': ['Dispatch Reports', 'Record official report recipients and dispatch status.'],
+    'report-pdf': ['PDF Export & Download', 'Open a print-ready report and save it as a PDF.'],
+    'dispatch-reports': ['Dispatch Reports', 'Send reports, review saved dispatch history, and re-download report snapshots.'],
   },
   'Unit Leader': {
     overview: ['Unit Leadership Overview', 'Review and support the classes assigned to your unit.'],
+    attendance: ['Student Attendance', 'Record daily attendance for your assigned sections and monitor unauthorized absences.'],
+    'staff-attendance': ['Teacher Attendance', 'Record teacher roll-call and monitor consecutive unauthorized absences.'],
     'assigned-classes': ['Assigned Classes & Grades', 'View the classes, grades, and subjects assigned to you.'],
     'student-list': ['Student List', 'View students in one of your assigned classes.'],
     'submit-marks': ['Submit Marks', 'Review and submit marks to the Registrar.'],
@@ -130,22 +124,76 @@ function TaskPlaceholder({ role, task, t }) {
 
 export default function DashboardPage({ user, onLogout, onUserUpdated, onRoleChange }) {
   const { t } = useTranslation()
-  const { period: activeAcademicPeriod } = useAcademicContext()
+  const { period: activeAcademicPeriod, loading: academicPeriodLoading } = useAcademicContext()
   const sessionRole = normalizeRole(user.role || user.systemRole) || user.role || user.systemRole
   const assignedRoles = Array.isArray(user.assignedRoles)
     ? [...new Set(user.assignedRoles.map(normalizeRole).filter(Boolean))]
     : []
-  const role = assignedRoles.includes(sessionRole) ? sessionRole : assignedRoles[0] || sessionRole
+  const hasTeacherUnitLeaderRoles = assignedRoles.includes('Teacher') && assignedRoles.includes('Unit Leader')
+  const role = hasTeacherUnitLeaderRoles
+    ? 'Teacher'
+    : assignedRoles.includes(sessionRole) ? sessionRole : assignedRoles[0] || sessionRole
   const [hasActingPrincipalAuthority, setHasActingPrincipalAuthority] = useState(false)
-  const [activeTask, setActiveTask] = useState(() => getDashboardMenuItems(
-    role, false
-  )[0]?.id || 'overview')
+  const [hasActiveUnitLeaderAssignment, setHasActiveUnitLeaderAssignment] = useState(false)
+  const [isHomeroomTeacher, setIsHomeroomTeacher] = useState(false)
+  const assignmentAcademicYearId = useRef(activeAcademicPeriod?.academicYearId ?? null)
+  const [activeTask, setActiveTask] = useState(() => getDashboardMenuItems(role)[0]?.id || 'overview')
   const [studentProfile, setStudentProfile] = useState(null)
   const [studentProfileError, setStudentProfileError] = useState('')
   const [selectedTeacherClassId, setSelectedTeacherClassId] = useState('')
   const [dashboardStats, setDashboardStats] = useState(null)
   const [dashboardStatsLoading, setDashboardStatsLoading] = useState(false)
   const [dashboardStatsError, setDashboardStatsError] = useState('')
+  useEffect(() => {
+    let active = true
+    if (assignmentAcademicYearId.current !== activeAcademicPeriod?.academicYearId) {
+      assignmentAcademicYearId.current = activeAcademicPeriod?.academicYearId ?? null
+      setHasActiveUnitLeaderAssignment(false)
+      setIsHomeroomTeacher(false)
+    }
+    if (role !== 'Teacher' || academicPeriodLoading || !activeAcademicPeriod?.academicYearId) {
+      return () => { active = false }
+    }
+
+    const headers = {
+      Authorization: `Bearer ${readSessionToken()}`,
+      'X-Academic-Year-Id': String(activeAcademicPeriod.academicYearId),
+      ...(activeAcademicPeriod.semesterId
+        ? { 'X-Academic-Semester-Id': String(activeAcademicPeriod.semesterId) }
+        : {}),
+    }
+    axios.get('/api/unit-leader/sections', { headers }).then(async ({ data }) => {
+      if (typeof data?.hasActiveUnitLeaderAssignment !== 'boolean') {
+        throw new Error('The Unit Leader assignment response is invalid.')
+      }
+      if (typeof data?.isHomeroomTeacher !== 'boolean') {
+        throw new Error('The homeroom assignment response is invalid.')
+      }
+      if (!active) return
+      const activeUnitLeaderAssignment = data.hasActiveUnitLeaderAssignment
+      setHasActiveUnitLeaderAssignment(activeUnitLeaderAssignment)
+      setIsHomeroomTeacher(data.isHomeroomTeacher)
+      if (activeUnitLeaderAssignment && sessionRole === 'Teacher') {
+        if (!onRoleChange) throw new Error('Unable to activate Unit Leader access for the selected assignment.')
+        await onRoleChange('Unit Leader', activeAcademicPeriod, assignedRoles)
+      }
+    }).catch((error) => {
+      if (!active) return
+      toast.error(t(error.response?.data?.message || error.message || 'Unable to verify your teaching assignments.'), {
+        id: 'teacher-unit-leader-assignment-load',
+      })
+    })
+    return () => { active = false }
+  }, [
+    academicPeriodLoading,
+    activeAcademicPeriod?.academicYearId,
+    activeAcademicPeriod?.semesterId,
+    assignedRoles.join('|'),
+    onRoleChange,
+    role,
+    sessionRole,
+    t,
+  ])
   useEffect(() => {
     if (role !== 'Vice Principal') {
       setHasActingPrincipalAuthority(false)
@@ -224,16 +272,20 @@ export default function DashboardPage({ user, onLogout, onUserUpdated, onRoleCha
     setDashboardStatsLoading(false)
   }
   const refreshAcademicConfiguration = () => refreshDashboardStats()
-  const roleTasks = getDashboardMenuItems(role, hasActingPrincipalAuthority)
+  const roleTasks = getDashboardMenuItems(
+    role,
+    hasActiveUnitLeaderAssignment,
+    isHomeroomTeacher
+  )
   const initialTask = roleTasks[0]?.id || 'overview'
   const legacyTask = role === 'Vice Principal'
-    && ['unit-leader-assignments', 'homeroom-management'].includes(activeTask)
+    && activeTask === 'homeroom-management'
     ? 'subject-assignments'
     : activeTask
   const currentTask = roleTasks.some((item) => item.id === legacyTask) ? legacyTask : initialTask
   const navigateTask = (task) => {
     const nextTask = role === 'Vice Principal'
-      && ['unit-leader-assignments', 'homeroom-management'].includes(task)
+      && task === 'homeroom-management'
       ? 'subject-assignments'
       : task
     if (roleTasks.some((item) => item.id === nextTask)) setActiveTask(nextTask)
@@ -291,7 +343,9 @@ export default function DashboardPage({ user, onLogout, onUserUpdated, onRoleCha
       content = <AdminWorkspace activeTask={currentTask} user={user} />
     }
   } else if (role === 'School Admin') {
-    if (currentTask === 'overview') {
+    if (currentTask === 'teacher-attendance-reports') {
+      content = <TeacherAttendanceReportsView audience="school-admin" />
+    } else if (currentTask === 'overview') {
       content = <AdminDashboard
         stats={dashboardStats}
         loading={dashboardStatsLoading}
@@ -301,10 +355,6 @@ export default function DashboardPage({ user, onLogout, onUserUpdated, onRoleCha
       content = <RoleAssignView />
     } else if (currentTask === 'student-rosters') {
       content = <StudentList viewOnly canResetPasswords />
-    } else if (currentTask === 'attendance-reports') {
-      content = <AttendanceReportsView />
-    } else if (currentTask === 'staff-attendance') {
-      content = <StaffAttendanceView role={role} />
     } else if (currentTask === 'staff-oversight') {
       content = <SchoolStaffOversightView />
     } else if (currentTask === 'academic-infrastructure') {
@@ -323,10 +373,6 @@ export default function DashboardPage({ user, onLogout, onUserUpdated, onRoleCha
       content = <StudentList viewOnly />
     } else if (currentTask === 'system-access') {
       content = <AdminWorkspace activeTask={currentTask} user={user} />
-    } else if (currentTask === 'attendance-reports') {
-      content = <AttendanceReportsView />
-    } else if (currentTask === 'staff-attendance') {
-      content = <StaffAttendanceView role={role} />
     }
   } else if (role === 'Registrar') {
     if (currentTask === 'overview') {
@@ -335,8 +381,6 @@ export default function DashboardPage({ user, onLogout, onUserUpdated, onRoleCha
       content = <StudentList onRegisterStudent={saveStudent} onAction={(action, student) => window.alert(`${action}: ${student.name}`)} />
     } else if (currentTask === 're-enrollment') {
       content = <ReEnrollmentView />
-    } else if (currentTask === 'attendance-reports') {
-      content = <AttendanceReportsView />
     } else if (currentTask === 'section-allocation') {
       content = <SectionAllocationView />
     } else if (currentTask === 'transcripts') {
@@ -349,11 +393,20 @@ export default function DashboardPage({ user, onLogout, onUserUpdated, onRoleCha
       content = <RegistrarResultsView reportCardsMode />
     }
   } else if (role === 'Teacher') {
-    if (currentTask === 'schedule') {
+    if (currentTask === 'attendance') {
+      content = <AttendanceView homeroomOnly={isHomeroomTeacher && !hasActiveUnitLeaderAssignment} />
+    } else if (currentTask === 'staff-attendance') {
+      content = <TeacherAttendanceView />
+    } else if (currentTask === 'attendance-reports') {
+      content = <AttendanceReportsView />
+    } else if (currentTask === 'received-results') {
+      content = <UnitLeaderResultsView />
+    } else if (currentTask === 'schedule') {
       content = <MyClassScheduleView role={role} />
     } else if (currentTask === 'overview') {
       content = <TeacherDashboard
         teacherName={user.name || user.identifier}
+        academicPeriod={activeAcademicPeriod}
         onEnterGrades={(classItem) => { setSelectedTeacherClassId(String(classItem.id)); navigateTask('grade-entry') }}
         onViewRoster={(classItem) => { setSelectedTeacherClassId(String(classItem.id)); navigateTask('roster') }}
       />
@@ -361,8 +414,6 @@ export default function DashboardPage({ user, onLogout, onUserUpdated, onRoleCha
       content = <GradeEntryView initialAssignmentId={selectedTeacherClassId} readOnly={currentTask === 'roster'} />
     } else if (currentTask === 'section-results') {
       content = <UnitLeaderResultsView />
-    } else if (currentTask === 'attendance') {
-      content = <AttendanceView />
     }
   } else if (role === 'Unit Leader') {
     if (currentTask === 'overview') {
@@ -376,6 +427,10 @@ export default function DashboardPage({ user, onLogout, onUserUpdated, onRoleCha
       )
     } else if (currentTask === 'attendance-reports') {
       content = <AttendanceReportsView />
+    } else if (currentTask === 'attendance') {
+      content = <AttendanceView />
+    } else if (currentTask === 'staff-attendance') {
+      content = <TeacherAttendanceView />
     } else if (currentTask === 'assigned-classes') {
       content = <GradeEntryView readOnly workspaceTitle="Assigned Classes & Grades" submissionTarget="Unit Leader" />
     } else if (currentTask === 'student-list') {
@@ -400,10 +455,10 @@ export default function DashboardPage({ user, onLogout, onUserUpdated, onRoleCha
       content = <MyClassScheduleView role={role} />
     }
   } else if (role === 'Principal') {
-    if (currentTask === 'schedule-approval') {
+    if (currentTask === 'teacher-attendance-reports') {
+      content = <TeacherAttendanceReportsView audience="principal" />
+    } else if (currentTask === 'schedule-approval') {
       content = <ClassScheduleApprovalView />
-    } else if (currentTask === 'staff-attendance') {
-      content = <StaffAttendanceView role={role} />
     } else if (currentTask === 'overview') {
       content = <PrincipalWorkspaceOverview />
     } else if (currentTask === 'promotion-status') {
@@ -412,20 +467,16 @@ export default function DashboardPage({ user, onLogout, onUserUpdated, onRoleCha
       content = <PrincipalPromotionStatusView view="subjects" />
     } else if (currentTask === 'leadership-results') {
       content = <LeadershipResultsView />
-    } else if (currentTask === 'attendance-reports') {
-      content = <AttendanceReportsView />
     }
   } else if (role === 'Supervisor') {
     content = <SupervisorTotalReportsView activeTask={currentTask} />
   } else if (role === 'Vice Principal') {
-    if (currentTask === 'class-schedule-management') {
+    if (currentTask === 'unit-leader-assignments') {
+      content = <UnitLeaderAssignmentView />
+    } else if (currentTask === 'class-schedule-management') {
       content = <ClassScheduleManagementView />
     } else if (hasActingPrincipalAuthority && currentTask === 'schedule-approval') {
       content = <ClassScheduleApprovalView />
-    } else if (currentTask === 'staff-attendance') {
-      content = <StaffAttendanceView role={role} />
-    } else if (currentTask === 'attendance-reports') {
-      content = <AttendanceReportsView />
     } else if (hasActingPrincipalAuthority && currentTask === 'acting-principal-overview') {
       content = <PrincipalWorkspaceOverview
         isActingPrincipal
@@ -443,7 +494,6 @@ export default function DashboardPage({ user, onLogout, onUserUpdated, onRoleCha
     } else if (['overview', 'teacher-assignments', 'subject-assignments', 'teacher-workloads'].includes(currentTask)) {
       content = <AcademicVicePrincipalWorkspace
         view={currentTask}
-        hasActingPrincipalAuthority={hasActingPrincipalAuthority}
         onAuthorityLost={handleActingPrincipalAuthorityLost}
       />
     }
@@ -458,6 +508,8 @@ export default function DashboardPage({ user, onLogout, onUserUpdated, onRoleCha
       onUserUpdated={onUserUpdated}
       onRoleChange={onRoleChange}
       hasActingPrincipalAuthority={hasActingPrincipalAuthority}
+      hasActiveUnitLeaderAssignment={hasActiveUnitLeaderAssignment}
+      isHomeroomTeacher={isHomeroomTeacher}
     >
       {content}
     </DashboardLayout>

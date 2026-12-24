@@ -127,4 +127,54 @@ describe('RegistrarResultsView initial filters', () => {
       expect.objectContaining({ headers: { Authorization: 'Bearer test-session-token' } })
     ))
   })
+
+  it('activates the backend period and defaults to Grade 9 Section A for live registrar results', async () => {
+    axios.get.mockImplementation((url) => {
+      if (url === '/api/registrar/section-results') {
+        return Promise.resolve({
+          data: {
+            period: {
+              academicYearId: 16,
+              academicYear: '2019/2020',
+              termId: 10,
+              semester: 'Semester 1',
+            },
+            submissions: [
+              {
+                id: 6,
+                status: 'published',
+                academicYear: '2019 E.C.',
+                termId: 10,
+                semester: 'Semester 1',
+                gradeLevel: 'Grade 9',
+                sectionId: 53,
+                sectionName: 'Section A',
+                submittedBy: 'Unit Leader',
+              },
+            ],
+            academicYears: [{ id: '2019/2020', name: '2019/2020' }],
+          },
+        })
+      }
+      if (url === '/api/registrar/section-results/6') {
+        return Promise.resolve({
+          data: {
+            submission: { id: 6, status: 'published', hasApprovalHistory: true },
+            complete: true,
+            subjects: [],
+            students: [],
+          },
+        })
+      }
+      throw new Error(`Unexpected request: ${url}`)
+    })
+
+    render(<RegistrarResultsView />)
+
+    await waitFor(() => expect(screen.getByLabelText('Status').value).toBe('all'))
+    expect(screen.getByLabelText('Academic Year').value).toBe('2019/2020')
+    expect(screen.getByLabelText('Semester').value).toBe('10')
+    expect(screen.getByLabelText('Grade').value).toBe('Grade 9')
+    expect(screen.getByLabelText('Section').value).toBe('53')
+  })
 })

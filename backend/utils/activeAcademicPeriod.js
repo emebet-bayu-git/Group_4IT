@@ -1,3 +1,5 @@
+import { normalizeAcademicYearName } from '../../shared/ethiopianCalendar.js'
+
 function normalizeText(value) {
   return String(value ?? '').trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ')
 }
@@ -18,6 +20,50 @@ function isSet(value) {
 
 function isEnabled(value) {
   return value === true || Number(value) === 1
+}
+
+function normalizeAcademicYearLabel(value) {
+  const text = String(value ?? '').trim()
+  const ethiopianYear = /^(\d{4})\s*(?:e\.?\s*c\.?|ethiopian calendar)$/i.exec(text)
+  if (ethiopianYear) return `${ethiopianYear[1]}/${Number(ethiopianYear[1]) + 1}`
+  return normalizeAcademicYearName(text)?.toLowerCase() || text.toLowerCase().replace(/\s+/g, ' ')
+}
+
+export function matchesAcademicPeriod(record, period) {
+  if (!record || !isSet(period?.academicYearId)) return false
+
+  const sectionYearId = record.academicYearId ?? record.academic_year_id
+  if (isSet(sectionYearId)) {
+    if (Number(sectionYearId) !== Number(period.academicYearId)) return false
+  } else {
+    const sectionYear = record.academicYear
+      ?? record.academic_year
+      ?? record.academicYearLabel
+      ?? record.academic_year_label
+    if (!isSet(sectionYear)
+      || normalizeAcademicYearLabel(sectionYear) !== normalizeAcademicYearLabel(period.academicYear)) {
+      return false
+    }
+  }
+
+  const sectionTermId = record.academicTermId
+    ?? record.academic_term_id
+    ?? record.semesterId
+    ?? record.semester_id
+  if (isSet(sectionTermId) && isSet(period.termId)) {
+    return Number(sectionTermId) === Number(period.termId)
+  }
+  if (isSet(period.termId)) {
+    const sectionSemester = record.semester ?? record.term ?? record.academicSemester
+    if (isSet(sectionSemester) && isSet(period.semester)) {
+      const sectionNumber = normalizeSemesterNumber(sectionSemester)
+      const periodNumber = normalizeSemesterNumber(period.semester)
+      return sectionNumber && periodNumber
+        ? sectionNumber === periodNumber
+        : normalizeText(sectionSemester) === normalizeText(period.semester)
+    }
+  }
+  return true
 }
 
 export function getAcademicPeriodHint(request) {

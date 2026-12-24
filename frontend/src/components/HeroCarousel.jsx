@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { useTranslation } from '../i18n/I18nContext.jsx'
+import ResilientImage from './ResilientImage.jsx'
 
 const fallbackImage = '/school-images/Amhara%20Region%20School%20Assembly.png'
 
@@ -69,7 +70,7 @@ export default function HeroCarousel({
     >
       {!currentLoaded && !currentFailed && <div className="absolute inset-0 z-20 animate-pulse bg-slate-200" aria-label={t('Loading school image')} />}
       {slides.map((slide, index) => (
-        <img
+        <ResilientImage
           key={slide.id}
           src={failedSlides[slide.id] ? fallbackImage : slide.imageUrl || fallbackImage}
           alt={t(slide.title || 'School activity slide {number}', { number: index + 1 })}

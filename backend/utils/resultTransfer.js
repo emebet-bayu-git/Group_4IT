@@ -1,5 +1,9 @@
 import { parseFlexibleDate } from '../../shared/ethiopianCalendar.js'
 import { deriveStudentDateOfBirth } from '../../shared/studentAge.js'
+import {
+  isValidEthiopianMobilePhone,
+  normalizeEthiopianMobilePhone,
+} from '../../shared/ethiopianMobilePhone.js'
 
 const transcriptGrades = new Set(['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12'])
 
@@ -59,14 +63,14 @@ export function validateTransferStudentProfile(input) {
     ? Number.NaN
     : Number(value.age)
   const address = String(value.address ?? '').trim()
-  const phone = String(value.phone ?? '').trim()
+  const phone = normalizeEthiopianMobilePhone(value.phone)
   const region = String(value.region ?? '').trim()
   const zone = String(value.zone ?? '').trim()
   const woreda = String(value.woreda ?? '').trim()
   const kebele = String(value.kebele ?? '').trim()
   const houseNo = String(value.houseNo ?? '').trim()
   const emergencyContactName = String(value.emergencyContactName ?? '').trim()
-  const emergencyContactPhone = String(value.emergencyContactPhone ?? '').trim()
+  const emergencyContactPhone = normalizeEthiopianMobilePhone(value.emergencyContactPhone)
   const email = String(value.email ?? '').trim()
   const guardianEmail = String(value.guardianEmail ?? '').trim()
   const sourceSchoolName = String(value.sourceSchoolName ?? '').trim()
@@ -84,14 +88,13 @@ export function validateTransferStudentProfile(input) {
     }
   }
 
-  if (phone && (phone.length > 40 || phone.replace(/\D/g, '').length < 7)) {
+  if (phone && !isValidEthiopianMobilePhone(phone)) {
     return { error: 'Enter a valid student phone number or leave it blank.' }
   }
 
   if ([region, zone, woreda, kebele, emergencyContactName].some((field) => !field || field.length > 100)
     || houseNo.length > 40
-    || !emergencyContactPhone || emergencyContactPhone.length > 40
-    || emergencyContactPhone.replace(/\D/g, '').length < 7) {
+    || !isValidEthiopianMobilePhone(emergencyContactPhone)) {
     return { error: 'Complete the required receiving-school address and emergency contact details.' }
   }
 
@@ -126,12 +129,12 @@ export function validateTransferStudentProfile(input) {
 export function validateReceivingTransferGuardian(input) {
   const value = input && typeof input === 'object' && !Array.isArray(input) ? input : {}
   const guardianName = typeof value.guardianName === 'string' ? value.guardianName.trim() : ''
-  const guardianPhone = typeof value.guardianPhone === 'string' ? value.guardianPhone.trim() : ''
+  const guardianPhone = normalizeEthiopianMobilePhone(value.guardianPhone)
   const relationship = typeof value.relationship === 'string' ? value.relationship.trim() : ''
   const address = typeof value.address === 'string' ? value.address.trim() : ''
 
   if (!guardianName || guardianName.length > 150
-    || !guardianPhone || guardianPhone.length > 40 || guardianPhone.replace(/\D/g, '').length < 7
+    || !isValidEthiopianMobilePhone(guardianPhone)
     || !relationship || relationship.length > 50
     || !address || address.length > 1000) {
     return {

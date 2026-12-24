@@ -1,8 +1,15 @@
 import { pool } from '../config/db.js'
-import { getActiveAcademicPeriod } from '../utils/activeAcademicPeriod.js'
+import { getActiveAcademicPeriod, matchesAcademicPeriod } from '../utils/activeAcademicPeriod.js'
+import { normalizeAcademicYearName } from '../../shared/ethiopianCalendar.js'
 
 const grades = ['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12']
 const streams = ['Natural Science', 'Social Science']
+const normalizeGrade = (value) => {
+  const match = String(value ?? '').trim().toLowerCase().match(/^(?:grade\s*)?(\d+)$/)
+  return match ? grades.find((grade) => grade.endsWith(match[1])) || '' : ''
+}
+const normalizedGradeSql = (expression) =>
+  `TRIM(REPLACE(LOWER(TRIM(${expression})), 'grade', ''))`
 const isValidWeeklyPeriodCount = (value) =>
   Number.isInteger(value) && value >= 1 && value <= 7
 const requiresStream = (gradeLevel) => gradeLevel === 'Grade 11' || gradeLevel === 'Grade 12'
@@ -22,6 +29,33 @@ const isLegacyStream = (stream) => !normalizeStream(stream)
 const validId = (value) => /^\d+$/.test(String(value)) && Number.isSafeInteger(Number(value)) && Number(value) > 0
 const collatedTextSql = (expression) =>
   `CONVERT(${expression} USING utf8mb4) COLLATE utf8mb4_unicode_ci`
+const normalizeAcademicYearLabel = (value) => {
+  const text = String(value ?? '').trim()
+  const ethiopianYear = /^(\d{4})\s*(?:e\.?\s*c\.?|ethiopian calendar)$/i.exec(text)
+  const comparable = ethiopianYear
+    ? `${ethiopianYear[1]}/${Number(ethiopianYear[1]) + 1}`
+    : text
+  return normalizeAcademicYearName(comparable)?.toLowerCase()
+    || comparable.toLowerCase().replace(/\s+/g, ' ')
+}
+
+function matchesAcademicYearIdentity(record, period) {
+  if (!validId(period?.academicYearId)) return false
+  const yearId = record?.academicYearId ?? record?.academic_year_id
+  const yearLabel = record?.academicYearLabel ?? record?.academic_year_label
+  const hasYearId = yearId !== null && yearId !== undefined && String(yearId).trim() !== ''
+  const hasYearLabel = yearLabel !== null && yearLabel !== undefined && String(yearLabel).trim() !== ''
+  if (hasYearId && Number(yearId) !== Number(period.academicYearId)) return false
+  if (hasYearLabel
+    && normalizeAcademicYearLabel(yearLabel) !== normalizeAcademicYearLabel(period.academicYear)) {
+    return false
+  }
+  return hasYearId || hasYearLabel
+}
+
+function matchesAcademicWorkspacePeriod(record, period) {
+  return matchesAcademicYearIdentity(record, period) && matchesAcademicPeriod(record, period)
+}
 
 export async function getSchoolId(userId, role = 'Vice Principal') {
   if (role === 'School Admin') {
@@ -54,9 +88,20 @@ export async function getActiveAcademicYear(executor, schoolId) {
   return getActiveAcademicPeriod(executor, schoolId, {}, { requireTerm: false })
 }
 
-export async function getActiveSections(executor, schoolId, period) {
+export async function getActiveSections(executor, schoolId, period, gradeLevel = '') {
   if (!period?.academicYear) return []
-  const [sections] = await executor.execute(
+  const selectedGrade = gradeLevel ? normalizeGrade(gradeLevel) : ''
+  if (gradeLevel && !selectedGrade) return []
+  const values = [schoolId, period.academicYearId]
+  const termFilter = period.termId
+    ? 'AND (section.academic_term_id = ? OR section.academic_term_id IS NULL)'
+    : ''
+  if (period.termId) values.push(period.termId)
+  const gradeFilter = selectedGrade
+    ? `AND ${normalizedGradeSql('section.grade_level')} = ?`
+    : ''
+  if (selectedGrade) values.push(selectedGrade.replace(/^Grade\s+/i, ''))
+  const [configuredSections] = await executor.execute(
     `SELECT section.id, section.grade_level AS gradeLevel,
             section.section_name AS sectionName,
             section.academic_year_id AS academicYearId,
@@ -68,22 +113,80 @@ export async function getActiveSections(executor, schoolId, period) {
             term.start_date AS termStartDate
      FROM school_sections section
      LEFT JOIN users homeroom ON homeroom.id = section.homeroom_teacher_id
+       AND homeroom.school_id = section.school_id
      LEFT JOIN academic_terms term ON term.id = section.academic_term_id
        AND term.school_id = section.school_id
      WHERE section.school_id = ? AND section.is_active = TRUE
-       AND section.academic_year_label = ?
+       AND (
+         section.academic_year_id = ?
+         OR section.academic_year_id IS NULL
+       )
+       ${termFilter}
+       ${gradeFilter}
      ORDER BY (section.academic_term_id = ?) DESC,
               (section.academic_term_id IS NULL) DESC,
               term.start_date DESC, section.id DESC`,
-    [schoolId, period.academicYear, period.termId ?? null]
+    [...values, period.termId ?? null]
   )
+  let sections = configuredSections.filter((section) => matchesAcademicWorkspacePeriod(section, period))
+  if (!sections.length) {
+    const allocatedGrade = normalizedGradeSql(
+      `COALESCE(NULLIF(student.grade, ''), student.grade_level)`
+    )
+    const allocatedGradeFilter = selectedGrade
+      ? `AND ${allocatedGrade} = ?`
+      : ''
+    const [allocatedSections] = await executor.execute(
+      `SELECT DISTINCT section.id, section.grade_level AS gradeLevel,
+              section.section_name AS sectionName,
+              section.academic_year_id AS academicYearId,
+              section.academic_year_label AS academicYearLabel,
+              section.academic_term_id AS academicTermId,
+              section.stream,
+              section.homeroom_teacher_id AS homeroomTeacherId,
+              homeroom.full_name AS homeroomTeacherName,
+              term.start_date AS termStartDate
+       FROM students student
+       JOIN school_sections section ON section.id = student.section_id
+         AND section.school_id = student.school_id
+       LEFT JOIN users homeroom ON homeroom.id = section.homeroom_teacher_id
+         AND homeroom.school_id = section.school_id
+       LEFT JOIN academic_terms term ON term.id = section.academic_term_id
+         AND term.school_id = section.school_id
+       WHERE student.school_id = ?
+         AND student.section_id IS NOT NULL
+         AND student.status IN ('Active', 'Unassigned')
+         AND LOWER(TRIM(COALESCE(student.academic_status, '')))
+           NOT IN ('transferred', 'transferred out', 'withdrawn')
+         AND LOWER(TRIM(COALESCE(student.section_status, '')))
+           NOT IN ('transferred', 'transferred out')
+         AND (student.enrollment_year_id = ? OR student.enrollment_year_id IS NULL)
+         AND (
+           section.academic_year_id = ?
+           OR section.academic_year_id IS NULL
+         )
+         ${period.termId ? 'AND (section.academic_term_id = ? OR section.academic_term_id IS NULL)' : ''}
+         AND ${normalizedGradeSql('section.grade_level')} = ${allocatedGrade}
+         ${allocatedGradeFilter}
+       ORDER BY (section.academic_term_id = ?) DESC,
+                section.grade_level, section.section_name, section.id DESC`,
+      [
+        schoolId,
+        period.academicYearId,
+        period.academicYearId,
+        ...(period.termId ? [period.termId] : []),
+        ...(selectedGrade ? [selectedGrade.replace(/^Grade\s+/i, '')] : []),
+        period.termId ?? null,
+      ]
+    )
+    sections = allocatedSections.filter((section) => matchesAcademicWorkspacePeriod(section, period))
+  }
   const normalize = (value) => String(value ?? '').trim().toLowerCase()
-  const normalizeGrade = (value) => normalize(value).replace(/^grade\s*/, '')
   const normalizeSection = (value) => normalize(value).replace(/^section\s*/, '')
   const uniqueSections = new Map()
   for (const section of sections) {
-    const grade = normalizeGrade(section.gradeLevel)
-    const stream = ['11', '12'].includes(grade) ? normalize(section.stream) : ''
+    const grade = normalizeGrade(section.gradeLevel) || normalize(section.gradeLevel)
+    const stream = ['Grade 11', 'Grade 12'].includes(grade) ? normalize(section.stream) : ''
     const key = [
       grade,
       normalizeSection(section.sectionName),
@@ -107,6 +210,8 @@ export async function getActiveSections(executor, schoolId, period) {
     delete result.termStartDate
     return {
       ...result,
+      academicYearId: Number(section.academicYearId ?? period.academicYearId),
+      gradeLevel: normalizeGrade(section.gradeLevel) || section.gradeLevel,
       sectionName: /^[a-z]$/i.test(String(section.sectionName).trim())
         ? String(section.sectionName).trim().toUpperCase()
         : section.sectionName,
@@ -115,6 +220,7 @@ export async function getActiveSections(executor, schoolId, period) {
 }
 
 export async function getAcademicVicePrincipalWorkspace(req, res, next) {
+  res.set('Cache-Control', 'no-store')
   try {
     const schoolId = await getSchoolId(req.user.id)
     if (!validId(schoolId)) {
@@ -174,21 +280,50 @@ export async function getAcademicVicePrincipalWorkspace(req, res, next) {
       termId: selectedTerm?.id || null,
       semester: selectedTerm?.name || null,
     }
-    const sections = await getActiveSections(pool, schoolId, period)
+    const rawSelectedGrade = typeof req.query.grade === 'string' ? req.query.grade : ''
+    const selectedGrade = rawSelectedGrade ? normalizeGrade(rawSelectedGrade) : ''
+    if (rawSelectedGrade && !selectedGrade) {
+      return res.status(400).json({ message: 'Choose a valid grade level.' })
+    }
+    if (process.env.NODE_ENV === 'development') {
+      console.debug('Loading Vice Principal sections for active academic period:', {
+        schoolId: Number(schoolId),
+        academicYearId: Number(period.academicYearId),
+        academicYear: period.academicYear,
+        semesterId: period.termId,
+        semester: period.semester,
+        gradeLevel: selectedGrade || null,
+      })
+    }
+    const sections = await getActiveSections(pool, schoolId, period, selectedGrade)
+    const periodSections = selectedGrade
+      ? await getActiveSections(pool, schoolId, period)
+      : sections
+    const periodSectionIds = periodSections.map((section) => Number(section.id))
+    const periodSectionScope = periodSectionIds.length
+      ? `AND section.id IN (${periodSectionIds.map(() => '?').join(', ')})`
+      : 'AND 1 = 0'
     const allocatedSectionTermFilter = period.termId
       ? 'AND (section.academic_term_id = ? OR section.academic_term_id IS NULL)'
       : ''
-    const [allocatedSections] = await pool.execute(
-      `SELECT section.grade_level AS gradeLevel,
-              section.section_name AS sectionName
+    const [allocatedSectionRows] = await pool.execute(
+      `SELECT section.id, section.grade_level AS gradeLevel,
+              section.section_name AS sectionName,
+              section.academic_year_id AS academicYearId,
+              section.academic_year_label AS academicYearLabel,
+              section.academic_term_id AS academicTermId
        FROM school_sections section
-       WHERE section.school_id = ? AND section.academic_year_label = ?
+       WHERE section.school_id = ?
+         AND (section.academic_year_id = ? OR section.academic_year_id IS NULL)
          AND section.is_active = TRUE
          ${allocatedSectionTermFilter}
        ORDER BY section.grade_level, section.section_name`,
-      [schoolId, period.academicYear,
+      [schoolId, period.academicYearId,
         ...(period.termId ? [period.termId] : [])]
     )
+    const allocatedSections = allocatedSectionRows
+      .filter((section) => matchesAcademicWorkspacePeriod(section, period))
+      .map(({ gradeLevel, sectionName }) => ({ gradeLevel, sectionName }))
     const [[settings]] = await pool.execute(
       'SELECT max_weekly_periods AS maxWeeklyPeriods FROM school_academic_settings WHERE school_id = ?',
       [schoolId]
@@ -221,8 +356,9 @@ export async function getAcademicVicePrincipalWorkspace(req, res, next) {
                ELSE 'General'
              END) COLLATE utf8mb4_unicode_ci
            WHERE assignment.school_id = ?
-             AND assignment.academic_year_id = section.academic_year_id
-             AND section.academic_year_label = ? AND section.is_active = TRUE
+             AND assignment.academic_year_id = ?
+             ${periodSectionScope}
+             AND section.is_active = TRUE
              AND assignment.teacher_id IS NOT NULL
              ${semesterLoadFilter}
            GROUP BY assignment.teacher_id, section.grade_level, section.section_name,
@@ -237,13 +373,13 @@ export async function getAcademicVicePrincipalWorkspace(req, res, next) {
                         AND assignedRole.role = 'Teacher' AND assignedRole.is_active = TRUE)
            OR (account.role = 'Unit Leader' AND account.previous_role = 'Teacher'))
        ORDER BY account.full_name`,
-      [schoolId, period.academicYear,
+      [schoolId, period.academicYearId, ...periodSectionIds,
         ...(period.termId ? [period.termId] : []), schoolId]
     )
     const [loads] = await pool.execute(
       `SELECT assignment.teacher_id AS teacherId,
               section.grade_level AS gradeLevel, section.section_name AS sectionName,
-              section.academic_year_id AS sectionAcademicYearId,
+              assignment.academic_year_id AS sectionAcademicYearId,
               section.stream,
               subject.name AS subject, MAX(assignment.weekly_periods) AS weeklyPeriods
        FROM section_subject_teachers assignment
@@ -260,8 +396,9 @@ export async function getAcademicVicePrincipalWorkspace(req, res, next) {
        JOIN school_subjects subject ON subject.id = assignment.subject_id
          AND subject.school_id = assignment.school_id
        WHERE assignment.school_id = ?
-         AND assignment.academic_year_id = section.academic_year_id
-         AND section.academic_year_label = ? AND section.is_active = TRUE
+         AND assignment.academic_year_id = ?
+         ${periodSectionScope}
+         AND section.is_active = TRUE
          AND assignment.teacher_id IS NOT NULL
          ${semesterLoadFilter}
        GROUP BY assignment.teacher_id, section.grade_level, section.section_name,
@@ -270,7 +407,8 @@ export async function getAcademicVicePrincipalWorkspace(req, res, next) {
        ORDER BY section.grade_level, section.section_name, subject.name`,
       [
         schoolId,
-        period.academicYear,
+        period.academicYearId,
+        ...periodSectionIds,
         ...(period.termId ? [period.termId] : []),
       ]
     )
@@ -288,11 +426,11 @@ export async function getAcademicVicePrincipalWorkspace(req, res, next) {
            END) COLLATE utf8mb4_unicode_ci
          LEFT JOIN section_subject_teachers assignment
            ON assignment.school_id = section.school_id
-           AND assignment.academic_year_id = section.academic_year_id
+           AND assignment.academic_year_id = ?
            AND assignment.section_id = section.id
            AND assignment.subject_id = curriculum.subject_id
          WHERE section.school_id = ? AND section.id IN (${sectionIds.map(() => '?').join(', ')})`,
-        [schoolId, ...sectionIds]
+        [period.academicYearId, schoolId, ...sectionIds]
       )
       : [[{ totalSlots: 0, assignedSlots: 0 }]]
     const [registeredSubjects] = await pool.execute(
@@ -309,9 +447,6 @@ export async function getAcademicVicePrincipalWorkspace(req, res, next) {
     const nearLimitTeachers = teachers.filter((teacher) => (
       Number(teacher.currentPeriods) >= maxWeeklyPeriods * 0.8
     )).length
-    const selectedGrade = typeof req.query.grade === 'string' && grades.includes(req.query.grade)
-      ? req.query.grade
-      : ''
     const selectedSectionId = validId(req.query.sectionId) ? Number(req.query.sectionId) : null
     const includeCurriculum = req.query.includeCurriculum === 'true'
     const rawStream = typeof req.query.stream === 'string' ? req.query.stream : ''
@@ -381,10 +516,11 @@ export async function getAcademicVicePrincipalWorkspace(req, res, next) {
            AND assignment.academic_year_id = ? AND assignment.section_id = ?
            AND assignment.subject_id = curriculum.subject_id
          LEFT JOIN users assigned ON assigned.id = assignment.teacher_id
+           AND assigned.school_id = assignment.school_id
          WHERE curriculum.school_id = ? AND curriculum.grade_level = ?
            AND curriculum.stream = ?
          ORDER BY subject.name`,
-        [section?.academicYearId || 0, section?.id || 0, schoolId, selectedGrade, selectedStream]
+        [period.academicYearId, section?.id || 0, schoolId, selectedGrade, selectedStream]
       )
       subjectSlots = slots
     }
@@ -409,6 +545,7 @@ export async function getAcademicVicePrincipalWorkspace(req, res, next) {
     return res.json({
       academicYearId: Number(period.academicYearId),
       academicYear: period.academicYear,
+      semesterId: period.termId ? Number(period.termId) : null,
       semester: period.semester,
       activeAcademicYearId: Number(activePeriod.academicYearId),
       academicYears,
@@ -1097,14 +1234,24 @@ export async function saveAcademicSubjectTeacher(req, res, next) {
     }
     const [sectionRows] = await connection.execute(
       `SELECT id, grade_level AS gradeLevel, section_name AS sectionName,
-              academic_year_id AS academicYearId, academic_term_id AS academicTermId, stream
+              academic_year_id AS academicYearId,
+              academic_year_label AS academicYearLabel,
+              academic_term_id AS academicTermId, is_active AS isActive, stream
        FROM school_sections
-       WHERE id = ? AND school_id = ? AND is_active = TRUE
-         AND academic_year_id = ? AND academic_year_label = ?`,
-      [sectionId, schoolId, period.academicYearId, period.academicYear]
+       WHERE id = ? AND school_id = ?
+       FOR UPDATE`,
+      [sectionId, schoolId]
     )
     let section = sectionRows[0]
     if (!section) {
+      await connection.rollback()
+      return res.status(404).json({ message: 'The selected section was not found in your school.' })
+    }
+    if (Number(section.isActive) !== 1) {
+      await connection.rollback()
+      return res.status(409).json({ message: 'The selected section is inactive.' })
+    }
+    if (!matchesAcademicWorkspacePeriod(section, period)) {
       await connection.rollback()
       return res.status(404).json({ message: 'Choose a section in the active academic year.' })
     }
@@ -1116,18 +1263,20 @@ export async function saveAcademicSubjectTeacher(req, res, next) {
       }
       const [[matchingSection]] = await connection.execute(
         `SELECT id, grade_level AS gradeLevel, section_name AS sectionName,
-                academic_year_id AS academicYearId, academic_term_id AS academicTermId, stream
+                academic_year_id AS academicYearId,
+                academic_year_label AS academicYearLabel,
+                academic_term_id AS academicTermId, stream
          FROM school_sections
          WHERE school_id = ? AND is_active = TRUE
            AND ${collatedTextSql('grade_level')} = ${collatedTextSql('?')}
            AND ${collatedTextSql('section_name')} = ${collatedTextSql('?')}
            AND ${collatedTextSql('stream')} = ${collatedTextSql('?')}
-           AND academic_year_id = ? AND academic_year_label = ?
+           AND (academic_year_id = ? OR academic_year_id IS NULL)
          ORDER BY id LIMIT 1 FOR UPDATE`,
         [schoolId, section.gradeLevel, section.sectionName, requestedStream,
-          period.academicYearId, period.academicYear]
+          period.academicYearId]
       )
-      if (matchingSection) {
+      if (matchingSection && matchesAcademicYearIdentity(matchingSection, period)) {
         section = matchingSection
       } else {
         await connection.execute(
@@ -1154,20 +1303,25 @@ export async function saveAcademicSubjectTeacher(req, res, next) {
       return res.status(404).json({ message: 'The section or curriculum subject is not available in the active academic year.' })
     }
     const [equivalentSections] = await connection.execute(
-      `SELECT section.id FROM school_sections section
+      `SELECT section.id,
+              section.academic_year_id AS academicYearId,
+              section.academic_year_label AS academicYearLabel
+       FROM school_sections section
        WHERE section.school_id = ? AND section.is_active = TRUE
          AND ${collatedTextSql('section.grade_level')} = ${collatedTextSql('?')}
          AND ${collatedTextSql('section.section_name')} = ${collatedTextSql('?')}
-         AND section.academic_year_id = ? AND section.academic_year_label = ?
+         AND (section.academic_year_id = ? OR section.academic_year_id IS NULL)
          AND ${requiresStream(section.gradeLevel)
            ? `${collatedTextSql('section.stream')} = ${collatedTextSql('?')}`
            : `(section.stream IS NULL OR ${collatedTextSql('section.stream')} = ${collatedTextSql("'General'")})`}
        ORDER BY section.id FOR UPDATE`,
       [schoolId, section.gradeLevel, section.sectionName,
-        period.academicYearId, period.academicYear,
+        period.academicYearId,
         ...(requiresStream(section.gradeLevel) ? [assignmentStream] : [])]
     )
-    const sectionIds = equivalentSections.map((item) => Number(item.id))
+    const sectionIds = equivalentSections
+      .filter((item) => matchesAcademicYearIdentity(item, period))
+      .map((item) => Number(item.id))
     if (!sectionIds.includes(Number(section.id))) {
       await connection.rollback()
       return res.status(404).json({ message: 'Choose a section in the active academic year.' })
@@ -1383,14 +1537,22 @@ export async function saveAcademicSubjectWeeklyPeriods(req, res, next) {
     }
     const [[section]] = await connection.execute(
       `SELECT id, grade_level AS gradeLevel, academic_year_id AS academicYearId,
-              stream
+              academic_year_label AS academicYearLabel,
+              academic_term_id AS academicTermId, is_active AS isActive, stream
        FROM school_sections
-       WHERE id = ? AND school_id = ? AND is_active = TRUE
-         AND academic_year_id = ? AND academic_year_label = ?
+       WHERE id = ? AND school_id = ?
        FOR UPDATE`,
-      [sectionId, schoolId, period.academicYearId, period.academicYear]
+      [sectionId, schoolId]
     )
     if (!section) {
+      await connection.rollback()
+      return res.status(404).json({ message: 'The selected section was not found in your school.' })
+    }
+    if (Number(section.isActive) !== 1) {
+      await connection.rollback()
+      return res.status(409).json({ message: 'The selected section is inactive.' })
+    }
+    if (!matchesAcademicWorkspacePeriod(section, period)) {
       await connection.rollback()
       return res.status(404).json({ message: 'Choose a section in the active academic year.' })
     }
@@ -1427,21 +1589,36 @@ export async function saveAcademicSubjectWeeklyPeriods(req, res, next) {
     const assignmentStreamCondition = requiresStream(section.gradeLevel)
       ? `${collatedTextSql('section.stream')} = ${collatedTextSql('?')}`
       : `(section.stream IS NULL OR ${collatedTextSql('section.stream')} = ${collatedTextSql("'General'")})`
+    const [equivalentSectionRows] = await connection.execute(
+      `SELECT section.id,
+              section.academic_year_id AS academicYearId,
+              section.academic_year_label AS academicYearLabel
+       FROM school_sections section
+       WHERE section.school_id = ? AND section.is_active = TRUE
+         AND ${collatedTextSql('section.grade_level')} = ${collatedTextSql('?')}
+         AND ${collatedTextSql('section.section_name')} = ${collatedTextSql('?')}
+         AND (section.academic_year_id = ? OR section.academic_year_id IS NULL)
+         AND ${assignmentStreamCondition}
+       ORDER BY section.id FOR UPDATE`,
+      [schoolId, section.gradeLevel, section.sectionName, period.academicYearId,
+        ...(requiresStream(section.gradeLevel) ? [curriculumStream] : [])]
+    )
+    const equivalentSectionIds = equivalentSectionRows
+      .filter((item) => matchesAcademicYearIdentity(item, period))
+      .map((item) => Number(item.id))
+    if (!equivalentSectionIds.includes(Number(section.id))) {
+      await connection.rollback()
+      return res.status(404).json({ message: 'Choose a section in the active academic year.' })
+    }
+    const sectionPlaceholders = equivalentSectionIds.map(() => '?').join(', ')
     await connection.execute(
       `UPDATE section_subject_teachers assignment
-       JOIN school_sections section ON section.id = assignment.section_id
-         AND section.school_id = assignment.school_id
        SET assignment.weekly_periods = ?
        WHERE assignment.school_id = ? AND assignment.academic_year_id = ?
-         AND section.academic_year_id = ? AND section.is_active = TRUE
-         AND section.academic_year_label = ?
-         AND assignment.subject_id = ?
-         AND ${collatedTextSql('section.grade_level')} = ${collatedTextSql('?')}
-         AND ${assignmentStreamCondition}`,
-      [weeklyPeriods, schoolId, period.academicYearId, period.academicYearId,
-        period.academicYear,
-        subjectId, section.gradeLevel,
-        ...(requiresStream(section.gradeLevel) ? [curriculumStream] : [])]
+         AND assignment.section_id IN (${sectionPlaceholders})
+         AND assignment.subject_id = ?`,
+      [weeklyPeriods, schoolId, period.academicYearId,
+        ...equivalentSectionIds, subjectId]
     )
     await connection.commit()
     return res.json({ message: 'Weekly periods saved.', weeklyPeriods })
@@ -1455,11 +1632,33 @@ export async function saveAcademicSubjectWeeklyPeriods(req, res, next) {
 
 export async function saveAcademicHomeroomTeacher(req, res, next) {
   const { sectionId } = req.params
-  const teacherId = req.body?.teacherId === '' || req.body?.teacherId == null
+  const body = req.body || {}
+  const hasTeacherId = Object.prototype.hasOwnProperty.call(body, 'teacherId')
+  const teacherId = body.teacherId === '' || body.teacherId === null
     ? null
-    : Number(req.body.teacherId)
-  if (!validId(sectionId) || teacherId !== null && !validId(teacherId)) {
-    return res.status(400).json({ message: 'Choose a valid section and homeroom teacher.' })
+    : Number(body.teacherId)
+  const failValidation = (statusCode, code, message, details = {}) => {
+    if (process.env.NODE_ENV === 'development') {
+      console.warn('Homeroom teacher assignment validation failed:', {
+        code,
+        sectionId,
+        schoolId: req.user?.schoolId ?? null,
+        ...details,
+      })
+    }
+    return res.status(statusCode).json({ code, message })
+  }
+  if (!validId(sectionId)) {
+    return failValidation(400, 'INVALID_SECTION_ID', 'Choose a valid section.')
+  }
+  if (!hasTeacherId) {
+    return failValidation(400, 'MISSING_TEACHER_ID', 'Choose a homeroom teacher or explicitly clear the assignment.')
+  }
+  if (teacherId !== null && !validId(teacherId)) {
+    return failValidation(400, 'INVALID_TEACHER_ID', 'Choose a valid homeroom teacher.')
+  }
+  if (body.academicYearId !== undefined && !validId(body.academicYearId)) {
+    return failValidation(400, 'INVALID_ACADEMIC_YEAR_ID', 'Refresh the active academic period and try again.')
   }
   let connection
   try {
@@ -1472,34 +1671,84 @@ export async function saveAcademicHomeroomTeacher(req, res, next) {
     const period = await getActiveAcademicYear(connection, schoolId)
     if (!period) {
       await connection.rollback()
-      return res.status(409).json({ message: 'Configure an active academic year before assigning homeroom teachers.' })
+      return failValidation(409, 'NO_ACTIVE_ACADEMIC_YEAR', 'No active academic year is configured for your school.')
+    }
+    if (body.academicYearId !== undefined
+      && Number(body.academicYearId) !== Number(period.academicYearId)) {
+      await connection.rollback()
+      return failValidation(409, 'ACADEMIC_YEAR_CHANGED', 'The active academic year changed. Refresh the page and try again.', {
+        requestedAcademicYearId: Number(body.academicYearId),
+        activeAcademicYearId: Number(period.academicYearId),
+      })
+    }
+    if (body.academicYear !== undefined
+      && String(body.academicYear).trim() !== String(period.academicYear).trim()) {
+      await connection.rollback()
+      return failValidation(409, 'ACADEMIC_YEAR_CHANGED', 'The active academic year changed. Refresh the page and try again.', {
+        requestedAcademicYear: body.academicYear,
+        activeAcademicYear: period.academicYear,
+      })
+    }
+    if (body.semesterId !== undefined && body.semesterId !== null && body.semesterId !== ''
+      && (!validId(body.semesterId) || Number(body.semesterId) !== Number(period.termId))) {
+      await connection.rollback()
+      return failValidation(409, 'ACADEMIC_SEMESTER_CHANGED', 'The active semester changed. Refresh the page and try again.', {
+        requestedSemesterId: body.semesterId,
+        activeSemesterId: period.termId,
+      })
     }
     const [[section]] = await connection.execute(
       `SELECT section.id, section.grade_level AS gradeLevel,
               section.section_name AS sectionName,
               section.academic_year_id AS academicYearId,
-              section.academic_year_label AS academicYearLabel
+              section.academic_year_label AS academicYearLabel,
+              section.academic_term_id AS academicTermId,
+              section.is_active AS isActive
        FROM school_sections section
-       WHERE section.id = ? AND section.school_id = ? AND section.is_active = TRUE
-         AND section.academic_year_id = ? AND section.academic_year_label = ?
+       WHERE section.id = ? AND section.school_id = ?
        FOR UPDATE`,
-      [sectionId, schoolId, period.academicYearId, period.academicYear]
+      [sectionId, schoolId]
     )
     if (!section) {
       await connection.rollback()
-      return res.status(404).json({ message: 'Choose a section in the active academic year.' })
+      return failValidation(404, 'SECTION_NOT_FOUND', 'The selected section was not found in your school.')
     }
-    const [affectedSections] = await connection.execute(
-      `SELECT id, homeroom_teacher_id AS teacherId
+    if (Number(section.isActive) !== 1) {
+      await connection.rollback()
+      return failValidation(409, 'SECTION_INACTIVE', 'The selected section is inactive.')
+    }
+    if (!matchesAcademicWorkspacePeriod(section, period)) {
+      await connection.rollback()
+      return failValidation(409, 'SECTION_OUTSIDE_ACTIVE_ACADEMIC_PERIOD', 'The selected section is not in the active academic period.', {
+        sectionAcademicYearId: section.academicYearId ?? null,
+        sectionAcademicYear: section.academicYearLabel ?? null,
+        sectionSemesterId: section.academicTermId ?? null,
+        activeAcademicYearId: Number(period.academicYearId),
+        activeAcademicYear: period.academicYear,
+        activeSemesterId: period.termId ?? null,
+        activeSemester: period.semester ?? null,
+      })
+    }
+    const [affectedSectionRows] = await connection.execute(
+      `SELECT id, homeroom_teacher_id AS teacherId,
+              academic_year_id AS academicYearId,
+              academic_year_label AS academicYearLabel
        FROM school_sections
        WHERE school_id = ?
          AND ${collatedTextSql('grade_level')} = ${collatedTextSql('?')}
          AND ${collatedTextSql('section_name')} = ${collatedTextSql('?')}
-         AND academic_year_id = ? AND academic_year_label = ?
+         AND (academic_year_id = ? OR academic_year_id IS NULL)
        FOR UPDATE`,
       [schoolId, section.gradeLevel, section.sectionName,
-        period.academicYearId, period.academicYear]
+        period.academicYearId]
     )
+    const affectedSections = affectedSectionRows
+      .filter((item) => matchesAcademicYearIdentity(item, period))
+    const affectedSectionIds = affectedSections.map((item) => Number(item.id))
+    if (!affectedSectionIds.includes(Number(section.id))) {
+      await connection.rollback()
+      return failValidation(404, 'SECTION_OUTSIDE_ACTIVE_ACADEMIC_PERIOD', 'The selected section is not in the active academic period.')
+    }
     const previousTeacherIds = [...new Set(
       affectedSections.map((item) => Number(item.teacherId)).filter(validId)
     )]
@@ -1529,14 +1778,11 @@ export async function saveAcademicHomeroomTeacher(req, res, next) {
         return res.status(400).json({ message: 'Choose an active teacher in your school.' })
       }
     }
+    const affectedSectionPlaceholders = affectedSectionIds.map(() => '?').join(', ')
     await connection.execute(
       `UPDATE school_sections SET homeroom_teacher_id = ?
-       WHERE school_id = ?
-         AND ${collatedTextSql('grade_level')} = ${collatedTextSql('?')}
-         AND ${collatedTextSql('section_name')} = ${collatedTextSql('?')}
-         AND academic_year_id = ? AND academic_year_label = ?`,
-      [teacherId, schoolId, section.gradeLevel, section.sectionName,
-        period.academicYearId, period.academicYear]
+       WHERE school_id = ? AND id IN (${affectedSectionPlaceholders})`,
+      [teacherId, schoolId, ...affectedSectionIds]
     )
     const homeroomChanged = teacherId === null
       ? previousTeacherIds.length > 0
@@ -1567,12 +1813,66 @@ export async function saveAcademicHomeroomTeacher(req, res, next) {
       )
     }
     await connection.commit()
-    return res.json({ message: 'Homeroom teacher assignment saved.' })
+    return res.json({
+      message: 'Homeroom teacher assignment saved.',
+      sectionId: Number(sectionId),
+      homeroomTeacher: assignedTeacher
+        ? { id: Number(assignedTeacher.id), name: assignedTeacher.name }
+        : null,
+    })
   } catch (error) {
     if (connection) await connection.rollback()
     if (error.status) return res.status(error.status).json({ message: error.message })
     return next(error)
   } finally {
     connection?.release()
+  }
+}
+
+export async function getAcademicHomeroomTeacher(req, res, next) {
+  res.set('Cache-Control', 'no-store')
+  const { sectionId } = req.params
+  if (!validId(sectionId)) {
+    return res.status(400).json({ message: 'Choose a valid section.' })
+  }
+  try {
+    const schoolId = await getSchoolId(req.user.id, req.user.role)
+    if (!validId(schoolId)) {
+      return res.status(403).json({ message: 'Your account is not assigned to a school.' })
+    }
+    const period = await getActiveAcademicYear(pool, schoolId)
+    if (!period) {
+      return res.json({ sectionId: Number(sectionId), homeroomTeacher: null })
+    }
+    const termFilter = period.termId
+      ? 'AND (section.academic_term_id = ? OR section.academic_term_id IS NULL)'
+      : ''
+    const [sections] = await pool.execute(
+      `SELECT section.id, section.homeroom_teacher_id AS teacherId,
+              teacher.full_name AS teacherName,
+              section.academic_year_id AS academicYearId,
+              section.academic_year_label AS academicYearLabel,
+              section.academic_term_id AS academicTermId
+       FROM school_sections section
+       LEFT JOIN users teacher ON teacher.id = section.homeroom_teacher_id
+         AND teacher.school_id = section.school_id AND teacher.is_active = TRUE
+       WHERE section.id = ? AND section.school_id = ? AND section.is_active = TRUE
+          AND (section.academic_year_id = ? OR section.academic_year_id IS NULL)
+         ${termFilter}
+       LIMIT 1`,
+      [
+        sectionId,
+        schoolId,
+        period.academicYearId,
+        ...(period.termId ? [period.termId] : []),
+      ]
+    )
+    const section = sections.find((item) => matchesAcademicWorkspacePeriod(item, period))
+    const homeroomTeacher = section?.teacherId && section.teacherName
+      ? { id: Number(section.teacherId), name: section.teacherName }
+      : null
+    return res.json({ sectionId: Number(sectionId), homeroomTeacher })
+  } catch (error) {
+    return next(error)
   }
 }

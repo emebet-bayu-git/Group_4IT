@@ -4,9 +4,9 @@ import {
   attendanceSemesterNumber,
   buildAttendanceReportSummary,
   canReadAttendanceReports,
-  canRecordAttendance,
   normalizeDailyAttendanceEntries,
 } from '../utils/attendanceData.js'
+import { buildStudentAbsenceAlerts } from '../utils/attendancePolicyAlerts.js'
 
 const isValidId = (value) => Number.isSafeInteger(Number(value)) && Number(value) > 0
 
@@ -45,17 +45,44 @@ async function getAttendanceSchoolId(executor, user) {
   return school ? schoolId : null
 }
 
-async function loadPeriodAndSection(executor, user, { academicYearId, termId, sectionId }, {
-  allowUnitLeader = false,
-} = {}) {
+function getAttendanceSectionScope(user, academicYearId = null) {
+  const isUnitLeader = user?.role === 'Unit Leader'
+  const hasTeacherRole = user?.role === 'Teacher' || user?.assignedRoles?.includes('Teacher')
+  if (isUnitLeader) {
+    return {
+      sql: `AND (
+        EXISTS (
+          SELECT 1 FROM unit_leader_section_assignments assignment
+          WHERE assignment.school_id = section.school_id
+            AND assignment.section_id = section.id
+            AND assignment.unit_leader_id = ?
+            ${academicYearId ? 'AND assignment.academic_year_id = ?' : ''}
+        )${hasTeacherRole ? ' OR section.homeroom_teacher_id = ?' : ''}
+      )`,
+      parameters: [
+        user.id,
+        ...(academicYearId ? [academicYearId] : []),
+        ...(hasTeacherRole ? [user.id] : []),
+      ],
+    }
+  }
+  if (hasTeacherRole) {
+    return {
+      sql: 'AND section.homeroom_teacher_id = ?',
+      parameters: [user.id],
+    }
+  }
+  return null
+}
+
+async function loadPeriodAndSection(executor, user, { academicYearId, termId, sectionId }) {
   if (![academicYearId, termId, sectionId].every(isValidId)) {
     const error = new Error('Choose a valid academic year, semester, and section.')
     error.status = 400
     throw error
   }
-  const isTeacher = user?.role === 'Teacher'
-  const isAssignedUnitLeader = allowUnitLeader && user?.role === 'Unit Leader'
-  if (!isTeacher && !isAssignedUnitLeader) {
+  const sectionScope = getAttendanceSectionScope(user, academicYearId)
+  if (!sectionScope) {
     const error = new Error('You are not authorized to manage attendance for this section.')
     error.status = 403
     throw error
@@ -85,16 +112,14 @@ async function loadPeriodAndSection(executor, user, { academicYearId, termId, se
     throw error
   }
 
-  const sectionValues = [sectionId, schoolId, academicYearId, year.name, termId]
-  const userSectionScope = isTeacher
-    ? 'AND section.homeroom_teacher_id = ?'
-    : `AND EXISTS (
-         SELECT 1 FROM unit_leader_section_assignments assignment
-         WHERE assignment.school_id = section.school_id
-           AND assignment.section_id = section.id
-           AND assignment.unit_leader_id = ?
-       )`
-  sectionValues.push(user.id)
+  const sectionValues = [
+    academicYearId,
+    sectionId,
+    schoolId,
+    academicYearId,
+    year.name,
+    ...sectionScope.parameters,
+  ]
   const [[section]] = await executor.execute(
     `SELECT section.id, section.grade_level AS gradeLevel,
             section.section_name AS sectionName, section.stream,
@@ -107,23 +132,18 @@ async function loadPeriodAndSection(executor, user, { academicYearId, termId, se
      JOIN academic_years year ON year.id = ? AND year.school_id = section.school_id
      JOIN schools school ON school.id = section.school_id
      WHERE section.id = ? AND section.school_id = ?
+       AND section.is_active = TRUE
        AND (section.academic_year_id = ? OR (
          section.academic_year_id IS NULL
          AND (section.academic_year_label IS NULL OR section.academic_year_label = ?)
        ))
-       AND (section.academic_term_id IS NULL OR section.academic_term_id = ?)
-       ${userSectionScope}
+       ${sectionScope.sql}
      LIMIT 1`,
-    [academicYearId, ...sectionValues]
+    sectionValues
   )
   if (!section) {
     const error = new Error('The selected section is not available to your account for this academic period.')
     error.status = 404
-    throw error
-  }
-  if (isTeacher && !canRecordAttendance(user, section)) {
-    const error = new Error('Only the assigned homeroom Teacher can manage attendance for this section.')
-    error.status = 403
     throw error
   }
   return {
@@ -223,6 +243,7 @@ async function buildRosterResponse(executor, period, range) {
         }])),
     }
   })
+  const administrativeAlerts = await loadStudentAbsenceAlerts(executor, period, students)
   return {
     academicYear: { id: Number(period.year.id), name: period.year.name },
     semester: period.semester,
@@ -230,12 +251,33 @@ async function buildRosterResponse(executor, period, range) {
     section: period.section,
     dateRange: range,
     students,
+    administrativeAlerts,
     records: attendanceRows.map((row) => ({
       ...row,
       studentId: Number(row.studentId),
       attendanceDate: dateValue(row.attendanceDate),
     })),
   }
+}
+
+async function loadStudentAbsenceAlerts(executor, period, students) {
+  const studentIds = students.map((student) => Number(student.id)).filter((id) => Number.isSafeInteger(id) && id > 0)
+  if (!studentIds.length) return []
+  const placeholders = studentIds.map(() => '?').join(', ')
+  const [rows] = await executor.execute(
+    `SELECT attendance.student_id AS studentId,
+            student.full_name AS fullName,
+            COUNT(DISTINCT attendance.attendance_date) AS unauthorizedAbsenceDays
+     FROM student_attendance attendance
+     JOIN students student ON student.id = attendance.student_id
+       AND student.school_id = attendance.school_id
+     WHERE attendance.school_id = ? AND attendance.academic_year_id = ?
+       AND attendance.status = 'Absent'
+       AND attendance.student_id IN (${placeholders})
+     GROUP BY attendance.student_id, student.full_name`,
+    [period.schoolId, period.year.id, ...studentIds]
+  )
+  return buildStudentAbsenceAlerts(rows)
 }
 
 async function loadAttendanceReportSummary(executor, period, range) {
@@ -420,21 +462,16 @@ export async function getAttendanceReportOptions(req, res, next) {
       if (selectedTermId && !terms.some((term) => Number(term.id) === selectedTermId)) {
         return res.status(404).json({ message: 'Semester not found in the selected academic year.' })
       }
-      const term = terms.find((item) => Number(item.id) === selectedTermId)
       const values = [schoolId, selectedYear.id, selectedYear.name]
-      const termScope = term ? 'AND (section.academic_term_id IS NULL OR section.academic_term_id = ?)' : ''
-      if (term) values.push(term.id)
-      const unitLeaderPermission = req.user.role === 'Unit Leader'
-        ? `EXISTS (
-             SELECT 1 FROM unit_leader_section_assignments assignment
-             WHERE assignment.school_id = section.school_id
-               AND assignment.section_id = section.id
-               AND assignment.unit_leader_id = ?
-           ) AS canEditAttendance`
-        : 'FALSE AS canEditAttendance'
-      const sectionValues = req.user.role === 'Unit Leader'
-        ? [req.user.id, ...values]
-        : values
+      const unitLeaderPermission = `EXISTS (
+        SELECT 1 FROM unit_leader_section_assignments assignment
+        WHERE assignment.school_id = section.school_id
+          AND assignment.section_id = section.id
+          AND assignment.unit_leader_id = ?
+          AND assignment.academic_year_id = ?
+      ) AS canEditAttendance`
+      const sectionScope = getAttendanceSectionScope(req.user, selectedYear.id)
+      const sectionValues = [req.user.id, selectedYear.id, ...values, ...sectionScope.parameters]
       ;[sections] = await pool.execute(
         `SELECT section.id, section.grade_level AS gradeLevel,
                 section.section_name AS sectionName, section.stream,
@@ -447,7 +484,13 @@ export async function getAttendanceReportOptions(req, res, next) {
              section.academic_year_id IS NULL
              AND (section.academic_year_label IS NULL OR section.academic_year_label = ?)
            ))
-           ${termScope}
+           AND EXISTS (
+             SELECT 1 FROM unit_leader_section_assignments assignment
+             WHERE assignment.school_id = section.school_id
+               AND assignment.section_id = section.id
+               AND assignment.unit_leader_id = ?
+               AND assignment.academic_year_id = ?
+           )
          ORDER BY section.grade_level, section.section_name, section.stream`,
         sectionValues
       )
@@ -485,8 +528,15 @@ export async function getSubmittedAttendanceReports(req, res, next) {
        FROM academic_years year
        JOIN academic_terms term ON term.academic_year_id = year.id AND term.school_id = year.school_id
        JOIN school_sections section ON section.school_id = year.school_id
-       WHERE year.id = ? AND term.id = ? AND section.id = ? AND year.school_id = ?`,
-      [academicYearId, termId, sectionId, schoolId]
+       WHERE year.id = ? AND term.id = ? AND section.id = ? AND year.school_id = ?
+         AND EXISTS (
+           SELECT 1 FROM unit_leader_section_assignments assignment
+           WHERE assignment.school_id = section.school_id
+             AND assignment.section_id = section.id
+             AND assignment.unit_leader_id = ?
+             AND assignment.academic_year_id = year.id
+         )`,
+      [academicYearId, termId, sectionId, schoolId, req.user.id]
     )
     if (!period) return res.status(404).json({ message: 'The selected report period or section was not found.' })
     const filters = [
@@ -547,11 +597,17 @@ export async function getAttendanceReportSummary(req, res, next) {
     const period = await loadPeriodAndSection(pool, req.user, req.query ?? {})
     const range = attendanceReportRange(req.query?.reportType, req.query?.month, period.term)
     const summary = await loadAttendanceReportSummary(pool, period, range)
+    const administrativeAlerts = await loadStudentAbsenceAlerts(
+      pool,
+      period,
+      await loadSectionRoster(pool, period)
+    )
     return res.json({
       reportType: req.query.reportType,
       reportMonth: range.month,
       range,
       summary,
+      administrativeAlerts,
     })
   } catch (error) {
     return sendError(res, error, next)
@@ -560,14 +616,18 @@ export async function getAttendanceReportSummary(req, res, next) {
 
 export async function getAttendanceRecords(req, res, next) {
   try {
-    const period = await loadPeriodAndSection(pool, req.user, req.query ?? {}, {
-      allowUnitLeader: true,
-    })
+    const period = await loadPeriodAndSection(pool, req.user, req.query ?? {})
     const range = attendanceReportRange(req.query?.reportType, req.query?.month, period.term)
     const snapshot = await loadAttendanceReportSnapshot(pool, period, range)
+    const administrativeAlerts = await loadStudentAbsenceAlerts(
+      pool,
+      period,
+      await loadSectionRoster(pool, period)
+    )
     return res.json({
       reportType: req.query.reportType,
       ...snapshot,
+      administrativeAlerts,
     })
   } catch (error) {
     return sendError(res, error, next)
@@ -575,6 +635,11 @@ export async function getAttendanceRecords(req, res, next) {
 }
 
 async function refreshAttendanceReportSummaries(executor, period) {
+  const administrativeAlerts = await loadStudentAbsenceAlerts(
+    executor,
+    period,
+    await loadSectionRoster(executor, period)
+  )
   const [reports] = await executor.execute(
     `SELECT id, report_type AS reportType, report_month AS reportMonth
      FROM attendance_report_submissions
@@ -595,6 +660,7 @@ async function refreshAttendanceReportSummaries(executor, period) {
       semesterName: snapshot.semesterName,
       section: snapshot.section,
       range: snapshot.range,
+      administrativeAlerts,
     }
     await executor.execute(
       `UPDATE attendance_report_submissions
@@ -638,9 +704,7 @@ export async function updateAttendanceRecord(req, res, next) {
 
     connection = await pool.getConnection()
     await connection.beginTransaction()
-    const period = await loadPeriodAndSection(connection, req.user, body, {
-      allowUnitLeader: true,
-    })
+    const period = await loadPeriodAndSection(connection, req.user, body)
     validateDateRange(body.date, body.date, period.term)
     const [[record]] = await connection.execute(
       `SELECT id
@@ -689,6 +753,11 @@ export async function submitAttendanceReport(req, res, next) {
     const period = await loadPeriodAndSection(connection, req.user, body)
     const range = attendanceReportRange(body.reportType, body.month, period.term)
     const snapshot = await loadAttendanceReportSnapshot(connection, period, range)
+    const administrativeAlerts = await loadStudentAbsenceAlerts(
+      connection,
+      period,
+      await loadSectionRoster(connection, period)
+    )
     if (!snapshot.summary.recordedDays) {
       const error = new Error('Save daily attendance for this section before submitting the report.')
       error.status = 400
@@ -703,6 +772,7 @@ export async function submitAttendanceReport(req, res, next) {
       semesterName: snapshot.semesterName,
       section: snapshot.section,
       range: snapshot.range,
+      administrativeAlerts,
     }
     const summaryJson = JSON.stringify(summary)
     const [[existing]] = await connection.execute(
@@ -761,6 +831,7 @@ export async function submitAttendanceReport(req, res, next) {
       reportType: body.reportType,
       reportMonth: range.month,
       summary,
+      administrativeAlerts,
     })
   } catch (error) {
     if (connection) await connection.rollback()
@@ -775,8 +846,8 @@ export async function submitAttendanceReport(req, res, next) {
 
 export async function getAttendanceOptions(req, res, next) {
   try {
-    if (req.user?.role !== 'Teacher') {
-      return res.status(403).json({ message: 'Only homeroom Teachers can access attendance entry options.' })
+    if (!getAttendanceSectionScope(req.user)) {
+      return res.status(403).json({ message: 'Only Unit Leaders or homeroom Teachers can access attendance entry options.' })
     }
     const schoolId = await getAttendanceSchoolId(pool, req.user)
     if (!schoolId) return res.status(403).json({ message: 'Your account is not assigned to a school.' })
@@ -820,15 +891,9 @@ export async function getAttendanceOptions(req, res, next) {
       if (selectedTermId && !terms.some((term) => Number(term.id) === selectedTermId)) {
         return res.status(404).json({ message: 'Semester not found in the selected academic year.' })
       }
-      const term = terms.find((item) => Number(item.id) === selectedTermId)
+      const sectionScope = getAttendanceSectionScope(req.user, selectedYear.id)
       const sectionValues = [schoolId, selectedYear.id, selectedYear.name]
-      let termScope = ''
-      if (term) {
-        termScope = 'AND (section.academic_term_id IS NULL OR section.academic_term_id = ?)'
-        sectionValues.push(term.id)
-      }
-      const teacherScope = 'AND section.homeroom_teacher_id = ?'
-      sectionValues.push(req.user.id)
+      sectionValues.push(...sectionScope.parameters)
       ;[sections] = await pool.execute(
         `SELECT section.id, section.grade_level AS gradeLevel,
                 section.section_name AS sectionName, section.stream,
@@ -836,11 +901,12 @@ export async function getAttendanceOptions(req, res, next) {
                 section.academic_year_id AS academicYearId
          FROM school_sections section
          WHERE section.school_id = ?
+           AND section.is_active = TRUE
            AND (section.academic_year_id = ? OR (
              section.academic_year_id IS NULL
              AND (section.academic_year_label IS NULL OR section.academic_year_label = ?)
            ))
-           ${termScope} ${teacherScope}
+           ${sectionScope.sql}
          ORDER BY section.grade_level, section.section_name, section.stream`,
         sectionValues
       )
@@ -929,8 +995,13 @@ export async function saveDailyAttendance(req, res, next) {
         values
       )
     }
+    const administrativeAlerts = await loadStudentAbsenceAlerts(connection, period, roster)
     await connection.commit()
-    return res.json({ message: 'Daily attendance saved.', savedCount: entries.length })
+    return res.json({
+      message: 'Daily attendance saved.',
+      savedCount: entries.length,
+      administrativeAlerts,
+    })
   } catch (error) {
     if (connection) await connection.rollback()
     return sendError(res, error, next)

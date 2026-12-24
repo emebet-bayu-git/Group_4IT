@@ -5,18 +5,42 @@ const dispatchLevels = ['Regional', 'Zone', 'Woreda']
 
 function cleanText(value, maximumLength) {
   if (typeof value !== 'string') return ''
-  return value.trim().slice(0, maximumLength)
+  const text = value.trim()
+  return text.length <= maximumLength ? text : ''
 }
 
 function validateScope(scope) {
   if (!reportLevels.includes(scope.level)) return 'Choose a valid reporting level.'
   if (!scope.region) return 'Choose a region.'
-  if (['Zone', 'Woreda'].includes(scope.level) && !scope.zone) return 'Choose a zone.'
+  if (['Zone', 'Woreda', 'School'].includes(scope.level) && !scope.zone) return 'Choose a zone.'
   if (scope.level === 'Woreda' && !scope.woreda) return 'Choose a woreda.'
   if (scope.level === 'School'
-    && (!Number.isSafeInteger(Number(scope.schoolId)) || Number(scope.schoolId) < 1)) return 'Choose a school.'
+    && (!scope.woreda || !/^\d+$/.test(String(scope.schoolId))
+      || !Number.isSafeInteger(Number(scope.schoolId)) || Number(scope.schoolId) < 1)) return 'Choose a school.'
   if (!scope.academicYear || !scope.semester) return 'Choose an academic year and semester.'
   return null
+}
+
+function getAssignedRegionError(supervisor) {
+  if (!supervisor?.assignedRegion) {
+    return 'Assign this Supervisor to a school with a region before accessing regional reports.'
+  }
+  return null
+}
+
+function isValidSnapshot(snapshot, scope) {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)
+    || !Array.isArray(snapshot.schools) || !snapshot.totals || typeof snapshot.totals !== 'object'
+    || !snapshot.scope || snapshot.scope.level !== scope.level
+    || snapshot.scope.region !== scope.region
+    || snapshot.scope.zone !== scope.zone
+    || snapshot.scope.woreda !== scope.woreda
+    || String(snapshot.scope.schoolId ?? '') !== String(scope.schoolId ?? '')
+    || snapshot.scope.academicYear !== scope.academicYear
+    || snapshot.scope.semester !== scope.semester) {
+    return false
+  }
+  return Buffer.byteLength(JSON.stringify(snapshot), 'utf8') <= 1000000
 }
 
 export function summarizeSupervisorSchools(rows) {
@@ -53,8 +77,11 @@ export function summarizeSupervisorSchools(rows) {
 
 async function getActiveSupervisor(userId) {
   const [[supervisor]] = await pool.execute(
-    `SELECT account.full_name AS name, account.signature_url AS signatureUrl
+    `SELECT account.full_name AS name, account.signature_url AS signatureUrl,
+            school.region AS assignedRegion
      FROM users account
+     LEFT JOIN schools school ON school.id = account.school_id
+       AND school.is_active = TRUE AND LOWER(school.status) = 'active'
      WHERE account.id = ? AND account.is_active = TRUE
        AND (
          account.role = 'Supervisor'
@@ -74,47 +101,95 @@ export async function getSupervisorReportOptions(req, res, next) {
   try {
     const supervisor = await getActiveSupervisor(req.user.id)
     if (!supervisor) return res.status(403).json({ message: 'An active Supervisor account is required.' })
+    const assignmentError = getAssignedRegionError(supervisor)
+    if (assignmentError) return res.status(403).json({ message: assignmentError })
 
-    const [[schools], [periods], [dispatchStats], [dispatches]] = await Promise.all([
+    const [[schools], [periodRows], [dispatchStats], [dispatches], [studentStats]] = await Promise.all([
       pool.execute(
         `SELECT id, name, region, zone, wereda,
                 logo_path AS logoPath,
                 COALESCE(school_stamp_url, stamp_path, stamp_url) AS stampPath
          FROM schools
-         WHERE is_active = TRUE AND LOWER(status) = 'active'
-         ORDER BY region, zone, wereda, name`
+         WHERE is_active = TRUE AND LOWER(status) = 'active' AND region = ?
+         ORDER BY region, zone, wereda, name`,
+        [supervisor.assignedRegion]
       ),
       pool.execute(
-        `SELECT DISTINCT year.name AS academicYear, term.name AS semester
+        `SELECT year.name AS academicYear, term.name AS semester,
+                MAX(year.is_current = TRUE AND term.is_active = TRUE) AS isCurrent
          FROM academic_years year
          JOIN academic_terms term ON term.school_id = year.school_id
            AND term.academic_year_id = year.id
          JOIN schools school ON school.id = year.school_id
          WHERE school.is_active = TRUE AND LOWER(school.status) = 'active'
-         ORDER BY academicYear DESC, semester`
+           AND school.region = ?
+         GROUP BY year.name, term.name
+         ORDER BY isCurrent DESC, academicYear DESC, semester`,
+        [supervisor.assignedRegion]
       ),
       pool.execute(
         `SELECT COUNT(*) AS dispatchCount
          FROM supervisor_report_dispatches
-         WHERE sent_by_user_id = ?`,
-        [req.user.id]
+        WHERE region = ?`,
+        [supervisor.assignedRegion]
       ),
       pool.execute(
         `SELECT id, target_level AS targetLevel, recipient_name AS recipientName,
                 recipient_organization AS recipientOrganization,
                 recipient_email AS recipientEmail, delivery_status AS deliveryStatus,
+                region, zone, woreda, academic_year AS academicYear, semester,
                 created_at AS createdAt
          FROM supervisor_report_dispatches
-         WHERE sent_by_user_id = ?
+         WHERE region = ?
          ORDER BY created_at DESC, id DESC
-         LIMIT 10`,
-        [req.user.id]
+         LIMIT 100`,
+        [supervisor.assignedRegion]
+      ),
+      pool.execute(
+        `SELECT COUNT(DISTINCT student.id) AS totalStudents
+         FROM students student
+         JOIN users studentAccount ON studentAccount.id = student.user_id
+           AND studentAccount.school_id = student.school_id
+           AND studentAccount.role = 'Student' AND studentAccount.is_active = TRUE
+         JOIN schools school ON school.id = student.school_id
+         WHERE school.is_active = TRUE AND LOWER(school.status) = 'active'
+           AND school.region = ? AND student.status IN ('Active', 'Unassigned')`,
+        [supervisor.assignedRegion]
       ),
     ])
+    const periods = periodRows.map(({ academicYear, semester }) => ({ academicYear, semester }))
+    let passRate = 0
+    const currentPeriod = periods[0]
+    if (currentPeriod) {
+      const [[outcomes]] = await pool.execute(
+        `SELECT COUNT(*) AS gradedStudents,
+                COALESCE(SUM(summary.average_100 >= 50), 0) AS passingStudents
+         FROM approved_student_term_summaries summary
+         JOIN schools school ON school.id = summary.school_id
+           AND school.is_active = TRUE AND LOWER(school.status) = 'active'
+         JOIN academic_years year ON year.id = summary.academic_year_id
+           AND year.school_id = summary.school_id AND year.name = ?
+         JOIN academic_terms term ON term.id = summary.term_id
+           AND term.school_id = summary.school_id AND term.academic_year_id = year.id
+           AND term.name = ?
+         WHERE school.region = ?`,
+        [currentPeriod.academicYear, currentPeriod.semester, supervisor.assignedRegion]
+      )
+      const gradedStudents = Number(outcomes?.gradedStudents) || 0
+      passRate = gradedStudents
+        ? Math.round((Number(outcomes.passingStudents) || 0) / gradedStudents * 1000) / 10
+        : 0
+    }
     return res.json({
       schools,
-      periods: periods.map(({ academicYear, semester }) => ({ academicYear, semester })),
-      supervisor,
+      periods,
+      supervisor: { name: supervisor.name, signatureUrl: supervisor.signatureUrl },
+      scope: { region: supervisor.assignedRegion },
+      overview: {
+        managedSchools: schools.length,
+        totalStudents: Number(studentStats[0]?.totalStudents) || 0,
+        overallPassRate: passRate,
+      },
       dispatchCount: Number(dispatchStats[0]?.dispatchCount) || 0,
       recentDispatches: dispatches,
     })
@@ -127,6 +202,8 @@ export async function generateSupervisorTotalReport(req, res, next) {
   try {
     const supervisor = await getActiveSupervisor(req.user.id)
     if (!supervisor) return res.status(403).json({ message: 'An active Supervisor account is required.' })
+    const assignmentError = getAssignedRegionError(supervisor)
+    if (assignmentError) return res.status(403).json({ message: assignmentError })
 
     const scope = {
       level: cleanText(req.body?.level, 20),
@@ -139,6 +216,49 @@ export async function generateSupervisorTotalReport(req, res, next) {
     }
     const scopeError = validateScope(scope)
     if (scopeError) return res.status(400).json({ message: scopeError })
+    if (scope.region !== supervisor.assignedRegion) {
+      return res.status(403).json({ message: 'Reports are limited to your assigned region.' })
+    }
+    if (scope.level === 'School') scope.schoolId = Number(scope.schoolId)
+
+    const [[periodExists]] = await pool.execute(
+      `SELECT 1
+       FROM schools school
+       JOIN academic_years year ON year.school_id = school.id AND year.name = ?
+       JOIN academic_terms term ON term.school_id = school.id
+         AND term.academic_year_id = year.id AND term.name = ?
+       WHERE school.is_active = TRUE AND LOWER(school.status) = 'active'
+         AND school.region = ?
+       LIMIT 1`,
+      [scope.academicYear, scope.semester, supervisor.assignedRegion]
+    )
+    if (!periodExists) {
+      return res.status(400).json({ message: 'Choose an academic period available in your assigned region.' })
+    }
+    if (scope.level !== 'Regional') {
+      const locationConditions = [
+        'school.is_active = TRUE',
+        "LOWER(school.status) = 'active'",
+        'school.region = ?',
+        'school.zone = ?',
+      ]
+      const locationParameters = [supervisor.assignedRegion, scope.zone]
+      if (['Woreda', 'School'].includes(scope.level)) {
+        locationConditions.push('school.wereda = ?')
+        locationParameters.push(scope.woreda)
+      }
+      if (scope.level === 'School') {
+        locationConditions.push('school.id = ?')
+        locationParameters.push(scope.schoolId)
+      }
+      const [[matchingSchool]] = await pool.execute(
+        `SELECT 1 FROM schools school WHERE ${locationConditions.join(' AND ')} LIMIT 1`,
+        locationParameters
+      )
+      if (!matchingSchool) {
+        return res.status(400).json({ message: 'No active schools match these filters.' })
+      }
+    }
 
     const conditions = [
       'school.is_active = TRUE',
@@ -154,11 +274,11 @@ export async function generateSupervisorTotalReport(req, res, next) {
       scope.semester,
       scope.region,
     ]
-    if (['Zone', 'Woreda'].includes(scope.level)) {
+    if (['Zone', 'Woreda', 'School'].includes(scope.level)) {
       conditions.push('school.zone = ?')
       parameters.push(scope.zone)
     }
-    if (scope.level === 'Woreda') {
+    if (['Woreda', 'School'].includes(scope.level)) {
       conditions.push('school.wereda = ?')
       parameters.push(scope.woreda)
     }
@@ -238,11 +358,44 @@ export async function generateSupervisorTotalReport(req, res, next) {
        ORDER BY school.zone, school.wereda, school.name`,
       parameters
     )
+    const subjectConditions = [
+      'school.is_active = TRUE',
+      "LOWER(school.status) = 'active'",
+      'school.region = ?',
+      'archived.academic_year = ?',
+      'archived.semester = ?',
+    ]
+    const subjectParameters = [scope.region, scope.academicYear, scope.semester]
+    if (['Zone', 'Woreda', 'School'].includes(scope.level)) {
+      subjectConditions.push('school.zone = ?')
+      subjectParameters.push(scope.zone)
+    }
+    if (['Woreda', 'School'].includes(scope.level)) {
+      subjectConditions.push('school.wereda = ?')
+      subjectParameters.push(scope.woreda)
+    }
+    if (scope.level === 'School') {
+      subjectConditions.push('school.id = ?')
+      subjectParameters.push(scope.schoolId)
+    }
+    const [subjectPerformance] = await pool.execute(
+      `SELECT archived.subject,
+              COUNT(*) AS gradedStudents,
+              COALESCE(SUM(archived.total_100 >= 50), 0) AS passingStudents,
+              ROUND(AVG(archived.total_100), 1) AS averageScore
+       FROM permanent_academic_records archived
+       JOIN schools school ON school.id = archived.school_id
+       WHERE ${subjectConditions.join(' AND ')}
+       GROUP BY archived.subject
+       ORDER BY archived.subject`,
+      subjectParameters
+    )
     return res.json({
       generatedAt: new Date().toISOString(),
       scope,
       schools,
       totals: summarizeSupervisorSchools(schools),
+      subjectPerformance,
       supervisor,
     })
   } catch (error) {
@@ -254,6 +407,8 @@ export async function dispatchSupervisorTotalReport(req, res, next) {
   try {
     const supervisor = await getActiveSupervisor(req.user.id)
     if (!supervisor) return res.status(403).json({ message: 'An active Supervisor account is required.' })
+    const assignmentError = getAssignedRegionError(supervisor)
+    if (assignmentError) return res.status(403).json({ message: assignmentError })
 
     const targetLevel = cleanText(req.body?.targetLevel, 20)
     const recipientName = cleanText(req.body?.recipientName, 150)
@@ -277,21 +432,69 @@ export async function dispatchSupervisorTotalReport(req, res, next) {
     if (recipientEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)) {
       return res.status(400).json({ message: 'Provide a valid recipient email address.' })
     }
+    if (region !== supervisor.assignedRegion) {
+      return res.status(403).json({ message: 'Reports are limited to your assigned region.' })
+    }
 
+    const rawReportScope = req.body?.reportScope || {}
+    const reportScope = {
+      level: cleanText(rawReportScope.level, 20),
+      region: cleanText(rawReportScope.region, 100),
+      zone: cleanText(rawReportScope.zone, 100),
+      woreda: cleanText(rawReportScope.woreda, 100),
+      schoolId: rawReportScope.schoolId,
+      academicYear: cleanText(rawReportScope.academicYear, 20),
+      semester: cleanText(rawReportScope.semester, 40),
+    }
+    const reportScopeError = validateScope(reportScope)
+    if (reportScopeError) return res.status(400).json({ message: reportScopeError })
+    if (reportScope.region !== supervisor.assignedRegion) {
+      return res.status(403).json({ message: 'Reports are limited to your assigned region.' })
+    }
+    if (reportScope.academicYear !== academicYear || reportScope.semester !== semester) {
+      return res.status(400).json({ message: 'The report snapshot period must match the dispatch period.' })
+    }
+    const reportSnapshot = req.body?.reportSnapshot
+    if (!isValidSnapshot(reportSnapshot, reportScope)) {
+      return res.status(400).json({ message: 'Generate a valid report before dispatching it.' })
+    }
+    if (targetLevel !== 'Regional') {
+      const targetConditions = [
+        'is_active = TRUE',
+        "LOWER(status) = 'active'",
+        'region = ?',
+        'zone = ?',
+      ]
+      const targetParameters = [supervisor.assignedRegion, zone]
+      if (targetLevel === 'Woreda') {
+        targetConditions.push('wereda = ?')
+        targetParameters.push(woreda)
+      }
+      const [[targetExists]] = await pool.execute(
+        `SELECT 1 FROM schools WHERE ${targetConditions.join(' AND ')} LIMIT 1`,
+        targetParameters
+      )
+      if (!targetExists) return res.status(400).json({ message: 'Choose a recipient scope in your assigned region.' })
+    }
+
+    const recipientZone = targetLevel === 'Regional' ? null : zone
+    const recipientWoreda = targetLevel === 'Woreda' ? woreda : null
     const [result] = await pool.execute(
       `INSERT INTO supervisor_report_dispatches
          (sent_by_user_id, sent_by_name, target_level, region, zone, woreda,
           academic_year, semester, recipient_name, recipient_organization,
-          recipient_email, delivery_status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recorded')`,
-      [req.user.id, supervisor.name, targetLevel, region, zone || null, woreda || null,
-        academicYear, semester, recipientName, recipientOrganization, recipientEmail || null]
+          recipient_email, delivery_status, report_snapshot)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?)`,
+      [req.user.id, supervisor.name, targetLevel, region, recipientZone, recipientWoreda,
+        academicYear, semester, recipientName, recipientOrganization, recipientEmail || null,
+        JSON.stringify(reportSnapshot)]
     )
     const [[dispatch]] = await pool.execute(
       `SELECT id, target_level AS targetLevel, recipient_name AS recipientName,
               recipient_organization AS recipientOrganization,
               recipient_email AS recipientEmail, delivery_status AS deliveryStatus,
-              created_at AS createdAt
+              region, zone, woreda, academic_year AS academicYear,
+              semester, created_at AS createdAt
        FROM supervisor_report_dispatches WHERE id = ?`,
       [result.insertId]
     )
@@ -300,6 +503,39 @@ export async function dispatchSupervisorTotalReport(req, res, next) {
       message: 'Report dispatch was recorded in the audit log. External delivery is not configured.',
       dispatch,
     })
+  } catch (error) {
+    return next(error)
+  }
+}
+
+export async function getSupervisorReportDispatch(req, res, next) {
+  try {
+    const supervisor = await getActiveSupervisor(req.user.id)
+    if (!supervisor) return res.status(403).json({ message: 'An active Supervisor account is required.' })
+    const assignmentError = getAssignedRegionError(supervisor)
+    if (assignmentError) return res.status(403).json({ message: assignmentError })
+    if (!/^\d+$/.test(String(req.params.id)) || Number(req.params.id) < 1) {
+      return res.status(400).json({ message: 'Choose a valid dispatched report.' })
+    }
+    const [[dispatch]] = await pool.execute(
+      `SELECT id, target_level AS targetLevel, region, zone, woreda,
+              academic_year AS academicYear, semester,
+              recipient_name AS recipientName,
+              recipient_organization AS recipientOrganization,
+              recipient_email AS recipientEmail, delivery_status AS deliveryStatus,
+              created_at AS createdAt, report_snapshot AS reportSnapshot
+       FROM supervisor_report_dispatches
+       WHERE id = ? AND region = ? LIMIT 1`,
+      [req.params.id, supervisor.assignedRegion]
+    )
+    if (!dispatch) return res.status(404).json({ message: 'Dispatched report not found.' })
+    if (typeof dispatch.reportSnapshot === 'string') {
+      dispatch.reportSnapshot = JSON.parse(dispatch.reportSnapshot)
+    }
+    if (!dispatch.reportSnapshot || typeof dispatch.reportSnapshot !== 'object') {
+      return res.status(409).json({ message: 'This dispatch has no saved report snapshot.' })
+    }
+    return res.json({ dispatch })
   } catch (error) {
     return next(error)
   }

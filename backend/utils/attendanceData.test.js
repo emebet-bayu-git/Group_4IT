@@ -5,7 +5,6 @@ import {
   attendanceReportRange,
   buildAttendanceReportSummary,
   canReadAttendanceReports,
-  canRecordAttendance,
   normalizeDailyAttendanceEntries,
 } from './attendanceData.js'
 
@@ -16,15 +15,13 @@ test('parses semester labels while rejecting unrelated academic terms', () => {
   assert.equal(attendanceSemesterNumber('Summer'), null)
 })
 
-test('only assigned homeroom Teachers can record; report readers cannot', () => {
-  const section = { homeroomTeacherId: 7 }
-  assert.equal(canRecordAttendance({ id: 7, role: 'Teacher' }, section), true)
-  assert.equal(canRecordAttendance({ id: 8, role: 'Teacher' }, section), false)
-  assert.equal(canRecordAttendance({ id: 7, role: 'Registrar' }, section), false)
-  for (const role of ['Registrar', 'Unit Leader', 'Vice Principal', 'Principal', 'Admin', 'School Admin']) {
+test('only Unit Leaders can read attendance reports', () => {
+  for (const role of ['Unit Leader']) {
     assert.equal(canReadAttendanceReports(role), true)
   }
-  assert.equal(canReadAttendanceReports('Teacher'), false)
+  for (const role of ['Teacher', 'Registrar', 'Vice Principal', 'Principal', 'Admin', 'School Admin']) {
+    assert.equal(canReadAttendanceReports(role), false)
+  }
 })
 
 test('monthly and semester reports resolve scoped date ranges', () => {

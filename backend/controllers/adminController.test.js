@@ -2,7 +2,12 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import bcrypt from 'bcryptjs'
 import { pool } from '../config/db.js'
-import { deleteSchoolAdmin, listUsers, resetSchoolAdminUserPassword } from './adminController.js'
+import {
+  deleteSchoolAdmin,
+  getDashboardStats,
+  listUsers,
+  resetSchoolAdminUserPassword,
+} from './adminController.js'
 
 function createResponse() {
   return {
@@ -245,4 +250,78 @@ test('School Admin password reset enforces the configured password policy', asyn
   assert.equal(res.statusCode, 400)
   assert.match(res.body.message, /at least 10 characters/)
   assert.equal(statements.some(({ sql }) => sql.includes('UPDATE users')), false)
+})
+
+test('school overview counts only students, teachers, and sections in the active period', async (t) => {
+  let enrollmentQuery = ''
+  let teacherQuery = ''
+  t.mock.method(pool, 'execute', async (query, parameters) => {
+    if (query.includes('FROM users WHERE id = ? AND role = ?')) {
+      return [[{ school_id: 4 }]]
+    }
+    if (query.includes('FROM academic_years') && query.includes('academicYearId')) {
+      return [[{
+        academicYearId: 19,
+        academicYear: '2019 E.C',
+        yearStartDate: '2026-09-01',
+        yearEndDate: '2027-08-31',
+      }]]
+    }
+    if (query.includes('FROM academic_terms') && query.includes('academic_year_id = ?')) {
+      return [[{
+        termId: 29,
+        semester: 'Semester 1',
+        startDate: '2026-09-01',
+        isActive: 1,
+        isCurrent: 1,
+      }]]
+    }
+    if (query.includes('SELECT section.id, section.grade_level AS gradeLevel')) {
+      assert.deepEqual(parameters, [4, 19, 29])
+      assert.match(query, /section\.school_id = \?/)
+      assert.match(query, /section\.academic_year_id = \? AND section\.academic_term_id = \?/)
+      return [[
+        { id: 51, gradeLevel: 'Grade 9', sectionName: 'Section A' },
+        { id: 52, gradeLevel: '9', sectionName: 'Section B' },
+      ]]
+    }
+    if (query.includes('COUNT(DISTINCT student.id)')) {
+      enrollmentQuery = query
+      assert.deepEqual(parameters, [19, '2019 E.C', 4, 19, 29])
+      return [[
+        { gradeLevel: 'Grade 9', gender: 'Female', total: 2 },
+        { gradeLevel: '9', gender: 'Male', total: 1 },
+      ]]
+    }
+    if (query.includes('COUNT(DISTINCT activeTeachers.teacherId)')) {
+      teacherQuery = query
+      assert.deepEqual(parameters, [4, 19, 19, 29, 4, 19, 29, 4])
+      return [[{ total: 1 }]]
+    }
+    assert.fail(`Unexpected SQL in active-period overview test: ${query}`)
+  })
+
+  const response = createResponse()
+  await getDashboardStats({ user: { id: 7 } }, response, (error) => { throw error })
+
+  assert.equal(response.statusCode, 200)
+  assert.deepEqual(response.body.academicPeriod, {
+    academicYear: '2019 E.C',
+    semester: 'Semester 1',
+  })
+  assert.equal(response.body.totalRegisteredStudents, 3)
+  assert.equal(response.body.totalActiveTeachers, 1)
+  assert.equal(response.body.totalActiveSections, 2)
+  assert.deepEqual(response.body.enrollmentByGrade, [{ grade: 'Grade 9', students: 3 }])
+  assert.deepEqual(response.body.sectionsByGrade, [{
+    gradeLevel: 'Grade 9',
+    sections: [
+      { id: 51, sectionName: 'Section A' },
+      { id: 52, sectionName: 'Section B' },
+    ],
+  }])
+  assert.match(enrollmentQuery, /student\.enrollment_year_id = \?/)
+  assert.match(enrollmentQuery, /section\.academic_year_id = \? AND section\.academic_term_id = \?/)
+  assert.match(teacherQuery, /assignment\.academic_year_id = \?/)
+  assert.match(teacherQuery, /section\.academic_term_id = \?/)
 })

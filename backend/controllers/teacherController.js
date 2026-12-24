@@ -17,15 +17,25 @@ import { getResultApprovalAuthority } from './resultApprovalController.js'
 import { evaluateAnnualPromotion, evaluatePromotion } from '../../shared/promotionRules.js'
 import { parseFlexibleDate } from '../../shared/ethiopianCalendar.js'
 import { deriveStudentDateOfBirth } from '../../shared/studentAge.js'
+import { isValidEthiopianMobilePhone } from '../../shared/ethiopianMobilePhone.js'
 import { recordActivity } from '../utils/activityLog.js'
-import { canTransitionSectionResultStatus } from '../utils/sectionResultWorkflow.js'
+import {
+  canSubmitSectionResultsToRegistrar,
+  canTransitionSectionResultStatus,
+  getSectionResultWorkflowStage,
+  isValidRegistrarQueueSubmission,
+} from '../utils/sectionResultWorkflow.js'
 import {
   getAcademicPeriodHint,
   getActiveAcademicPeriod,
+  matchesAcademicPeriod,
   normalizeSemesterNumber,
 } from '../utils/activeAcademicPeriod.js'
 import { getAcademicYearStart, mergeAcademicYearOptions } from '../utils/academicYearOptions.js'
 import { getActiveSchoolSignatories } from '../utils/activeSchoolSignatories.js'
+import { resolveTeacherIdentity } from '../utils/teacherIdentity.js'
+import { getTeacherMarksWorkflow } from '../utils/teacherMarksWorkflow.js'
+import { getActiveEnrolledSectionCounts } from '../utils/activeEnrolledSectionCounts.js'
 import {
   validatePriorSchoolTranscriptPayload,
   validatePriorTranscriptAttachment,
@@ -37,6 +47,20 @@ import {
 } from '../utils/resultTransfer.js'
 
 const validId = (value) => /^\d+$/.test(String(value)) && Number.isSafeInteger(Number(value)) && Number(value) > 0
+const submittedSubjectStatuses = new Set([
+  'submitted_to_homeroom',
+  'submitted_to_unit_leader',
+  'submitted_to_registrar',
+  'forwarded_to_registrar',
+  'approved',
+  'approved_by_principal',
+  'locked',
+  'published',
+])
+function isVerifiedRegistrarSubmission(sectionSubmission, subjectSubmission) {
+  return getSectionResultWorkflowStage(sectionSubmission, [subjectSubmission]) >= 2
+}
+
 const normalizeSemesterName = (name) => {
   const semesterNumber = normalizeSemesterNumber(name)
   return semesterNumber ? `semester ${semesterNumber}` : String(name || '').trim().toLowerCase()
@@ -79,6 +103,12 @@ const normalizeGradeSql = (value) =>
   `REPLACE(REPLACE(UPPER(TRIM(${normalizeSqlValue(value)})) COLLATE utf8mb4_unicode_ci, 'GRADE', ''), ' ', '')`
 const normalizeSectionSql = (value) =>
   `REPLACE(REPLACE(REPLACE(UPPER(TRIM(${normalizeSqlValue(value)})) COLLATE utf8mb4_unicode_ci, 'SECTION', ''), ' ', ''), '·', '')`
+const normalizeTeacherGrade = (value) => {
+  const text = String(value ?? '').trim()
+  const match = /^(?:grade\s*)?(\d+)$/i.exec(text)
+  return match ? `Grade ${Number(match[1])}` : text
+}
+
 function sectionIdentity(section) {
   const normalize = (value) => String(value ?? '').trim().toLowerCase().replace(/^section\s*/, '')
   const grade = normalize(section.gradeLevel).replace(/^grade\s*/, '')
@@ -88,12 +118,66 @@ function sectionIdentity(section) {
     ['11', '12'].includes(grade) ? normalize(section.stream) : '',
   ].join('\u0000')
 }
+
+function isSameAcademicYear(section, period) {
+  const sectionYearId = section.academicYearId ?? section.academic_year_id
+  if (sectionYearId !== null && sectionYearId !== undefined) {
+    return Number(sectionYearId) === Number(period.academicYearId)
+  }
+  return matchesAcademicPeriod(
+    { ...section, academicTermId: period.termId },
+    period
+  )
+}
+
+async function getTeacherPeriodSections(executor, schoolId, period) {
+  if (!period) return []
+  const activeSections = await getActiveSections(executor, schoolId, period)
+  if (!period.termId) return activeSections
+
+  const sectionKeys = new Set(activeSections.map(sectionIdentity))
+  const [earlierSections] = await executor.execute(
+    `SELECT section.id, section.grade_level AS gradeLevel,
+            section.section_name AS sectionName,
+            section.academic_year_id AS academicYearId,
+            section.academic_year_label AS academicYearLabel,
+            section.academic_term_id AS academicTermId,
+            section.stream,
+            section.homeroom_teacher_id AS homeroomTeacherId,
+            homeroom.full_name AS homeroomTeacherName,
+            term.start_date AS termStartDate
+     FROM school_sections section
+     JOIN academic_terms term ON term.id = section.academic_term_id
+       AND term.school_id = section.school_id
+     JOIN academic_terms activeTerm ON activeTerm.id = ?
+       AND activeTerm.school_id = section.school_id
+     LEFT JOIN users homeroom ON homeroom.id = section.homeroom_teacher_id
+       AND homeroom.school_id = section.school_id
+     WHERE section.school_id = ? AND COALESCE(section.is_active, 0) = 1
+       AND (section.academic_year_id = ? OR section.academic_year_id IS NULL)
+       AND term.start_date < activeTerm.start_date
+     ORDER BY term.start_date DESC, section.id DESC`,
+    [period.termId, schoolId, period.academicYearId]
+  )
+
+  const carriedSections = []
+  for (const section of earlierSections) {
+    if (!isSameAcademicYear(section, period)) continue
+    const key = sectionIdentity(section)
+    if (sectionKeys.has(key)) continue
+    sectionKeys.add(key)
+    carriedSections.push(section)
+  }
+  return [...activeSections, ...carriedSections]
+}
+
 const sectionResultSubmitterScope = `(
   UPPER(REPLACE(submitter.role, ' ', '_')) = 'UNIT_LEADER'
   OR EXISTS (
     SELECT 1 FROM unit_leader_section_assignments assignedUnitLeader
     WHERE assignedUnitLeader.section_id = submission.section_id
       AND assignedUnitLeader.school_id = submission.school_id
+      AND assignedUnitLeader.academic_year_id = submission.academic_year_id
       AND assignedUnitLeader.unit_leader_id = submitter.id
   )
   OR EXISTS (
@@ -187,6 +271,7 @@ async function getAssignedSectionUnitLeader(executor, section, schoolId, period)
        AND leader.school_id = assignment.school_id
        AND leader.is_active = TRUE
      WHERE assignment.school_id = ? AND candidate.is_active = TRUE
+       AND assignment.academic_year_id = candidate.academic_year_id
        AND (
          UPPER(REPLACE(leader.role, '_', ' ')) COLLATE utf8mb4_unicode_ci = 'UNIT LEADER'
          OR EXISTS (
@@ -215,22 +300,17 @@ async function getTeacherContext(user, request = null) {
     ? user.assignedRoles
     : await getAssignedRoles({ id: userId })
   if (!assignedRoles.includes('Teacher') && !assignedRoles.includes('Unit Leader')) return null
-  const [[teacher]] = await pool.execute(
-    `SELECT school_id AS schoolId
-     FROM users
-     WHERE id = ? AND is_active = TRUE
-     LIMIT 1`,
-    [userId]
-  )
-  if (!teacher?.schoolId) return null
+  const identity = await resolveTeacherIdentity(pool, userId)
+  if (!identity) return null
   const role = user.role
   const period = await getActiveAcademicPeriod(
-    pool, teacher.schoolId, getAcademicPeriodHint(request)
+    pool, identity.schoolId, getAcademicPeriodHint(request)
   )
   return {
-    schoolId: teacher.schoolId,
+    ...identity,
     role,
     hasTeacherRole: assignedRoles.includes('Teacher'),
+    hasUnitLeaderRole: assignedRoles.includes('Unit Leader'),
     period: period ? { ...period, semester: formatSemesterName(period.semester) } : null,
   }
 }
@@ -245,6 +325,7 @@ async function canUnitLeaderAccessSection(context, userId, sectionId, executor =
      JOIN school_sections requestedSection ON requestedSection.id = ?
        AND requestedSection.school_id = assignment.school_id
      WHERE assignment.school_id = ? AND assignment.unit_leader_id = ?
+       AND assignment.academic_year_id = assignedSection.academic_year_id
        AND assignedSection.academic_year_id = ?
        AND requestedSection.academic_year_id = ?
        AND ${normalizeGradeSql('assignedSection.grade_level')}
@@ -260,13 +341,89 @@ async function canUnitLeaderAccessSection(context, userId, sectionId, executor =
   return Boolean(assignment)
 }
 
+async function hasCurrentUnitLeaderSectionAssignment(context, userId, sectionId, executor = pool, lock = false) {
+  if (!context.period || !validId(sectionId)) return false
+  const [assignments] = await executor.execute(
+    `SELECT assignedSection.academic_year_id AS academicYearId,
+          assignedSection.academic_year_label AS academicYearLabel
+     FROM unit_leader_section_assignments assignment
+     JOIN school_sections assignedSection ON assignedSection.id = assignment.section_id
+       AND assignedSection.school_id = assignment.school_id
+     JOIN academic_terms activeTerm ON activeTerm.id = ?
+       AND activeTerm.school_id = assignment.school_id
+     JOIN school_sections requestedSection ON requestedSection.id = ?
+       AND requestedSection.school_id = assignment.school_id
+     LEFT JOIN academic_terms requestedTerm ON requestedTerm.id = requestedSection.academic_term_id
+       AND requestedTerm.school_id = requestedSection.school_id
+     WHERE assignment.school_id = ? AND assignment.unit_leader_id = ?
+       AND assignment.academic_year_id = ?
+       AND COALESCE(assignedSection.is_active, 0) = 1
+       AND COALESCE(requestedSection.is_active, 0) = 1
+       AND (assignedSection.academic_year_id = ? OR (
+         assignedSection.academic_year_id IS NULL
+         AND (assignedSection.academic_year_label IS NULL OR assignedSection.academic_year_label = ?)
+       ))
+       AND (requestedSection.academic_year_id = ? OR (
+         requestedSection.academic_year_id IS NULL
+         AND (requestedSection.academic_year_label IS NULL
+           OR requestedSection.academic_year_label = ?)
+       ))
+       AND (requestedSection.academic_term_id IS NULL
+         OR requestedSection.academic_term_id = activeTerm.id
+         OR (
+           requestedTerm.start_date < activeTerm.start_date
+           AND NOT EXISTS (
+             SELECT 1 FROM school_sections currentSection
+             WHERE currentSection.school_id = requestedSection.school_id
+               AND currentSection.is_active = TRUE
+               AND (currentSection.academic_year_id = ? OR (
+                 currentSection.academic_year_id IS NULL
+                 AND (currentSection.academic_year_label IS NULL
+                   OR currentSection.academic_year_label = ?)
+               ))
+               AND currentSection.academic_term_id = activeTerm.id
+               AND ${normalizeGradeSql('currentSection.grade_level')}
+                 = ${normalizeGradeSql('requestedSection.grade_level')}
+               AND ${normalizeSectionSql('currentSection.section_name')}
+                 = ${normalizeSectionSql('requestedSection.section_name')}
+               AND currentSection.stream COLLATE utf8mb4_unicode_ci
+                 <=> requestedSection.stream COLLATE utf8mb4_unicode_ci
+           )
+         ))
+       AND ${normalizeGradeSql('assignedSection.grade_level')} = ${normalizeGradeSql('requestedSection.grade_level')}
+       AND ${normalizeSectionSql('assignedSection.section_name')} = ${normalizeSectionSql('requestedSection.section_name')}
+       AND assignedSection.stream COLLATE utf8mb4_unicode_ci
+         <=> requestedSection.stream COLLATE utf8mb4_unicode_ci
+     LIMIT 1 ${lock ? 'FOR UPDATE' : ''}`,
+    [
+      Number(context.period.termId),
+      Number(sectionId),
+      Number(context.schoolId),
+      Number(userId),
+      Number(context.period.academicYearId),
+      Number(context.period.academicYearId),
+      context.period.academicYear,
+      Number(context.period.academicYearId),
+      context.period.academicYear,
+      Number(context.period.academicYearId),
+      context.period.academicYear,
+    ]
+  )
+  return assignments.length > 0
+}
+
 async function getUnitLeaderAssignedActiveSections(context, userId, executor = pool) {
   if (!context.period) return []
-  const activeSections = await getActiveSections(
-    executor, context.schoolId, context.period
+  const schoolId = Number(context.schoolId)
+  const unitLeaderId = Number(userId)
+  const academicYearId = Number(context.period.academicYearId)
+  const termId = Number(context.period.termId)
+  const period = { ...context.period, academicYearId, termId }
+  const configuredSections = await getTeacherPeriodSections(
+    executor, schoolId, period
   )
-  if (!activeSections.length) return []
-  const assignments = context.role === 'Unit Leader'
+  if (!configuredSections.length) return []
+  const assignments = context.hasUnitLeaderRole
     ? (await executor.execute(
       `SELECT assignedSection.grade_level AS gradeLevel,
               assignedSection.section_name AS sectionName, assignedSection.stream
@@ -274,21 +431,121 @@ async function getUnitLeaderAssignedActiveSections(context, userId, executor = p
        JOIN school_sections assignedSection ON assignedSection.id = assignment.section_id
          AND assignedSection.school_id = assignment.school_id
        WHERE assignment.school_id = ? AND assignment.unit_leader_id = ?
-         AND assignedSection.academic_year_id = ? AND assignedSection.is_active = TRUE`,
-      [context.schoolId, userId, context.period.academicYearId]
+         AND assignment.academic_year_id = ?
+         AND (assignedSection.academic_year_id = ? OR (
+           assignedSection.academic_year_id IS NULL
+           AND (assignedSection.academic_year_label IS NULL OR assignedSection.academic_year_label = ?)
+         ))
+         AND COALESCE(assignedSection.is_active, 0) = 1`,
+      [
+        schoolId,
+        unitLeaderId,
+        academicYearId,
+        academicYearId,
+        context.period.academicYear,
+      ]
     ))[0]
     : []
   const assignedKeys = new Set(assignments.map(sectionIdentity))
-  return activeSections.filter((section) => assignedKeys.has(sectionIdentity(section))
-     || Number(section.homeroomTeacherId) === Number(userId))
+  const assignedSections = configuredSections.filter((section) => (
+    assignedKeys.has(sectionIdentity(section))
+    || Number(section.homeroomTeacherId) === Number(userId)
+  ))
+  if (!assignedSections.length) return []
+  const activeEnrollmentCounts = await getActiveEnrolledSectionCounts(
+    executor,
+    schoolId,
+    period,
+    configuredSections.map((section) => Number(section.id))
+  )
+  return assignedSections
+    .map((section) => ({
+      ...section,
+      studentCount: activeEnrollmentCounts.get(Number(section.id)) || 0,
+    }))
+    .filter((section) => section.studentCount > 0)
 }
 
 async function getActiveHomeroomSections(context, userId, executor = pool) {
   if (!context.period) return []
-  const sections = await getActiveSections(
+  const sections = await getTeacherPeriodSections(
     executor, context.schoolId, context.period
   )
-  return sections.filter((section) => Number(section.homeroomTeacherId) === Number(userId))
+  const [assignments] = await executor.execute(
+    `SELECT assignedSection.grade_level AS gradeLevel,
+            assignedSection.section_name AS sectionName, assignedSection.stream
+     FROM school_sections assignedSection
+     WHERE assignedSection.school_id = ? AND assignedSection.homeroom_teacher_id = ?
+       AND COALESCE(assignedSection.is_active, 0) = 1
+     AND (assignedSection.academic_year_id = ? OR (
+       assignedSection.academic_year_id IS NULL
+       AND (assignedSection.academic_year_label IS NULL OR assignedSection.academic_year_label = ?)
+     ))`,
+    [
+      context.schoolId,
+      userId,
+      context.period.academicYearId,
+      context.period.academicYear,
+    ]
+  )
+  const assignedKeys = new Set(assignments.map(sectionIdentity))
+  return sections.filter((section) => (
+    Number(section.homeroomTeacherId) === Number(userId)
+    || assignedKeys.has(sectionIdentity(section))
+  ))
+}
+
+async function getTeacherClassAssignment(executor, context, assignmentId) {
+  const periodSections = await getTeacherPeriodSections(
+    executor, context.schoolId, context.period
+  )
+  const sectionIds = periodSections.map((section) => Number(section.id))
+  if (!sectionIds.length) return null
+
+  const [[assignment]] = await executor.execute(
+    `SELECT assignment.id, assignedSection.id AS assignmentSectionId,
+            assignedSubject.id AS subjectId, section.id AS sectionId,
+            section.grade_level AS gradeLevel,
+            section.section_name AS sectionName, section.stream,
+            assignment.subject
+     FROM teacher_class_assignments assignment
+     JOIN school_sections assignedSection ON assignedSection.id = assignment.section_id
+       AND assignedSection.school_id = assignment.school_id
+       AND COALESCE(assignedSection.is_active, 0) = 1
+     JOIN school_sections section ON section.school_id = assignment.school_id
+       AND section.is_active = TRUE
+       AND section.id IN (${sectionIds.map(() => '?').join(', ')})
+       AND ${normalizeGradeSql('section.grade_level')} = ${normalizeGradeSql('assignedSection.grade_level')}
+       AND ${normalizeSectionSql('section.section_name')} = ${normalizeSectionSql('assignedSection.section_name')}
+       AND section.stream COLLATE utf8mb4_unicode_ci
+         <=> assignedSection.stream COLLATE utf8mb4_unicode_ci
+     JOIN school_subjects assignedSubject ON assignedSubject.school_id = assignment.school_id
+       AND assignedSubject.name COLLATE utf8mb4_unicode_ci = assignment.subject COLLATE utf8mb4_unicode_ci
+     JOIN section_subject_teachers activeAssignment ON activeAssignment.school_id = assignment.school_id
+       AND activeAssignment.section_id = assignedSection.id
+       AND activeAssignment.subject_id = assignedSubject.id
+       AND activeAssignment.teacher_id = assignment.teacher_id
+       AND activeAssignment.academic_year_id = ?
+     WHERE assignment.id = ? AND assignment.teacher_id = ? AND assignment.school_id = ?
+       AND (assignedSection.academic_year_id = ? OR (
+         assignedSection.academic_year_id IS NULL
+         AND (assignedSection.academic_year_label IS NULL
+           OR assignedSection.academic_year_label = ?)
+       ))
+       AND (activeAssignment.academic_year_id = assignedSection.academic_year_id
+         OR assignedSection.academic_year_id IS NULL)
+     LIMIT 1`,
+    [
+      ...sectionIds,
+      context.period.academicYearId,
+      assignmentId,
+      context.teacherId,
+      context.schoolId,
+      context.period.academicYearId,
+      context.period.academicYear,
+    ]
+  )
+  return assignment || null
 }
 
 async function getSectionYearMembers(executor, schoolId, period, section) {
@@ -296,95 +553,120 @@ async function getSectionYearMembers(executor, schoolId, period, section) {
   return assignments.filter((assignment) => isSameSectionAssignment(assignment, section))
 }
 
+async function markSubjectSubmissionNeedsResubmission(executor, classAssignment, context) {
+  await executor.execute(
+    `UPDATE teacher_subject_result_submissions
+     SET status = 'DRAFT'
+     WHERE assignment_id = ? AND section_id = ? AND school_id = ?
+       AND academic_year_id = ? AND term_id = ?
+       AND status IN
+         ('SUBMITTED_TO_UNIT_LEADER', 'FORWARDED_TO_REGISTRAR',
+          'SUBMITTED_TO_REGISTRAR', 'APPROVED', 'LOCKED')`,
+    [
+      classAssignment.id,
+      classAssignment.sectionId,
+      context.schoolId,
+      context.period.academicYearId,
+      context.period.termId,
+    ]
+  )
+}
+
 export async function listTeacherClasses(req, res, next) {
   try {
     const context = await getTeacherContext(req.user, req)
     if (!context) return res.status(403).json({ message: 'Your teacher account is not assigned to a school.' })
-    const [classes] = await pool.execute(
-      `SELECT assignment.id, section.id AS sectionId, assignedSubject.id AS subjectId,
+    const periodSections = await getTeacherPeriodSections(
+      pool, context.schoolId, context.period
+    )
+    const periodSectionIds = periodSections.map((section) => Number(section.id))
+    const [classRows] = periodSectionIds.length
+      ? await pool.execute(
+      `SELECT DISTINCT assignment.id, section.id AS sectionId, assignedSubject.id AS subjectId,
               section.grade_level AS gradeLevel,
               section.section_name AS sectionName, section.stream,
               assignment.subject,
               COALESCE(section.homeroom_teacher_id = assignment.teacher_id, FALSE) AS isHomeroomTeacher,
               submission.status AS submissionStatus,
-              subjectSubmission.status AS subjectSubmissionStatus,
-              COUNT(DISTINCT studentAccount.id) AS studentCount
+              subjectSubmission.status AS subjectSubmissionStatus
        FROM teacher_class_assignments assignment
-       LEFT JOIN school_sections section ON section.id = assignment.section_id
-         AND section.school_id = assignment.school_id AND section.is_active = TRUE
+       JOIN school_sections assignedSection ON assignedSection.id = assignment.section_id
+         AND assignedSection.school_id = assignment.school_id
+         AND COALESCE(assignedSection.is_active, 0) = 1
+       JOIN school_sections section ON section.school_id = assignment.school_id
+         AND section.is_active = TRUE
+         AND (section.academic_year_id = ? OR (
+           section.academic_year_id IS NULL
+           AND (section.academic_year_label IS NULL OR section.academic_year_label = ?)
+         ))
+         AND section.id IN (${periodSectionIds.map(() => '?').join(', ')})
+         AND ${normalizeGradeSql('section.grade_level')} = ${normalizeGradeSql('assignedSection.grade_level')}
+         AND ${normalizeSectionSql('section.section_name')} = ${normalizeSectionSql('assignedSection.section_name')}
+         AND section.stream COLLATE utf8mb4_unicode_ci
+           <=> assignedSection.stream COLLATE utf8mb4_unicode_ci
        JOIN school_subjects assignedSubject ON assignedSubject.school_id = assignment.school_id
          AND assignedSubject.name COLLATE utf8mb4_unicode_ci = assignment.subject COLLATE utf8mb4_unicode_ci
        JOIN section_subject_teachers activeAssignment ON activeAssignment.school_id = assignment.school_id
-         AND activeAssignment.section_id = assignment.section_id
+         AND activeAssignment.section_id = assignedSection.id
          AND activeAssignment.subject_id = assignedSubject.id
          AND activeAssignment.teacher_id = assignment.teacher_id
          AND activeAssignment.academic_year_id = ?
-         AND activeAssignment.academic_year_id = section.academic_year_id
+         AND (activeAssignment.academic_year_id = assignedSection.academic_year_id
+           OR assignedSection.academic_year_id IS NULL)
        LEFT JOIN section_result_submissions submission ON submission.section_id = section.id
          AND submission.school_id = assignment.school_id
          AND submission.academic_year_id = ? AND submission.term_id = ?
        LEFT JOIN teacher_subject_result_submissions subjectSubmission ON subjectSubmission.assignment_id = assignment.id
          AND subjectSubmission.school_id = assignment.school_id
          AND subjectSubmission.academic_year_id = ? AND subjectSubmission.term_id = ?
-       LEFT JOIN students student ON student.school_id = assignment.school_id
-         AND ${normalizeGradeSql('COALESCE(student.grade COLLATE utf8mb4_unicode_ci, student.grade_level COLLATE utf8mb4_unicode_ci)')}
-           = ${normalizeGradeSql('section.grade_level')}
-         AND (
-           student.section_id = section.id
-           OR ${normalizeSectionSql('student.section')}
-             = ${normalizeSectionSql('section.section_name')}
-           OR UPPER(REPLACE(REPLACE(student.section, ' ', ''), '·', '')) COLLATE utf8mb4_unicode_ci
-             = UPPER(REPLACE(REPLACE(section.section_name, ' ', ''), '·', '')) COLLATE utf8mb4_unicode_ci
-           OR RIGHT(UPPER(REPLACE(REPLACE(student.section, ' ', ''), '·', '')),
-             CHAR_LENGTH(UPPER(REPLACE(REPLACE(section.section_name, ' ', ''), '·', ''))))
-             COLLATE utf8mb4_unicode_ci
-             = UPPER(REPLACE(REPLACE(section.section_name, ' ', ''), '·', '')) COLLATE utf8mb4_unicode_ci
-           OR RIGHT(UPPER(REPLACE(REPLACE(section.section_name, ' ', ''), '·', '')),
-             CHAR_LENGTH(UPPER(REPLACE(REPLACE(student.section, ' ', ''), '·', ''))))
-             COLLATE utf8mb4_unicode_ci
-             = UPPER(REPLACE(REPLACE(student.section, ' ', ''), '·', '')) COLLATE utf8mb4_unicode_ci
-         )
-         AND student.status = 'Active'
-         AND student.section_status = 'Confirmed / Enrolled'
-         AND student.enrollment_year_id = ?
-       LEFT JOIN users studentAccount ON studentAccount.id = student.user_id
-         AND studentAccount.role = 'Student' AND studentAccount.is_active = TRUE
-       WHERE assignment.teacher_id = ? AND assignment.school_id = ? AND section.id IS NOT NULL
-         AND section.academic_year_id = ?
-         AND section.academic_year_label = ?
+       WHERE assignment.teacher_id = ? AND assignment.school_id = ?
+         AND (assignedSection.academic_year_id = ? OR (
+           assignedSection.academic_year_id IS NULL
+           AND (assignedSection.academic_year_label IS NULL
+             OR assignedSection.academic_year_label = ?)
+         ))
          AND (? <> 'Unit Leader' OR ? = TRUE OR EXISTS (
            SELECT 1 FROM unit_leader_section_assignments unitAssignment
+           JOIN school_sections unitLeaderSection ON unitLeaderSection.id = unitAssignment.section_id
+             AND unitLeaderSection.school_id = unitAssignment.school_id
            WHERE unitAssignment.school_id = assignment.school_id
              AND unitAssignment.unit_leader_id = assignment.teacher_id
-             AND unitAssignment.section_id = section.id
+             AND unitAssignment.academic_year_id = ?
+             AND (unitLeaderSection.academic_year_id = ? OR (
+               unitLeaderSection.academic_year_id IS NULL
+               AND (unitLeaderSection.academic_year_label IS NULL
+                 OR unitLeaderSection.academic_year_label = ?)
+             ))
+             AND ${normalizeGradeSql('unitLeaderSection.grade_level')} = ${normalizeGradeSql('section.grade_level')}
+             AND ${normalizeSectionSql('unitLeaderSection.section_name')} = ${normalizeSectionSql('section.section_name')}
+             AND unitLeaderSection.stream COLLATE utf8mb4_unicode_ci
+               <=> section.stream COLLATE utf8mb4_unicode_ci
          ))
-       GROUP BY assignment.id, assignedSubject.id, sectionId, section.grade_level, section.section_name,
-         assignment.subject, section.homeroom_teacher_id, submission.status, subjectSubmission.status
        ORDER BY section.grade_level, section.section_name, assignment.subject`,
-      [context.period?.academicYearId ?? null, context.period?.academicYearId ?? null, context.period?.termId ?? null,
+      [context.period.academicYearId, context.period.academicYear,
+        ...periodSectionIds,
+        context.period.academicYearId, context.period.academicYearId, context.period.termId,
         context.period?.academicYearId ?? null, context.period?.termId ?? null,
-        context.period?.academicYearId ?? null,
-        req.user.id, context.schoolId, context.period?.academicYearId ?? null,
+        context.teacherId, context.schoolId, context.period?.academicYearId ?? null,
         context.period?.academicYear ?? null,
-        context.role, context.hasTeacherRole ? 1 : 0]
+        context.role, context.hasTeacherRole ? 1 : 0,
+        context.period?.academicYearId ?? null,
+        context.period?.academicYearId ?? null, context.period?.academicYear ?? null]
+      )
+      : [[]]
+    const activeSectionCounts = await getActiveEnrolledSectionCounts(
+      pool, context.schoolId, context.period, periodSectionIds
     )
-    const currentYearAssignments = context.period
-      ? await getCurrentYearSectionAssignments(pool, context.schoolId, context.period)
-      : []
-    if (context.period) {
-      for (const assignedClass of classes) {
-        assignedClass.studentCount = currentYearAssignments.filter((student) => (
-          isSameSectionAssignment(student, assignedClass)
-        )).length
-      }
-    }
+    const classes = classRows.map((classItem) => ({
+      ...classItem,
+      gradeLevel: normalizeTeacherGrade(classItem.gradeLevel),
+       studentCount: activeSectionCounts.get(Number(classItem.sectionId)) || 0,
+    })).filter((classItem) => classItem.studentCount > 0)
     const advisorSections = context.period
-      ? (await getActiveHomeroomSections(context, req.user.id)).map((section) => ({
+      ? (await getActiveHomeroomSections(context, context.userId)).map((section) => ({
         ...section,
-        studentCount: currentYearAssignments.filter((student) => (
-          isSameSectionAssignment(student, section)
-        )).length,
-      }))
+         studentCount: activeSectionCounts.get(Number(section.id)) || 0,
+       })).filter((section) => section.studentCount > 0)
       : []
     return res.json({ classes, advisorSections, period: context.period })
   } catch (error) {
@@ -398,37 +680,12 @@ export async function getTeacherClassGrades(req, res, next) {
   try {
     const context = await getTeacherContext(req.user, req)
     if (!context) return res.status(403).json({ message: 'Your teacher account is not assigned to a school.' })
-    const [[classAssignment]] = await pool.execute(
-      `SELECT assignment.id, assignedSubject.id AS subjectId,
-              section.id AS sectionId, section.grade_level AS gradeLevel,
-              section.section_name AS sectionName, section.stream,
-              assignment.subject,
-              submission.status AS submissionStatus,
-              subjectSubmission.status AS subjectSubmissionStatus
-       FROM teacher_class_assignments assignment
-       JOIN school_sections section ON section.id = assignment.section_id
-         AND section.school_id = assignment.school_id AND section.is_active = TRUE
-       JOIN school_subjects assignedSubject ON assignedSubject.school_id = assignment.school_id
-       AND assignedSubject.name COLLATE utf8mb4_unicode_ci = assignment.subject COLLATE utf8mb4_unicode_ci
-       JOIN section_subject_teachers activeAssignment ON activeAssignment.school_id = assignment.school_id
-       AND activeAssignment.section_id = assignment.section_id
-       AND activeAssignment.subject_id = assignedSubject.id
-       AND activeAssignment.teacher_id = assignment.teacher_id
-       AND activeAssignment.academic_year_id = ?
-       AND activeAssignment.academic_year_id = section.academic_year_id
-       LEFT JOIN section_result_submissions submission ON submission.section_id = section.id
-         AND submission.school_id = assignment.school_id
-         AND submission.academic_year_id = ? AND submission.term_id = ?
-       LEFT JOIN teacher_subject_result_submissions subjectSubmission ON subjectSubmission.assignment_id = assignment.id
-         AND subjectSubmission.school_id = assignment.school_id
-         AND subjectSubmission.academic_year_id = ? AND subjectSubmission.term_id = ?
-       WHERE assignment.id = ? AND assignment.teacher_id = ? AND assignment.school_id = ?
-       LIMIT 1`,
-      [context.period?.academicYearId ?? null, context.period?.academicYearId ?? null, context.period?.termId ?? null,
-        context.period?.academicYearId ?? null, context.period?.termId ?? null,
-        req.params.id, req.user.id, context.schoolId]
+    if (!context.period) return res.status(409).json({ message: 'An active academic year and term must be configured.' })
+    const classAssignment = await getTeacherClassAssignment(
+      pool, context, req.params.id
     )
     if (!classAssignment) return res.status(404).json({ message: 'Assigned class not found.' })
+    classAssignment.gradeLevel = normalizeTeacherGrade(classAssignment.gradeLevel)
     if (!await canUnitLeaderAccessSection(context, req.user.id, classAssignment.sectionId)) {
       return res.status(403).json({ message: 'This class is not assigned to you as Unit Leader.' })
     }
@@ -451,8 +708,7 @@ export async function getTeacherClassGrades(req, res, next) {
     const carriedStudentClause = carriedStudentIds.length
       ? `OR student.id IN (${carriedStudentIds.map(() => '?').join(', ')})`
       : ''
-    classAssignment.locked = ['submitted_to_registrar', 'submitted_to_principal', 'approved_by_principal', 'published', 'archived']
-      .includes(String(classAssignment.submissionStatus || '').toLowerCase())
+    Object.assign(classAssignment, await getTeacherMarksWorkflow(pool, classAssignment, context))
     const [students] = await pool.execute(
       `SELECT student.id AS id, student.full_name AS name,
               COALESCE(student.grade, student.grade_level) AS gradeLevel, student.section,
@@ -497,24 +753,8 @@ export async function submitTeacherClassGrades(req, res, next) {
     const context = await getTeacherContext(req.user, req)
     if (!context) return res.status(403).json({ message: 'Your teacher account is not assigned to a school.' })
     if (!context.period) return res.status(409).json({ message: 'An active academic year and term must be configured.' })
-    const [[classAssignment]] = await pool.execute(
-      `SELECT assignment.id, section.id AS sectionId, section.grade_level AS gradeLevel,
-              section.section_name AS sectionName, section.stream,
-              assignedSubject.id AS subjectId
-       FROM teacher_class_assignments assignment
-       JOIN school_sections section ON section.id = assignment.section_id
-         AND section.school_id = assignment.school_id AND section.is_active = TRUE
-       JOIN school_subjects assignedSubject ON assignedSubject.school_id = assignment.school_id
-         AND assignedSubject.name COLLATE utf8mb4_unicode_ci = assignment.subject COLLATE utf8mb4_unicode_ci
-       JOIN section_subject_teachers activeAssignment ON activeAssignment.school_id = assignment.school_id
-         AND activeAssignment.section_id = assignment.section_id
-         AND activeAssignment.subject_id = assignedSubject.id
-         AND activeAssignment.teacher_id = assignment.teacher_id
-         AND activeAssignment.academic_year_id = ?
-         AND activeAssignment.academic_year_id = section.academic_year_id
-       WHERE assignment.id = ? AND assignment.teacher_id = ? AND assignment.school_id = ?
-       LIMIT 1`,
-      [context.period.academicYearId, req.params.id, req.user.id, context.schoolId]
+    const classAssignment = await getTeacherClassAssignment(
+      pool, context, req.params.id
     )
     if (!classAssignment) return res.status(404).json({ message: 'Assigned class not found.' })
     if (!await canUnitLeaderAccessSection(context, req.user.id, classAssignment.sectionId)) {
@@ -552,27 +792,20 @@ export async function submitTeacherClassGrades(req, res, next) {
        WHERE school_id = ? AND academic_year_id = ? AND section_id = ?
          AND subject_id = ? AND teacher_id = ? FOR UPDATE`,
       [context.schoolId, context.period.academicYearId, classAssignment.sectionId,
-        classAssignment.subjectId, req.user.id]
+        classAssignment.subjectId, context.teacherId]
     )
     if (!currentAssignment) {
       await connection.rollback()
       return res.status(404).json({ message: 'This subject is no longer assigned to you for the active academic year.' })
     }
-    const [[sectionSubmission]] = await connection.execute(
-      `SELECT id, status FROM section_result_submissions
-       WHERE section_id = ? AND school_id = ? AND academic_year_id = ? AND term_id = ? LIMIT 1`,
-      [classAssignment.sectionId, context.schoolId, context.period.academicYearId, context.period.termId]
-    )
-    if (['submitted_to_registrar', 'submitted_to_principal', 'approved_by_principal', 'published', 'archived']
-      .includes(String(sectionSubmission?.status || '').toLowerCase())) {
+    const workflow = await getTeacherMarksWorkflow(connection, classAssignment, context)
+    if (workflow.locked || workflow.isSubmittedToUnitLeader) {
       await connection.rollback()
-      return res.status(423).json({ message: 'These marks are locked by the approval workflow.' })
+      return res.status(423).json({
+        message: `Marks are locked: ${workflow.workflowStatus}.`,
+        workflowStatus: workflow.workflowStatus,
+      })
     }
-    const [[existingSubmission]] = await connection.execute(
-      `SELECT id, status FROM teacher_subject_result_submissions
-       WHERE assignment_id = ? AND academic_year_id = ? AND term_id = ? LIMIT 1`,
-      [classAssignment.id, context.period.academicYearId, context.period.termId]
-    )
     const [[gradeCounts]] = await connection.execute(
       `SELECT COUNT(DISTINCT student.id) AS studentCount,
               COUNT(DISTINCT CASE WHEN grade.student_id IS NOT NULL THEN student.id END) AS gradedCount,
@@ -605,9 +838,9 @@ export async function submitTeacherClassGrades(req, res, next) {
         classAssignment.gradeLevel, classAssignment.sectionId, ...sectionNameAliases,
         classAssignment.sectionName, ...carriedStudentIds]
     )
-    if (!Number(gradeCounts.studentCount) || Number(gradeCounts.studentCount) !== Number(gradeCounts.gradedCount)) {
+    if (!Number(gradeCounts.studentCount) || !Number(gradeCounts.gradedCount)) {
       await connection.rollback()
-      return res.status(409).json({ message: 'Enter marks for every active student before submitting this subject to the Unit Leader.' })
+      return res.status(409).json({ message: 'Enter marks for at least one active student before submitting this subject to the Unit Leader.' })
     }
     if (Number(gradeCounts.invalidMarkCount) > 0) {
       await connection.rollback()
@@ -618,9 +851,10 @@ export async function submitTeacherClassGrades(req, res, next) {
     await connection.execute(
       `INSERT INTO teacher_subject_result_submissions
         (assignment_id, section_id, school_id, academic_year_id, term_id,
-         status, submitted_by)
-       VALUES (?, ?, ?, ?, ?, 'SUBMITTED_TO_UNIT_LEADER', ?)
-       ON DUPLICATE KEY UPDATE status = 'SUBMITTED_TO_UNIT_LEADER', submitted_by = VALUES(submitted_by)`,
+         status, submitted_by, submitted_at)
+       VALUES (?, ?, ?, ?, ?, 'SUBMITTED_TO_UNIT_LEADER', ?, CURRENT_TIMESTAMP)
+       ON DUPLICATE KEY UPDATE status = 'SUBMITTED_TO_UNIT_LEADER',
+         submitted_by = VALUES(submitted_by), submitted_at = CURRENT_TIMESTAMP`,
       [classAssignment.id, classAssignment.sectionId, context.schoolId,
         context.period.academicYearId, context.period.termId, req.user.id]
     )
@@ -737,12 +971,35 @@ async function loadSectionResultBundle(executor, sectionId, schoolId, academicYe
      LEFT JOIN teacher_subject_result_submissions subjectSubmission ON subjectSubmission.assignment_id = assignment.id
        AND subjectSubmission.school_id = assignment.school_id
        AND subjectSubmission.academic_year_id = ? AND subjectSubmission.term_id = ?
-     WHERE assignment.section_id = ? AND assignment.school_id = ?
+     WHERE assignment.school_id = ?
+       AND (
+         assignment.section_id = ?
+         OR EXISTS (
+           SELECT 1 FROM school_sections assignmentSection
+           JOIN academic_years assignmentYear ON assignmentYear.id = ?
+             AND assignmentYear.school_id = assignment.school_id
+           WHERE assignmentSection.id = assignment.section_id
+             AND assignmentSection.school_id = assignment.school_id
+             AND assignmentSection.is_active = TRUE
+             AND (assignmentSection.academic_year_id = assignmentYear.id OR (
+               assignmentSection.academic_year_id IS NULL
+               AND (assignmentSection.academic_year_label IS NULL
+                 OR assignmentSection.academic_year_label = assignmentYear.name)
+             ))
+             AND ${normalizeGradeSql('assignmentSection.grade_level')}
+               = ${normalizeGradeSql('?')}
+             AND ${normalizeSectionSql('assignmentSection.section_name')}
+               = ${normalizeSectionSql('?')}
+             AND assignmentSection.stream COLLATE utf8mb4_unicode_ci
+               <=> CONVERT(? USING utf8mb4) COLLATE utf8mb4_unicode_ci
+         )
+       )
      GROUP BY assignment.id, assignment.subject, teacher.id, teacher.full_name, subjectSubmission.status
      ORDER BY assignment.subject, teacher.full_name`,
     [academicYearId, section.gradeLevel, ...sectionNameAliases, section.sectionName,
       academicYearId, ...carriedStudentIds, academicYearId, termId,
-      academicYearId, termId, sectionId, schoolId]
+    academicYearId, termId, schoolId, sectionId, academicYearId,
+    section.gradeLevel, section.sectionName, section.stream ?? null]
   )
   const subjectIds = subjects.map(({ assignmentId }) => assignmentId)
   let grades = []
@@ -767,8 +1024,12 @@ async function loadSectionResultBundle(executor, sectionId, schoolId, academicYe
     subjectId: Number(subject.subjectId),
     studentCount: Number(subject.studentCount),
     gradedCount: Number(subject.gradedCount),
-    submittedToUnitLeader: ['submitted_to_homeroom', 'SUBMITTED_TO_UNIT_LEADER'].includes(subject.submissionStatus),
-    submittedToHomeroom: ['submitted_to_homeroom', 'SUBMITTED_TO_UNIT_LEADER'].includes(subject.submissionStatus),
+    submittedToUnitLeader: submittedSubjectStatuses.has(
+      String(subject.submissionStatus || '').trim().toLowerCase()
+    ),
+    submittedToHomeroom: submittedSubjectStatuses.has(
+      String(subject.submissionStatus || '').trim().toLowerCase()
+    ),
     submissionStatus: subject.submissionStatus || 'DRAFT',
     complete: students.length > 0
       && Number(subject.studentCount) === students.length
@@ -801,6 +1062,230 @@ async function loadSectionResultBundle(executor, sectionId, schoolId, academicYe
     readyToForward: students.length > 0 && normalizedSubjects.length > 0
       && normalizedSubjects.every((subject) => subject.complete && subject.submittedToUnitLeader),
   }
+}
+
+const roundResultScore = (value) => Math.round(Number(value) * 100) / 100
+const resultScore = (value) => value === null || value === undefined
+  ? null
+  : Number.isFinite(Number(value)) ? Number(value) : null
+
+function rankSectionResultStudents(students, semesterNumber) {
+  const ranked = students.map((student) => ({
+    ...student,
+    rankScore: semesterNumber === 1
+      ? student.sem1Average
+      : student.yearlyAverage ?? (student.sem1Average === null ? student.sem2Average : null),
+  })).sort((left, right) => {
+    if (left.rankScore === null) return right.rankScore === null
+      ? String(left.name || '').localeCompare(String(right.name || ''))
+      : 1
+    if (right.rankScore === null) return -1
+    return right.rankScore - left.rankScore
+      || String(left.name || '').localeCompare(String(right.name || ''))
+  })
+
+  let rank = 0
+  let rankedCount = 0
+  let previousScore = null
+  return ranked.map((student) => {
+    if (student.rankScore === null) return { ...student, rank: null }
+    rankedCount += 1
+    if (student.rankScore !== previousScore) rank = rankedCount
+    previousScore = student.rankScore
+    return { ...student, rank }
+  })
+}
+
+async function addSectionSemesterResults(executor, bundle, schoolId, academicYearId, termId, semester) {
+  const semesterNumber = normalizeSemesterNumber(semester)
+  const students = bundle.students
+  const subjects = bundle.subjects
+  const studentIds = students.map((student) => Number(student.id))
+  const subjectIds = subjects.map((subject) => Number(subject.subjectId))
+  const studentPlaceholders = studentIds.map(() => '?').join(', ')
+  const subjectPlaceholders = subjectIds.map(() => '?').join(', ')
+  let semester1TermId = null
+  let semester1Marks = new Map()
+  let semester1Averages = new Map()
+
+  if (semesterNumber === 2) {
+    const [terms] = await executor.execute(
+      `SELECT id, name FROM academic_terms
+       WHERE school_id = ? AND academic_year_id = ?`,
+      [schoolId, academicYearId]
+    )
+    const semester1Term = terms.find((term) => normalizeSemesterName(term.name) === 'semester 1')
+    semester1TermId = semester1Term ? Number(semester1Term.id) : null
+
+    if (semester1TermId && studentIds.length && subjectIds.length) {
+      const sectionScope = `
+        AND (assignmentSection.academic_year_id = assignmentYear.id OR (
+          assignmentSection.academic_year_id IS NULL
+          AND (assignmentSection.academic_year_label IS NULL
+            OR assignmentSection.academic_year_label = assignmentYear.name)
+        ))
+        AND ${normalizeGradeSql('assignmentSection.grade_level')} = ${normalizeGradeSql('?')}
+        AND ${normalizeSectionSql('assignmentSection.section_name')} = ${normalizeSectionSql('?')}
+        AND assignmentSection.stream COLLATE utf8mb4_unicode_ci
+          <=> CONVERT(? USING utf8mb4) COLLATE utf8mb4_unicode_ci`
+      const [gradeRows] = await executor.execute(
+        `SELECT assignedSubject.id AS subjectId, grade.student_id AS studentId,
+                grade.assessment_40 AS assessment40, grade.final_60 AS final60,
+                grade.total_100 AS total100
+         FROM student_grades grade
+         JOIN teacher_class_assignments assignment ON assignment.id = grade.assignment_id
+           AND assignment.school_id = grade.school_id
+         JOIN school_sections assignmentSection ON assignmentSection.id = assignment.section_id
+           AND assignmentSection.school_id = assignment.school_id
+         JOIN academic_years assignmentYear ON assignmentYear.id = grade.academic_year_id
+           AND assignmentYear.school_id = grade.school_id
+         JOIN school_subjects assignedSubject ON assignedSubject.school_id = assignment.school_id
+           AND assignedSubject.name COLLATE utf8mb4_unicode_ci
+             = assignment.subject COLLATE utf8mb4_unicode_ci
+         WHERE grade.school_id = ? AND grade.academic_year_id = ? AND grade.term_id = ?
+           AND grade.student_id IN (${studentPlaceholders})
+           AND assignedSubject.id IN (${subjectPlaceholders})
+           ${sectionScope}`,
+        [schoolId, academicYearId, semester1TermId, ...studentIds, ...subjectIds,
+          bundle.section.gradeLevel, bundle.section.sectionName, bundle.section.stream ?? null]
+      )
+      const [archivedRows] = await executor.execute(
+        `SELECT assignedSubject.id AS subjectId, record.student_id AS studentId,
+                record.assessment_40 AS assessment40, record.final_60 AS final60,
+                record.total_100 AS total100
+         FROM permanent_academic_records record
+         JOIN teacher_class_assignments assignment ON assignment.id = record.assignment_id
+           AND assignment.school_id = record.school_id
+         JOIN school_sections assignmentSection ON assignmentSection.id = assignment.section_id
+           AND assignmentSection.school_id = assignment.school_id
+         JOIN academic_years assignmentYear ON assignmentYear.id = record.academic_year_id
+           AND assignmentYear.school_id = record.school_id
+         JOIN school_subjects assignedSubject ON assignedSubject.school_id = assignment.school_id
+           AND assignedSubject.name COLLATE utf8mb4_unicode_ci
+             = assignment.subject COLLATE utf8mb4_unicode_ci
+         WHERE record.school_id = ? AND record.academic_year_id = ? AND record.term_id = ?
+           AND record.student_id IN (${studentPlaceholders})
+           AND assignedSubject.id IN (${subjectPlaceholders})
+           ${sectionScope}`,
+        [schoolId, academicYearId, semester1TermId, ...studentIds, ...subjectIds,
+          bundle.section.gradeLevel, bundle.section.sectionName, bundle.section.stream ?? null]
+      )
+      semester1Marks = new Map()
+      for (const row of gradeRows) {
+        const key = `${row.studentId}:${row.subjectId}`
+        semester1Marks.set(key, {
+          assessment40: row.assessment40,
+          final60: row.final60,
+          total100: row.total100 === null ? null : Number(row.total100),
+        })
+      }
+      for (const row of archivedRows) {
+        const key = `${row.studentId}:${row.subjectId}`
+        if (!semester1Marks.has(key)) {
+          semester1Marks.set(key, {
+            assessment40: row.assessment40,
+            final60: row.final60,
+            total100: row.total100 === null ? null : Number(row.total100),
+          })
+        }
+      }
+    }
+
+    if (semester1TermId && studentIds.length) {
+      const [summaryRows] = await executor.execute(
+        `SELECT summary.student_id AS studentId, summary.average_100 AS average
+         FROM approved_student_term_summaries summary
+         JOIN school_sections summarySection ON summarySection.id = summary.section_id
+           AND summarySection.school_id = summary.school_id
+         JOIN academic_years summaryYear ON summaryYear.id = summary.academic_year_id
+           AND summaryYear.school_id = summary.school_id
+         WHERE summary.school_id = ? AND summary.academic_year_id = ?
+           AND summary.term_id = ? AND summary.student_id IN (${studentPlaceholders})
+           AND (summarySection.academic_year_id = summaryYear.id OR (
+             summarySection.academic_year_id IS NULL
+             AND (summarySection.academic_year_label IS NULL
+               OR summarySection.academic_year_label = summaryYear.name)
+           ))
+           AND ${normalizeGradeSql('summarySection.grade_level')} = ${normalizeGradeSql('?')}
+           AND ${normalizeSectionSql('summarySection.section_name')} = ${normalizeSectionSql('?')}
+           AND summarySection.stream COLLATE utf8mb4_unicode_ci
+             <=> CONVERT(? USING utf8mb4) COLLATE utf8mb4_unicode_ci`,
+        [schoolId, academicYearId, semester1TermId, ...studentIds,
+          bundle.section.gradeLevel, bundle.section.sectionName, bundle.section.stream ?? null]
+      )
+      semester1Averages = new Map(summaryRows.map((row) => [
+        Number(row.studentId),
+        Number(row.average),
+      ]))
+    }
+  }
+
+  const semesterStudents = students.map((student) => {
+    const results = student.results.map((result) => {
+      const semester1Mark = semesterNumber === 1
+        ? { total100: result.total100 }
+        : semester1Marks.get(`${student.id}:${result.subjectId}`)
+      const sem1Total = resultScore(semester1Mark?.total100)
+      const sem2Assessment = semesterNumber === 2 ? resultScore(result.assessment40) : null
+      const sem2Final = semesterNumber === 2 ? resultScore(result.final60) : null
+      const sem2Total = semesterNumber === 2 ? resultScore(result.total100) : null
+      return {
+        ...result,
+        sem1Total,
+        sem2Assessment,
+        sem2Final,
+        sem2Total,
+        subjectAverage: sem1Total === null || sem2Total === null
+          ? null
+          : roundResultScore((Number(sem1Total) + Number(sem2Total)) / 2),
+      }
+    })
+    const sem1Decision = evaluatePromotion(results.map((result) => result.sem1Total))
+    const sem2Decision = evaluatePromotion(results.map((result) => result.sem2Total))
+    const annualMarks = results.map((result) => result.subjectAverage)
+    const yearlyDecision = evaluatePromotion(annualMarks)
+    const annualComplete = annualMarks.length > 0 && annualMarks.every((value) => value !== null)
+    const yearlyAverage = annualComplete ? yearlyDecision.average : null
+    const yearlyTotal = annualComplete
+      ? roundResultScore(annualMarks.reduce((sum, value) => sum + Number(value), 0))
+      : null
+    const sem1Average = semesterNumber === 1
+      ? sem1Decision.average
+      : semester1Averages.get(Number(student.id)) ?? sem1Decision.average
+    const sem2Average = semesterNumber === 2 ? sem2Decision.average : null
+    const failedSubjects = semesterNumber === 1
+      ? sem1Decision.failedSubjectCount
+      : annualComplete
+      ? yearlyDecision.failedSubjectCount
+      : sem1Average === null
+        ? sem2Decision.failedSubjectCount
+        : yearlyDecision.failedSubjectCount
+    const promotionStatus = annualComplete
+      ? yearlyDecision.promotionStatus
+      : semesterNumber === 1
+        ? sem1Decision.promotionStatus
+        : sem1Average === null
+          ? sem2Decision.promotionStatus
+          : null
+    return {
+      ...student,
+      results,
+      sem1Average,
+      sem2Average,
+      yearlyAverage,
+      yearlyTotal,
+      failedSubjects,
+      sem1FailedSubjects: sem1Decision.failedSubjectCount,
+      sem2FailedSubjects: sem2Decision.failedSubjectCount,
+      promotionStatus,
+      sem1PromotionStatus: sem1Decision.promotionStatus,
+      sem2PromotionStatus: sem2Decision.promotionStatus,
+    }
+  })
+
+  const rankedStudents = rankSectionResultStudents(semesterStudents, semesterNumber)
+    .map(({ rankScore, ...student }) => student)
+  return { ...bundle, students: rankedStudents }
 }
 
 async function saveRegistrarTermSummaries(executor, schoolId, submission, bundle) {
@@ -1003,9 +1488,61 @@ export async function listUnitLeaderSections(req, res, next) {
     if (!context || !['Unit Leader', 'Teacher'].includes(context.role)) {
       return res.status(403).json({ message: 'A Teacher or Unit Leader role is required.' })
     }
-    if (!context.period) return res.json({ sections: [], period: null })
-    const sections = await getUnitLeaderAssignedActiveSections(context, req.user.id)
-    return res.json({ sections, period: context.period })
+    if (!context.period) {
+      return res.json({
+        sections: [],
+        period: null,
+        hasActiveUnitLeaderAssignment: false,
+        isHomeroomTeacher: false,
+      })
+    }
+    const schoolId = Number(context.schoolId)
+    const unitLeaderId = Number(context.userId)
+    const academicYearId = Number(context.period.academicYearId)
+    const [sections, [unitLeaderAssignments], homeroomSections] = await Promise.all([
+      getUnitLeaderAssignedActiveSections(context, unitLeaderId),
+      pool.execute(
+        `SELECT section.id, section.grade_level AS gradeLevel,
+                section.section_name AS sectionName, section.stream,
+                section.academic_year_id AS academicYearId,
+                section.academic_year_label AS academicYearLabel,
+                section.academic_term_id AS academicTermId
+         FROM unit_leader_section_assignments assignment
+         JOIN school_sections section ON section.id = assignment.section_id
+           AND section.school_id = assignment.school_id
+         WHERE assignment.school_id = ? AND assignment.unit_leader_id = ?
+           AND assignment.academic_year_id = ?
+           AND COALESCE(section.is_active, 0) = 1
+           AND (section.academic_year_id = ? OR (
+             section.academic_year_id IS NULL
+             AND (section.academic_year_label IS NULL OR section.academic_year_label = ?)
+           ))`,
+        [
+          schoolId,
+          unitLeaderId,
+          academicYearId,
+          academicYearId,
+          context.period.academicYear,
+        ]
+      ),
+      getActiveHomeroomSections(context, unitLeaderId),
+    ])
+    const unitLeaderKeys = new Set(unitLeaderAssignments.map(sectionIdentity))
+    const unitLeaderSections = sections
+      .filter((section) => unitLeaderKeys.has(sectionIdentity(section)))
+      .map((section) => ({ ...section, id: Number(section.id) }))
+    const reviewSections = context.role === 'Unit Leader'
+      ? sections.filter((section) => unitLeaderSections.some(
+        (assignedSection) => assignedSection.id === Number(section.id)
+      ))
+      : sections
+    return res.json({
+      sections: reviewSections,
+      period: context.period,
+      unitLeaderSections,
+      hasActiveUnitLeaderAssignment: unitLeaderSections.length > 0,
+      isHomeroomTeacher: homeroomSections.length > 0,
+    })
   } catch (error) {
     return next(error)
   }
@@ -1013,28 +1550,61 @@ export async function listUnitLeaderSections(req, res, next) {
 
 export async function getUnitLeaderSectionResults(req, res, next) {
   if (!validId(req.params.id)) return res.status(400).json({ message: 'Provide a valid grade section ID.' })
+  let context = null
   try {
-    const context = await getTeacherContext(req.user, req)
+    context = await getTeacherContext(req.user, req)
     if (!context || !['Unit Leader', 'Teacher'].includes(context.role)) {
       return res.status(403).json({ message: 'A Teacher or Unit Leader role is required.' })
     }
     if (!context.period) return res.status(409).json({ message: 'An active academic year and term must be configured.' })
-    const sections = await getUnitLeaderAssignedActiveSections(context, req.user.id)
-    if (!sections.some((section) => Number(section.id) === Number(req.params.id))) {
-      return res.status(403).json({ message: 'This section is not assigned to you as Unit Leader or Homeroom Teacher.' })
+    if (context.role === 'Unit Leader'
+      && (!context.hasUnitLeaderRole
+        || !await hasCurrentUnitLeaderSectionAssignment(context, req.user.id, req.params.id))) {
+      return res.status(403).json({ message: 'This section is not assigned to you as Unit Leader.' })
+    }
+    if (context.role !== 'Unit Leader') {
+      const sections = await getUnitLeaderAssignedActiveSections(context, req.user.id)
+      if (!sections.some((section) => Number(section.id) === Number(req.params.id))) {
+        return res.status(403).json({ message: 'This section is not assigned to you as Unit Leader or Homeroom Teacher.' })
+      }
     }
     const bundle = await loadSectionResultBundle(
       pool, req.params.id, context.schoolId,
       context.period.academicYearId, context.period.termId
     )
+    if (!bundle) return res.status(404).json({ message: 'The assigned section was not found.' })
+    const sectionResults = await addSectionSemesterResults(
+      pool, bundle, context.schoolId, context.period.academicYearId,
+      context.period.termId, context.period.semester
+    )
     const [[submission]] = await pool.execute(
-      `SELECT status, submitted_at AS submittedAt, registrar_return_note AS returnNote
+      `SELECT status, submitted_at AS submittedAt, registrar_user_id AS registrarUserId,
+              approved_at AS approvedAt, published_at AS publishedAt,
+              registrar_return_note AS returnNote
        FROM section_result_submissions
        WHERE section_id = ? AND school_id = ? AND academic_year_id = ? AND term_id = ? LIMIT 1`,
       [req.params.id, context.schoolId, context.period.academicYearId, context.period.termId]
     )
-    return res.json({ ...bundle, period: context.period, submission: submission || null })
+    const workflowStage = getSectionResultWorkflowStage(submission, bundle.subjects)
+    const canManageWorkflow = context.role === 'Unit Leader'
+    return res.json({
+      ...sectionResults,
+      period: context.period,
+      submission: submission ?? null,
+      workflowStage,
+      canManageWorkflow,
+      canForwardToRegistrar: canManageWorkflow
+        && canSubmitSectionResultsToRegistrar(submission, bundle.subjects)
+        && bundle.readyToForward,
+    })
   } catch (error) {
+    req.sectionResultErrorContext = {
+      school_id: context?.schoolId ?? null,
+      academic_year_id: context?.period?.academicYearId ?? null,
+      term_id: context?.period?.termId ?? null,
+      section_id: Number(req.params.id),
+      route: req.originalUrl || req.path,
+    }
     return next(error)
   }
 }
@@ -1045,15 +1615,16 @@ export async function returnUnitLeaderSubject(req, res, next) {
   if (!validId(sectionId) || !validId(assignmentId)) {
     return res.status(400).json({ message: 'Provide a valid section and subject assignment.' })
   }
+  let connection
   try {
     const context = await getTeacherContext(req.user, req)
-    if (!context || !['Unit Leader', 'Teacher'].includes(context.role)) {
-      return res.status(403).json({ message: 'A Teacher or Unit Leader role is required.' })
+    if (!context || context.role !== 'Unit Leader') {
+      return res.status(403).json({ message: 'Only a Unit Leader can return subject marks.' })
     }
     if (!context.period) return res.status(409).json({ message: 'An active academic year and term must be configured.' })
-    const assignedSections = await getUnitLeaderAssignedActiveSections(context, req.user.id)
-    if (!assignedSections.some((section) => Number(section.id) === Number(sectionId))) {
-      return res.status(403).json({ message: 'This section is not assigned to you as Unit Leader or Homeroom Teacher.' })
+    if (!context.hasUnitLeaderRole
+      || !await hasCurrentUnitLeaderSectionAssignment(context, req.user.id, sectionId)) {
+      return res.status(403).json({ message: 'This section is not assigned to you as Unit Leader.' })
     }
     const unitLeaderAssignmentClause = context.role === 'Unit Leader'
       ? `OR EXISTS (
@@ -1061,10 +1632,23 @@ export async function returnUnitLeaderSubject(req, res, next) {
            WHERE unitAssignment.section_id = section.id
              AND unitAssignment.school_id = section.school_id
              AND unitAssignment.unit_leader_id = ?
+             AND unitAssignment.academic_year_id = subjectSubmission.academic_year_id
          )`
       : ''
-    const [[submission]] = await pool.execute(
-      `SELECT subjectSubmission.id
+    connection = await pool.getConnection()
+    await connection.beginTransaction()
+    const [[section]] = await connection.execute(
+      `SELECT id FROM school_sections
+       WHERE id = ? AND school_id = ? FOR UPDATE`,
+      [sectionId, context.schoolId]
+    )
+    if (!section) {
+      await connection.rollback()
+      return res.status(404).json({ message: 'The assigned section was not found.' })
+    }
+    const [[submission]] = await connection.execute(
+      `SELECT subjectSubmission.id, subjectSubmission.status,
+              subjectSubmission.submitted_at AS submittedAt
        FROM teacher_subject_result_submissions subjectSubmission
        JOIN teacher_class_assignments assignment ON assignment.id = subjectSubmission.assignment_id
        JOIN school_sections section ON section.id = subjectSubmission.section_id
@@ -1074,30 +1658,53 @@ export async function returnUnitLeaderSubject(req, res, next) {
          AND subjectSubmission.term_id = ?
          AND assignment.section_id = section.id
          AND (section.homeroom_teacher_id = ? ${unitLeaderAssignmentClause})
-       LIMIT 1`,
+       LIMIT 1 FOR UPDATE`,
       [sectionId, assignmentId, context.schoolId, context.period.academicYearId,
         context.period.termId, req.user.id,
         ...(context.role === 'Unit Leader' ? [req.user.id] : [])]
     )
-    if (!submission) return res.status(404).json({ message: 'No submitted subject marks were found to return.' })
-    const [[sectionSubmission]] = await pool.execute(
-      `SELECT status FROM section_result_submissions
-       WHERE section_id = ? AND school_id = ? AND academic_year_id = ? AND term_id = ? LIMIT 1`,
+    if (!submission) {
+      await connection.rollback()
+      return res.status(404).json({ message: 'No submitted subject marks were found to return.' })
+    }
+    const [[sectionSubmission]] = await connection.execute(
+      `SELECT status, submitted_at AS submittedAt,
+              registrar_user_id AS registrarUserId, approved_at AS approvedAt,
+              published_at AS publishedAt
+       FROM section_result_submissions
+       WHERE section_id = ? AND school_id = ? AND academic_year_id = ? AND term_id = ?
+       LIMIT 1 FOR UPDATE`,
       [sectionId, context.schoolId, context.period.academicYearId, context.period.termId]
     )
-    if (['submitted_to_registrar', 'submitted_to_principal', 'approved_by_principal', 'published']
-      .includes(String(sectionSubmission?.status || ''))) {
+    if (isVerifiedRegistrarSubmission(sectionSubmission, submission)) {
+      await connection.rollback()
       return res.status(423).json({ message: 'Subject marks cannot be returned after the section is submitted to the Registrar.' })
     }
-    await pool.execute(
+    if (!['SUBMITTED_TO_UNIT_LEADER', 'SUBMITTED_TO_HOMEROOM']
+      .includes(String(submission.status || '').trim().toUpperCase())) {
+      await connection.rollback()
+      return res.status(409).json({ message: 'These subject marks are not currently submitted to the Unit Leader.' })
+    }
+    const [updated] = await connection.execute(
       `UPDATE teacher_subject_result_submissions
        SET status = 'RETURNED_TO_TEACHER'
-       WHERE id = ?`,
-      [submission.id]
+       WHERE id = ? AND assignment_id = ? AND section_id = ? AND school_id = ?
+         AND academic_year_id = ? AND term_id = ?
+         AND status IN ('SUBMITTED_TO_UNIT_LEADER', 'SUBMITTED_TO_HOMEROOM')`,
+      [submission.id, assignmentId, sectionId, context.schoolId,
+        context.period.academicYearId, context.period.termId]
     )
+    if (!updated.affectedRows) {
+      await connection.rollback()
+      return res.status(409).json({ message: 'These subject marks are no longer submitted to the Unit Leader.' })
+    }
+    await connection.commit()
     return res.json({ message: 'Subject marks returned to the teacher.', status: 'RETURNED_TO_TEACHER' })
   } catch (error) {
+    if (connection) await connection.rollback()
     return next(error)
+  } finally {
+    connection?.release()
   }
 }
 
@@ -1106,8 +1713,8 @@ export async function submitUnitLeaderSectionResults(req, res, next) {
   let connection
   try {
     const context = await getTeacherContext(req.user, req)
-    if (!context || !['Unit Leader', 'Teacher'].includes(context.role)) {
-      return res.status(403).json({ message: 'A Teacher or Unit Leader role is required.' })
+    if (!context || context.role !== 'Unit Leader') {
+      return res.status(403).json({ message: 'Only a Unit Leader can submit section results to the Registrar.' })
     }
     if (!context.period) return res.status(409).json({ message: 'An active academic year and term must be configured.' })
     connection = await pool.getConnection()
@@ -1120,25 +1727,40 @@ export async function submitUnitLeaderSectionResults(req, res, next) {
       await connection.rollback()
       return res.status(404).json({ message: 'The assigned section was not found.' })
     }
-    const sections = await getUnitLeaderAssignedActiveSections(context, req.user.id, connection)
-    if (!sections.some((section) => Number(section.id) === Number(req.params.id))) {
+    if (!context.hasUnitLeaderRole
+      || !await hasCurrentUnitLeaderSectionAssignment(
+        context, req.user.id, req.params.id, connection, true
+      )) {
       await connection.rollback()
-      return res.status(403).json({ message: 'This section is not assigned to you as Unit Leader or Homeroom Teacher.' })
+      return res.status(403).json({ message: 'This section is not assigned to you as Unit Leader.' })
     }
     const [[existingSubmission]] = await connection.execute(
-      `SELECT id, status FROM section_result_submissions
+      `SELECT id, status, submitted_at AS submittedAt,
+              registrar_user_id AS registrarUserId, approved_at AS approvedAt,
+              published_at AS publishedAt
+       FROM section_result_submissions
        WHERE section_id = ? AND school_id = ? AND academic_year_id = ? AND term_id = ?
        LIMIT 1 FOR UPDATE`,
       [req.params.id, context.schoolId, context.period.academicYearId, context.period.termId]
     )
-    if (existingSubmission && !canTransitionSectionResultStatus(existingSubmission.status, 'submitted_to_registrar')) {
-      await connection.rollback()
-      return res.status(409).json({ message: 'This section has already been submitted to the Registrar.' })
-    }
     const bundle = await loadSectionResultBundle(
       connection, req.params.id, context.schoolId,
       context.period.academicYearId, context.period.termId
     )
+    const workflowStage = getSectionResultWorkflowStage(existingSubmission, bundle.subjects)
+    if (!canSubmitSectionResultsToRegistrar(existingSubmission, bundle.subjects)) {
+      if (workflowStage >= 2) {
+        await connection.rollback()
+        const message = workflowStage === 3
+          ? 'This section is already awaiting Principal approval.'
+          : workflowStage === 4
+            ? 'This section has already been approved and finalized.'
+            : 'This section has already been submitted to the Registrar.'
+        return res.status(409).json({ message })
+      }
+      await connection.rollback()
+      return res.status(409).json({ message: 'This section is in a later approval state and cannot be forwarded again.' })
+    }
     if (!bundle.readyToForward) {
       await connection.rollback()
       const missing = bundle.subjects
@@ -1161,8 +1783,8 @@ export async function submitUnitLeaderSectionResults(req, res, next) {
     } else {
       await connection.execute(
         `INSERT INTO section_result_submissions
-          (section_id, school_id, academic_year_id, term_id, status, submitted_by)
-         VALUES (?, ?, ?, ?, 'submitted_to_registrar', ?)`,
+          (section_id, school_id, academic_year_id, term_id, status, submitted_by, submitted_at)
+         VALUES (?, ?, ?, ?, 'submitted_to_registrar', ?, CURRENT_TIMESTAMP)`,
         [req.params.id, context.schoolId, context.period.academicYearId,
           context.period.termId, req.user.id]
       )
@@ -1198,7 +1820,9 @@ export async function submitTeacherAdvisorSectionResults(req, res, next) {
   let connection
   try {
     const context = await getTeacherContext(req.user, req)
-    if (!context) return res.status(403).json({ message: 'Your teacher account is not assigned to a school.' })
+    if (!context || context.role !== 'Unit Leader') {
+      return res.status(403).json({ message: 'Only a Unit Leader can forward section results to the Registrar.' })
+    }
     if (!context.period) return res.status(409).json({ message: 'An active academic year and term must be configured.' })
     connection = await pool.getConnection()
     await connection.beginTransaction()
@@ -1240,8 +1864,8 @@ export async function submitTeacherAdvisorSectionResults(req, res, next) {
     } else {
       await connection.execute(
         `INSERT INTO section_result_submissions
-          (section_id, school_id, academic_year_id, term_id, status, submitted_by)
-         VALUES (?, ?, ?, ?, 'submitted_to_registrar', ?)`,
+          (section_id, school_id, academic_year_id, term_id, status, submitted_by, submitted_at)
+         VALUES (?, ?, ?, ?, 'submitted_to_registrar', ?, CURRENT_TIMESTAMP)`,
         [section.id, context.schoolId, context.period.academicYearId,
           context.period.termId, req.user.id]
       )
@@ -1540,7 +2164,8 @@ export async function listRegistrarSectionSubmissions(req, res, next) {
          LEFT JOIN users submitter ON submitter.id = submission.submitted_by
            AND submitter.school_id = submission.school_id
          WHERE submission.school_id = ?
-           AND submission.status IN ('submitted_to_registrar', 'approved_by_principal', 'returned_to_unit_leader', 'published')
+           AND submission.status IN ('submitted_to_registrar', 'submitted_to_principal',
+             'approved_by_principal', 'returned_to_unit_leader', 'published')
          ORDER BY submission.submitted_at DESC, section.grade_level, section.section_name`,
         [schoolId]
       ),
@@ -1558,12 +2183,41 @@ export async function listRegistrarSectionSubmissions(req, res, next) {
         [schoolId]
       ),
     ])
+    const validSubmissions = []
+    for (const submission of submissions) {
+      if (String(submission.status).toLowerCase() !== 'submitted_to_registrar') {
+        validSubmissions.push(submission)
+        continue
+      }
+      const bundle = await loadSectionResultBundle(
+        pool,
+        submission.sectionId,
+        schoolId,
+        submission.academicYearId,
+        submission.termId
+      )
+      if (isValidRegistrarQueueSubmission(submission, bundle)) {
+        validSubmissions.push(submission)
+      }
+    }
     const academicYears = mergeAcademicYearOptions(
       configuredYearRows,
-      submissions.map((submission) => ({ name: submission.academicYear })),
+      validSubmissions.map((submission) => ({ name: submission.academicYear })),
       archivedYearRows
     )
-    return res.json({ submissions, academicYears })
+    const period = await getActiveAcademicPeriod(pool, schoolId)
+    return res.json({
+      submissions: validSubmissions,
+      academicYears,
+      period: period
+        ? {
+            academicYearId: period.academicYearId,
+            academicYear: period.academicYear,
+            termId: period.termId,
+            semester: period.semester,
+          }
+        : null,
+    })
   } catch (error) {
     console.error('Unable to load Registrar section submissions:', error.message)
     return next(error)
@@ -3884,7 +4538,11 @@ export async function acceptRegistrarIncomingResultTransfer(req, res, next) {
         fullName: transfer.sourceStudentName || body.fullName,
         gender: transfer.sourceStudentGender || body.gender,
         dateOfBirth: transfer.sourceStudentDateOfBirth || body.dateOfBirth,
-        phone: body.studentPhone || transfer.sourceStudentPhone,
+        phone: body.studentPhone || (
+          isValidEthiopianMobilePhone(transfer.sourceStudentPhone)
+            ? transfer.sourceStudentPhone
+            : ''
+        ),
         birthYear: transfer.sourceStudentBirthYear,
         age: transfer.sourceStudentAge,
         email: body.email,
@@ -4830,23 +5488,8 @@ export async function saveTeacherClassGrades(req, res, next) {
     const context = await getTeacherContext(req.user, req)
     if (!context) return res.status(403).json({ message: 'Your teacher account is not assigned to a school.' })
     if (!context.period) return res.status(409).json({ message: 'An active academic year and term must be configured before marks entry.' })
-    const [[classAssignment]] = await pool.execute(
-      `SELECT assignment.id, section.id AS sectionId, assignedSubject.id AS subjectId,
-              section.grade_level AS gradeLevel,
-              section.section_name AS sectionName, section.stream
-       FROM teacher_class_assignments assignment
-       JOIN school_sections section ON section.id = assignment.section_id AND section.is_active = TRUE
-       JOIN school_subjects assignedSubject ON assignedSubject.school_id = assignment.school_id
-         AND assignedSubject.name COLLATE utf8mb4_unicode_ci = assignment.subject COLLATE utf8mb4_unicode_ci
-       JOIN section_subject_teachers activeAssignment ON activeAssignment.school_id = assignment.school_id
-         AND activeAssignment.section_id = assignment.section_id
-         AND activeAssignment.subject_id = assignedSubject.id
-         AND activeAssignment.teacher_id = assignment.teacher_id
-         AND activeAssignment.academic_year_id = ?
-         AND activeAssignment.academic_year_id = section.academic_year_id
-       WHERE assignment.id = ? AND assignment.teacher_id = ? AND assignment.school_id = ?
-       LIMIT 1`,
-      [context.period.academicYearId, req.params.id, req.user.id, context.schoolId]
+    const classAssignment = await getTeacherClassAssignment(
+      pool, context, req.params.id
     )
     if (!classAssignment) return res.status(404).json({ message: 'Assigned class not found.' })
     if (!await canUnitLeaderAccessSection(context, req.user.id, classAssignment.sectionId)) {
@@ -4876,28 +5519,21 @@ export async function saveTeacherClassGrades(req, res, next) {
       `SELECT id FROM section_subject_teachers
        WHERE school_id = ? AND academic_year_id = ? AND section_id = ?
          AND subject_id = ? AND teacher_id = ? FOR UPDATE`,
-      [context.schoolId, context.period.academicYearId, classAssignment.sectionId,
-        classAssignment.subjectId, req.user.id]
+      [context.schoolId, context.period.academicYearId, classAssignment.assignmentSectionId,
+        classAssignment.subjectId, context.teacherId]
     )
     if (!currentAssignment) {
       await connection.rollback()
       return res.status(404).json({ message: 'This subject is no longer assigned to you for the active academic year.' })
     }
-    const [[submission]] = await connection.execute(
-      `SELECT id, status FROM section_result_submissions
-       WHERE section_id = ? AND school_id = ? AND academic_year_id = ? AND term_id = ? LIMIT 1`,
-      [classAssignment.sectionId, context.schoolId, context.period.academicYearId, context.period.termId]
-    )
-    if (['submitted_to_registrar', 'submitted_to_principal', 'approved_by_principal', 'published', 'archived']
-      .includes(String(submission?.status || '').toLowerCase())) {
+    const workflow = await getTeacherMarksWorkflow(connection, classAssignment, context)
+    if (workflow.locked || workflow.isSubmittedToUnitLeader) {
       await connection.rollback()
-      return res.status(423).json({ message: 'These marks are locked by the approval workflow.' })
+      return res.status(423).json({
+        message: `Marks are locked: ${workflow.workflowStatus}.`,
+        workflowStatus: workflow.workflowStatus,
+      })
     }
-    const [[subjectSubmission]] = await connection.execute(
-      `SELECT id, status FROM teacher_subject_result_submissions
-       WHERE assignment_id = ? AND academic_year_id = ? AND term_id = ? LIMIT 1`,
-      [classAssignment.id, context.period.academicYearId, context.period.termId]
-    )
     const [enrolledStudents] = await connection.execute(
       `SELECT student.id AS id
        FROM students student
@@ -4920,8 +5556,30 @@ export async function saveTeacherClassGrades(req, res, next) {
       await connection.rollback()
       return res.status(400).json({ message: 'One or more students are not active members of this assigned class.' })
     }
+    let marksChanged = false
     for (const grade of scores) {
       const total100 = Math.round((grade.assessment40 + grade.final60) * 100) / 100
+      const [[existingGrade]] = await connection.execute(
+        `SELECT assessment_40 AS assessment40, final_60 AS final60
+         FROM student_grades
+         WHERE assignment_id = ? AND student_id = ? AND school_id = ?
+           AND academic_year_id = ? AND term_id = ?
+         FOR UPDATE`,
+        [
+          classAssignment.id,
+          grade.studentId,
+          context.schoolId,
+          context.period.academicYearId,
+          context.period.termId,
+        ]
+      )
+      if (!existingGrade
+        || existingGrade.assessment40 === null
+        || existingGrade.final60 === null
+        || Number(existingGrade.assessment40) !== grade.assessment40
+        || Number(existingGrade.final60) !== grade.final60) {
+        marksChanged = true
+      }
       await connection.execute(
         `INSERT INTO student_grades
           (assignment_id, student_id, school_id, academic_year_id, term_id,
@@ -4933,6 +5591,9 @@ export async function saveTeacherClassGrades(req, res, next) {
           context.period.academicYearId, context.period.termId,
           grade.assessment40, grade.final60, total100, req.user.id]
       )
+    }
+    if (marksChanged) {
+      await markSubjectSubmissionNeedsResubmission(connection, classAssignment, context)
     }
     await connection.commit()
     return res.json({ saved: scores.length, academicYear: context.period.academicYear, semester: context.period.semester })
@@ -4954,21 +5615,8 @@ export async function deleteTeacherClassGrade(req, res, next) {
     const context = await getTeacherContext(req.user, req)
     if (!context) return res.status(403).json({ message: 'Your teacher account is not assigned to a school.' })
     if (!context.period) return res.status(409).json({ message: 'An active academic year and term must be configured before managing marks.' })
-    const [[classAssignment]] = await pool.execute(
-      `SELECT assignment.id, section.id AS sectionId, assignedSubject.id AS subjectId
-       FROM teacher_class_assignments assignment
-       JOIN school_sections section ON section.id = assignment.section_id AND section.is_active = TRUE
-       JOIN school_subjects assignedSubject ON assignedSubject.school_id = assignment.school_id
-         AND assignedSubject.name COLLATE utf8mb4_unicode_ci = assignment.subject COLLATE utf8mb4_unicode_ci
-       JOIN section_subject_teachers activeAssignment ON activeAssignment.school_id = assignment.school_id
-         AND activeAssignment.section_id = assignment.section_id
-         AND activeAssignment.subject_id = assignedSubject.id
-         AND activeAssignment.teacher_id = assignment.teacher_id
-         AND activeAssignment.academic_year_id = ?
-         AND activeAssignment.academic_year_id = section.academic_year_id
-       WHERE assignment.id = ? AND assignment.teacher_id = ? AND assignment.school_id = ?
-       LIMIT 1`,
-      [context.period.academicYearId, req.params.id, req.user.id, context.schoolId]
+    const classAssignment = await getTeacherClassAssignment(
+      pool, context, req.params.id
     )
     if (!classAssignment) return res.status(404).json({ message: 'Assigned class not found.' })
     if (!await canUnitLeaderAccessSection(context, req.user.id, classAssignment.sectionId)) {
@@ -4988,28 +5636,21 @@ export async function deleteTeacherClassGrade(req, res, next) {
       `SELECT id FROM section_subject_teachers
        WHERE school_id = ? AND academic_year_id = ? AND section_id = ?
          AND subject_id = ? AND teacher_id = ? FOR UPDATE`,
-      [context.schoolId, context.period.academicYearId, classAssignment.sectionId,
-        classAssignment.subjectId, req.user.id]
+      [context.schoolId, context.period.academicYearId, classAssignment.assignmentSectionId,
+        classAssignment.subjectId, context.teacherId]
     )
     if (!currentAssignment) {
       await connection.rollback()
       return res.status(404).json({ message: 'This subject is no longer assigned to you for the active academic year.' })
     }
-    const [[submission]] = await connection.execute(
-      `SELECT id, status FROM section_result_submissions
-       WHERE section_id = ? AND school_id = ? AND academic_year_id = ? AND term_id = ? LIMIT 1`,
-      [classAssignment.sectionId, context.schoolId, context.period.academicYearId, context.period.termId]
-    )
-    if (['submitted_to_registrar', 'submitted_to_principal', 'approved_by_principal', 'published', 'archived']
-      .includes(String(submission?.status || '').toLowerCase())) {
+    const workflow = await getTeacherMarksWorkflow(connection, classAssignment, context)
+    if (workflow.locked || workflow.isSubmittedToUnitLeader) {
       await connection.rollback()
-      return res.status(423).json({ message: 'These marks are locked by the approval workflow.' })
+      return res.status(423).json({
+        message: `Marks are locked: ${workflow.workflowStatus}.`,
+        workflowStatus: workflow.workflowStatus,
+      })
     }
-    const [[subjectSubmission]] = await connection.execute(
-      `SELECT id, status FROM teacher_subject_result_submissions
-       WHERE assignment_id = ? AND academic_year_id = ? AND term_id = ? LIMIT 1`,
-      [classAssignment.id, context.period.academicYearId, context.period.termId]
-    )
     const [result] = await connection.execute(
       `DELETE FROM student_grades
        WHERE assignment_id = ? AND student_id = ? AND school_id = ?
@@ -5017,8 +5658,12 @@ export async function deleteTeacherClassGrade(req, res, next) {
       [classAssignment.id, req.params.studentId, context.schoolId,
         context.period.academicYearId, context.period.termId]
     )
+    if (!result.affectedRows) {
+      await connection.rollback()
+      return res.status(404).json({ message: 'No result exists for this student in the active semester.' })
+    }
+    await markSubjectSubmissionNeedsResubmission(connection, classAssignment, context)
     await connection.commit()
-    if (!result.affectedRows) return res.status(404).json({ message: 'No result exists for this student in the active semester.' })
     return res.json({ message: 'Student result deleted.' })
   } catch (error) {
     if (connection) await connection.rollback()

@@ -7,11 +7,20 @@ import { recordActivity } from '../utils/activityLog.js'
 import { getAssignedRolesFromRows } from '../utils/effectiveRoles.js'
 import { deletePublicUpload, deleteUploadedFile } from '../utils/uploadedFileStorage.js'
 import { normalizeRole } from '../../shared/roles.js'
+import { getActiveAcademicPeriod } from '../utils/activeAcademicPeriod.js'
 
 const roles = ['Super Admin', 'School Admin', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader', 'Teacher', 'Student']
 const singleHolderLeadershipRoles = ['Principal', 'Vice Principal', 'Supervisor']
 const schoolStaffRoleSql = "'Teacher', 'Registrar', 'Principal', 'Vice Principal', 'Supervisor', 'Homeroom Teacher', 'Attendance Officer'"
 const permissions = ['users', 'setup', 'security', 'health', 'delegations', 'archive']
+
+function dashboardGradeSql(expression) {
+  return `REPLACE(REPLACE(UPPER(TRIM(${expression})), 'GRADE', ''), ' ', '')`
+}
+
+function dashboardSectionSql(expression) {
+  return `REPLACE(REPLACE(UPPER(TRIM(${expression})), 'SECTION', ''), ' ', '')`
+}
 
 async function getAssignedClassCount(executor, teacherId, schoolId) {
   const [[row]] = await executor.execute(
@@ -1484,73 +1493,110 @@ export async function getDashboardStats(req, res, next) {
     const schoolId = await getAssignedSchoolId(req.user.id)
     if (!validId(schoolId)) return res.status(403).json({ message: 'Your account is not assigned to a school.' })
 
-    const [periodRows] = await pool.execute(
-            `SELECT year.id AS academicYearId, semester.id AS semesterId,
-              year.name AS academicYear, semester.name AS semester
-       FROM academic_years year
-       LEFT JOIN academic_terms semester ON semester.academic_year_id = year.id
-         AND semester.school_id = year.school_id AND semester.is_current = TRUE
-       WHERE year.school_id = ? AND year.is_active = TRUE
-       ORDER BY year.start_date DESC, semester.start_date DESC LIMIT 1`,
-      [schoolId]
-    )
-    const [[studentCount]] = await pool.execute(
-      `SELECT COUNT(*) AS total FROM students
-       WHERE school_id = ? AND status <> 'Archived'`,
-      [schoolId]
-    )
-    const [[teacherCount]] = await pool.execute(
-      `SELECT COUNT(*) AS total FROM users
-       WHERE school_id = ? AND role = 'Teacher' AND is_active = TRUE`,
-      [schoolId]
-    )
-    const [enrollmentRows] = await pool.execute(
-      `SELECT COALESCE(grade, grade_level) AS gradeLevel, COUNT(*) AS total
-       FROM students
-       WHERE school_id = ? AND status = 'Active'
-       GROUP BY COALESCE(grade, grade_level)`,
-      [schoolId]
-    )
-    const [genderRows] = await pool.execute(
-      `SELECT gender, COUNT(*) AS total FROM students
-       WHERE school_id = ? AND status = 'Active' AND gender IN ('Male', 'Female')
-       GROUP BY gender`,
-      [schoolId]
-    )
-    const [sections] = periodRows[0]?.semesterId
+    const activePeriod = await getActiveAcademicPeriod(pool, schoolId)
+    const [sections] = activePeriod
       ? await pool.execute(
         `SELECT section.id, section.grade_level AS gradeLevel, section.section_name AS sectionName
          FROM school_sections section
          WHERE section.school_id = ? AND section.is_active = TRUE
            AND section.academic_year_id = ? AND section.academic_term_id = ?
          ORDER BY section.grade_level, section.section_name`,
-        [schoolId, periodRows[0].academicYearId, periodRows[0].semesterId]
+        [schoolId, activePeriod.academicYearId, activePeriod.termId]
       )
       : [[]]
+    const [enrollmentRows] = activePeriod
+      ? await pool.execute(
+        `SELECT section.grade_level AS gradeLevel, student.gender,
+                COUNT(DISTINCT student.id) AS total
+         FROM school_sections section
+         LEFT JOIN students student ON student.school_id = section.school_id
+           AND student.status = 'Active'
+           AND LOWER(TRIM(COALESCE(student.section_status, '')))
+             IN ('confirmed / enrolled', 'confirmed', 'enrolled')
+           AND LOWER(TRIM(COALESCE(student.academic_status, '')))
+             NOT IN ('transferred', 'transferred out', 'withdrawn')
+           AND (student.enrollment_year_id = ?
+             OR (student.enrollment_year_id IS NULL
+               AND student.academic_year = ?))
+           AND ${dashboardGradeSql("COALESCE(NULLIF(student.grade, ''), student.grade_level)")}
+             = ${dashboardGradeSql('section.grade_level')}
+           AND (student.section_id = section.id
+             OR (student.section_id IS NULL
+               AND ${dashboardSectionSql('student.section')}
+                 = ${dashboardSectionSql('section.section_name')}))
+         WHERE section.school_id = ? AND section.is_active = TRUE
+           AND section.academic_year_id = ? AND section.academic_term_id = ?
+         GROUP BY section.grade_level, student.gender`,
+        [activePeriod.academicYearId, activePeriod.academicYear,
+          schoolId, activePeriod.academicYearId, activePeriod.termId]
+      )
+      : [[]]
+    const [[teacherCount]] = activePeriod
+      ? await pool.execute(
+        `SELECT COUNT(DISTINCT activeTeachers.teacherId) AS total
+         FROM (
+           SELECT assignment.teacher_id AS teacherId
+           FROM section_subject_teachers assignment
+           JOIN school_sections section ON section.id = assignment.section_id
+             AND section.school_id = assignment.school_id
+           WHERE assignment.school_id = ? AND assignment.academic_year_id = ?
+             AND section.academic_year_id = ? AND section.academic_term_id = ?
+             AND section.is_active = TRUE AND assignment.teacher_id IS NOT NULL
+           UNION
+           SELECT section.homeroom_teacher_id AS teacherId
+           FROM school_sections section
+           WHERE section.school_id = ? AND section.academic_year_id = ?
+             AND section.academic_term_id = ? AND section.is_active = TRUE
+             AND section.homeroom_teacher_id IS NOT NULL
+         ) activeTeachers
+         JOIN users teacher ON teacher.id = activeTeachers.teacherId
+           AND teacher.school_id = ? AND teacher.is_active = TRUE
+           AND (teacher.role = 'Teacher' OR teacher.previous_role = 'Teacher'
+             OR EXISTS (SELECT 1 FROM user_roles assignedRole
+               WHERE assignedRole.user_id = teacher.id
+                 AND assignedRole.role = 'Teacher' AND assignedRole.is_active = TRUE))`,
+        [schoolId, activePeriod.academicYearId, activePeriod.academicYearId,
+          activePeriod.termId, schoolId, activePeriod.academicYearId,
+          activePeriod.termId, schoolId]
+      )
+      : [[{ total: 0 }]]
     const gradeLevels = ['Grade 9', 'Grade 10', 'Grade 11', 'Grade 12']
-    const enrollmentByGrade = gradeLevels.map((gradeLevel) => ({
-      grade: gradeLevel,
-      students: Number(enrollmentRows.find((row) => row.gradeLevel === gradeLevel)?.total || 0),
-    }))
+    const normalizeGrade = (value) => {
+      const match = /^(?:grade\s*)?(\d+)$/i.exec(String(value ?? '').trim())
+      return match ? `Grade ${Number(match[1])}` : String(value ?? '').trim()
+    }
+    const configuredGrades = new Set(sections.map((section) => normalizeGrade(section.gradeLevel)))
+    const totalStudents = enrollmentRows.reduce((total, row) => total + Number(row.total || 0), 0)
+    const enrollmentByGrade = gradeLevels
+      .filter((gradeLevel) => configuredGrades.has(gradeLevel))
+      .map((gradeLevel) => ({
+        grade: gradeLevel,
+        students: enrollmentRows
+          .filter((row) => normalizeGrade(row.gradeLevel) === gradeLevel)
+          .reduce((total, row) => total + Number(row.total || 0), 0),
+      }))
     const genderDistribution = ['Female', 'Male'].map((name) => ({
       name,
-      value: Number(genderRows.find((row) => row.gender === name)?.total || 0),
+      value: enrollmentRows
+        .filter((row) => row.gender === name)
+        .reduce((total, row) => total + Number(row.total || 0), 0),
     }))
-    const sectionsByGrade = gradeLevels.map((gradeLevel) => ({
-      gradeLevel,
-      sections: sections.filter((section) => section.gradeLevel === gradeLevel).map((section) => ({
-        id: section.id,
-        sectionName: section.sectionName,
-      })),
-    }))
-    const period = periodRows[0]
-      ? { academicYear: periodRows[0].academicYear, semester: formatSemesterName(periodRows[0].semester) }
+    const sectionsByGrade = gradeLevels
+      .filter((gradeLevel) => configuredGrades.has(gradeLevel))
+      .map((gradeLevel) => ({
+        gradeLevel,
+        sections: sections
+          .filter((section) => normalizeGrade(section.gradeLevel) === gradeLevel)
+          .map(({ id, sectionName }) => ({ id, sectionName })),
+      }))
+    const period = activePeriod
+      ? { academicYear: activePeriod.academicYear, semester: formatSemesterName(activePeriod.semester) }
       : null
 
     return res.json({
       academicPeriod: period,
-      totalRegisteredStudents: Number(studentCount.total),
-      totalActiveTeachers: Number(teacherCount.total),
+      totalRegisteredStudents: totalStudents,
+      totalActiveTeachers: Number(teacherCount.total || 0),
       totalActiveSections: sections.length,
       enrollmentByGrade,
       genderDistribution,

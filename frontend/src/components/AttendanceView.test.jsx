@@ -136,10 +136,10 @@ describe('AttendanceView homeroom attendance workflow', () => {
     return user
   }
 
-  it('scopes the Homeroom Teacher workflow and saves daily statuses and notes on-system', async () => {
+  it('scopes the Unit Leader workflow and saves daily statuses and notes on-system', async () => {
     const user = await renderAttendance()
 
-    expect(screen.getByText('Homeroom Teacher')).toBeTruthy()
+    expect(screen.getByText('Unit Leader Workspace')).toBeTruthy()
     expect(screen.getByText(/2019 E\.C · Semester 1/)).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Daily attendance' }).getAttribute('aria-pressed')).toBe('true')
     expect(screen.getByRole('button', { name: 'Save attendance' })).toBeTruthy()
@@ -198,6 +198,18 @@ describe('AttendanceView homeroom attendance workflow', () => {
       }),
       expect.any(Object),
     ))
+  })
+
+  it('limits homeroom attendance to daily entry and the assigned homeroom', async () => {
+    render(<AttendanceView homeroomOnly />)
+
+    await screen.findByText('Ada Student')
+    expect(screen.getByText('Teacher workspace')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Save attendance' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Attendance reports' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Optional printable backup sheet' })).toBeNull()
+    expect(mocks.get.mock.calls.some(([url]) => url.includes('/api/attendance/reports/summary'))).toBe(false)
+    expect(mocks.get.mock.calls.some(([url]) => url.includes('/api/attendance/records'))).toBe(false)
   })
 
   it('shows saved-record monthly and semester totals before report submission', async () => {

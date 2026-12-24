@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   copySemesterOneScheduleIfMissing,
+  getClassScheduleOptions,
   getManagedClassSchedule,
+  getMyClassSchedule,
   loadStudentSectionForAcademicYear,
   saveManagedClassSchedule,
   updateClassScheduleStatus,
@@ -467,7 +469,7 @@ test('does not copy slots that conflict with another Semester 2 section', async 
   assert.equal(database.state.schedules.some((schedule) => schedule.termId === 2), false)
 })
 
-test('student section assignment is resolved for the academic year without a semester restriction', async () => {
+test('student section assignment persists across semesters within the active academic year', async () => {
   let query
   let parameters
   const section = {
@@ -482,10 +484,354 @@ test('student section assignment is resolved for the academic year without a sem
       parameters = values
       return [[section]]
     },
-  }, 18, 4, { id: 8, name: '2030/2031' })
+  }, 18, 4, { id: 8, name: '2030/2031', termId: 2 })
 
   assert.match(query, /section\.academic_year_id = \?/)
   assert.doesNotMatch(query, /section\.academic_term_id/)
   assert.deepEqual(parameters, [18, 4, 8, '2030/2031'])
   assert.deepEqual(result, section)
+})
+
+test('schedule viewer options honor the selected school year and semester', async (t) => {
+  const activeYear = { academicYearId: 19, academicYear: '2019 E.C' }
+  const yearRows = [
+    { id: 19, name: '2019 E.C', isActive: 1 },
+    { id: 18, name: '2018 E.C', isActive: 0 },
+  ]
+  const terms = [
+    { id: 29, academicYearId: 19, name: 'Semester 1', isCurrent: 1, isActive: 1 },
+    { id: 30, academicYearId: 19, name: 'Semester 2', isCurrent: 0, isActive: 0 },
+    { id: 28, academicYearId: 18, name: 'Semester 2', isCurrent: 0, isActive: 0 },
+  ]
+  t.mock.method(pool, 'execute', async (query) => {
+    if (query.includes('FROM users')) return [[{ schoolId: 4 }]]
+    if (query.includes('FROM academic_years') && query.includes('is_active = TRUE')) {
+      return [[{ ...activeYear, yearStartDate: null, yearEndDate: null }]]
+    }
+    if (query.includes('FROM academic_years')) return [yearRows]
+    if (query.includes('FROM academic_terms') && query.includes('academic_year_id = ?')) {
+      return [[{ termId: 29, semester: 'Semester 1', isCurrent: 1, isActive: 1 }]]
+    }
+    if (query.includes('FROM academic_terms')) return [terms]
+    assert.fail(`Unexpected SQL in schedule options test: ${query}`)
+  })
+
+  const response = {
+    body: null,
+    json(body) {
+      this.body = body
+      return this
+    },
+    status(statusCode) {
+      this.statusCode = statusCode
+      return this
+    },
+  }
+  await getClassScheduleOptions({
+    query: { academicYearId: '18', termId: '28' },
+    user: { id: 71, role: 'Teacher' },
+  }, response, (error) => { throw error })
+
+  assert.equal(response.statusCode, undefined)
+  assert.equal(response.body.selectedAcademicYearId, 18)
+  assert.equal(response.body.selectedTermId, 28)
+  assert.deepEqual(response.body.academicYears.map((year) => year.id), [19, 18])
+  assert.deepEqual(response.body.terms.map((term) => term.id), [28])
+})
+
+test('Vice Principal schedule options return every assigned subject for the selected section', async (t) => {
+  const assignments = [
+    { subjectId: 11, subjectName: 'Civics', teacherId: 101, teacherName: 'Getu Yibel', weeklyPeriods: 3 },
+    { subjectId: 12, subjectName: 'Chemistry', teacherId: 102, teacherName: 'Teacher Kebete', weeklyPeriods: 4 },
+    { subjectId: 13, subjectName: 'Biology', teacherId: 102, teacherName: 'Teacher Kebete', weeklyPeriods: 4 },
+  ]
+  let assignmentQuery = ''
+  let assignmentParameters = []
+  t.mock.method(pool, 'execute', async (query, parameters = []) => {
+    if (query.includes('FROM users') && query.includes('school_id AS schoolId')) {
+      return [[{ schoolId: 4 }]]
+    }
+    if (query.includes('FROM academic_years') && query.includes('is_active = TRUE')) {
+      return [[{ academicYearId: 19, academicYear: '2019 E.C', yearStartDate: null, yearEndDate: null }]]
+    }
+    if (query.includes('SELECT id, name, is_active AS isActive') && query.includes('FROM academic_years')) {
+      return [[{ id: 19, name: '2019 E.C', isActive: 1 }]]
+    }
+    if (query.includes('SELECT id AS termId') && query.includes('FROM academic_terms')) {
+      return [[{ termId: 29, semester: 'Semester 1', startDate: null, isActive: 1, isCurrent: 1 }]]
+    }
+    if (query.includes('academic_year_id AS academicYearId') && query.includes('FROM academic_terms')) {
+      return [[{ id: 29, academicYearId: 19, name: 'Semester 1', isActive: 1, isCurrent: 1 }]]
+    }
+    if (query.includes('FROM academic_terms')) return [[{ id: 29, academicYearId: 19, name: 'Semester 1', isActive: 1, isCurrent: 1 }]]
+    if (query.includes('SELECT section.id, section.grade_level')) {
+      return [[{
+        id: 31,
+        gradeLevel: 'Grade 9',
+        sectionName: 'Section A',
+        stream: null,
+        academicYearLabel: '2019 E.C',
+        academicTermId: 29,
+        termStartDate: '2026-09-01',
+      }]]
+    }
+    if (query.includes('FROM section_subject_teachers assignment')) {
+      assignmentQuery = query
+      assignmentParameters = parameters
+      return [assignments]
+    }
+    assert.fail(`Unexpected SQL in Vice Principal schedule options test: ${query}`)
+  })
+
+  const response = {
+    json(body) {
+      this.body = body
+      return this
+    },
+    status(statusCode) {
+      this.statusCode = statusCode
+      return this
+    },
+  }
+  await getClassScheduleOptions({
+    query: { sectionId: '31' },
+    user: { id: 71, role: 'Vice Principal' },
+  }, response, (error) => { throw error })
+
+  assert.equal(response.statusCode, undefined)
+  assert.equal(response.body.selectedSectionId, 31)
+  assert.equal(response.body.assignments.length, 3)
+  assert.deepEqual(response.body.assignments.map(({ subjectName }) => subjectName), [
+    'Civics', 'Chemistry', 'Biology',
+  ])
+  assert.deepEqual(assignmentParameters, [4, 19, 31])
+  assert.match(assignmentQuery, /assignment\.school_id = \? AND assignment\.academic_year_id = \?/)
+  assert.match(assignmentQuery, /assignment\.section_id = \?/)
+  assert.match(assignmentQuery, /user_roles assignedRole/)
+})
+
+test('student schedule query loads a selected-year schedule across semester rows', async (t) => {
+  let scheduleQuery = ''
+  let scheduleParameters = []
+  t.mock.method(pool, 'execute', async (query, parameters) => {
+    if (query.includes('FROM users')) return [[{ schoolId: 4 }]]
+    if (query.includes('FROM academic_years') && query.includes('is_active = TRUE')) {
+      return [[{
+        academicYearId: 19,
+        academicYear: '2019 E.C',
+        yearStartDate: null,
+        yearEndDate: null,
+      }]]
+    }
+    if (query.includes('FROM academic_years')) {
+      return [[{ id: 19, name: '2019 E.C', isActive: 1 }]]
+    }
+    if (query.includes('FROM academic_terms') && query.includes('academic_year_id = ?')) {
+      return [[{
+        termId: 29,
+        semester: 'Semester 1',
+        startDate: null,
+        isActive: 1,
+        isCurrent: 1,
+      }]]
+    }
+    if (query.includes('FROM academic_terms')) {
+      return [[{ id: 29, academicYearId: 19, name: 'Semester 1', isActive: 1, isCurrent: 1 }]]
+    }
+    if (query.includes('FROM students student')) {
+      assert.match(query, /section\.academic_year_id = \?/)
+      assert.doesNotMatch(query, /section\.academic_term_id/)
+      assert.deepEqual(parameters, [studentId, 4, 19, '2019 E.C'])
+      return [[{
+        id: 53,
+        gradeLevel: 'Grade 9',
+        sectionName: 'Section A',
+        stream: null,
+      }]]
+    }
+    if (query.includes('FROM class_schedule_entries entry')) {
+      scheduleQuery = query
+      scheduleParameters = parameters
+      return [[]]
+    }
+    assert.fail(`Unexpected SQL in student schedule test: ${query}`)
+  })
+  const studentId = 92
+  const response = {
+    body: null,
+    json(body) {
+      this.body = body
+      return this
+    },
+    status(statusCode) {
+      this.statusCode = statusCode
+      return this
+    },
+  }
+
+  await getMyClassSchedule({
+    query: {},
+    user: { id: studentId, role: 'Student' },
+  }, response, (error) => { throw error })
+
+  assert.match(scheduleQuery, /entry\.academic_term_id = schedule\.academic_term_id/)
+  assert.match(scheduleQuery, /selectedSchedule\.academic_term_id = \?/)
+  assert.doesNotMatch(scheduleQuery, /schedule\.academic_term_id = \? AND entry\.academic_year_id/)
+  assert.match(scheduleQuery, /section\.academic_year_id = \?/)
+  assert.doesNotMatch(scheduleQuery, /section\.academic_term_id = \? OR section\.academic_term_id IS NULL/)
+  assert.deepEqual(scheduleParameters, [29, 4, 19, 19, 19, '2019 E.C', 53])
+  assert.equal(response.body.academicYear, '2019 E.C')
+  assert.equal(response.body.semester, 'Semester 1')
+  assert.deepEqual(response.body.entries, [])
+})
+
+test('student schedule carries forward the latest published same-year schedule when Semester 2 has no published rows', async (t) => {
+  let scheduleQuery = ''
+  const yearRows = [{ id: 19, name: '2019 E.C', isActive: 1 }]
+  const termRows = [
+    { id: 29, academicYearId: 19, name: 'Semester 1', startDate: '2026-09-01', endDate: '2027-01-31', isActive: 0, isCurrent: 0 },
+    { id: 30, academicYearId: 19, name: 'Semester 2', startDate: '2027-02-01', endDate: '2027-06-30', isActive: 1, isCurrent: 1 },
+  ]
+  t.mock.method(pool, 'execute', async (query, parameters = []) => {
+    if (query.includes('FROM users')) return [[{ schoolId: 4 }]]
+    if (query.includes('FROM academic_years') && query.includes('is_active = TRUE')) {
+      return [[{ academicYearId: 19, academicYear: '2019 E.C' }]]
+    }
+    if (query.includes('FROM academic_years')) return [yearRows]
+    if (query.includes('FROM academic_terms') && query.includes('academic_year_id = ?')) {
+      return [[{
+        termId: 30,
+        semester: 'Semester 2',
+        startDate: '2027-02-01',
+        isActive: 1,
+        isCurrent: 1,
+      }]]
+    }
+    if (query.includes('FROM academic_terms')) return [termRows]
+    if (query.includes('FROM students student')) {
+      assert.doesNotMatch(query, /section\.academic_term_id/)
+      return [[{
+        id: 53,
+        gradeLevel: 'Grade 9',
+        sectionName: 'Section A',
+        stream: null,
+      }]]
+    }
+    if (query.includes('FROM class_schedule_entries entry')) {
+      scheduleQuery = query
+      assert.equal(parameters[0], 30)
+      return [[{
+        id: 700,
+        scheduleId: 501,
+        shift: 'Morning',
+        termId: 29,
+        termStartDate: '2026-09-01',
+        hasSelectedSemesterSchedule: 0,
+        dayOfWeek: 'Monday',
+        periodNumber: 1,
+        subjectId: 12,
+        subjectName: 'Mathematics',
+        teacherId: 90,
+        teacherName: 'Teacher',
+        sectionId: 53,
+        gradeLevel: 'Grade 9',
+        sectionName: 'Section A',
+        stream: null,
+        status: 'Published',
+      }]]
+    }
+    assert.fail(`Unexpected carried schedule query: ${query}`)
+  })
+
+  const response = {
+    body: null,
+    json(body) {
+      this.body = body
+      return this
+    },
+    status(statusCode) {
+      this.statusCode = statusCode
+      return this
+    },
+  }
+  await getMyClassSchedule({
+    query: { academicYearId: '19', termId: '30' },
+    user: { id: 92, role: 'Student' },
+  }, response, (error) => { throw error })
+
+  assert.equal(response.body.semester, 'Semester 2')
+  assert.deepEqual(response.body.entries.map((entry) => entry.id), [700])
+  assert.match(scheduleQuery, /selectedSchedule\.academic_term_id = \?/)
+  assert.doesNotMatch(scheduleQuery, /WHERE schedule\.school_id = \? AND schedule\.academic_year_id = \?\s+AND schedule\.academic_term_id = \?/)
+  assert.doesNotMatch(scheduleQuery, /section\.academic_term_id = \?/)
+})
+
+test('Kebede Alemu gets the teacher-scoped schedule with a Unit Leader session role', async (t) => {
+  let scheduleQuery = ''
+  t.mock.method(pool, 'execute', async (query) => {
+    if (query.includes('SELECT school_id AS schoolId FROM users')) {
+      return [[{ schoolId: 4 }]]
+    }
+    if (query.includes('SELECT account.id AS userId')) {
+      return [[{ userId: 71, teacherId: 71, schoolId: 4 }]]
+    }
+    if (query.includes('FROM academic_years') && query.includes('is_active = TRUE')) {
+      return [[{ academicYearId: 19, academicYear: '2019 E.C' }]]
+    }
+    if (query.includes('FROM academic_years')) {
+      return [[{ id: 19, name: '2019 E.C', isActive: 1 }]]
+    }
+    if (query.includes('FROM academic_terms') && query.includes('academic_year_id = ?')) {
+      return [[{ termId: 29, semester: 'Semester 1', isActive: 1, isCurrent: 1 }]]
+    }
+    if (query.includes('FROM academic_terms')) {
+      return [[
+        { id: 29, academicYearId: 19, name: 'Semester 1', startDate: '2026-09-01', isActive: 1, isCurrent: 0 },
+        { id: 30, academicYearId: 19, name: 'Semester 2', startDate: '2027-02-01', isActive: 1, isCurrent: 1 },
+      ]]
+    }
+    if (query.includes('FROM class_schedule_entries entry')) {
+      scheduleQuery = query
+      return [[
+        { id: 1, termId: 29, termStartDate: '2026-09-01', hasSelectedSemesterSchedule: 0,
+          sectionId: 53, shift: 'Morning', gradeLevel: 'Grade 9', sectionName: 'Section A' },
+        { id: 2, termId: 29, termStartDate: '2026-09-01', hasSelectedSemesterSchedule: 0,
+          sectionId: 54, shift: 'Morning', gradeLevel: 'Grade 10', sectionName: 'Section A' },
+      ]]
+    }
+    if (query.includes('COUNT(DISTINCT student.id) AS studentCount')) {
+      assert.match(query, /section\.id IN \(\?, \?\)/)
+      return [[{ sectionId: 53, studentCount: 1 }]]
+    }
+    assert.fail(`Unexpected SQL in teacher schedule test: ${query}`)
+  })
+
+  for (const roleCase of [
+    { role: 'Teacher', assignedRoles: ['Teacher'] },
+    { role: 'Unit Leader', assignedRoles: ['Unit Leader', 'Teacher'] },
+  ]) {
+    const response = {
+      statusCode: 200,
+      body: null,
+      json(body) {
+        this.body = body
+        return this
+      },
+      status(statusCode) {
+        this.statusCode = statusCode
+        return this
+      },
+    }
+    await getMyClassSchedule({
+      query: { academicYearId: '19', termId: '30' },
+      user: { id: 71, name: 'Kebede Alemu', ...roleCase },
+    }, response, (error) => { throw error })
+
+    assert.equal(response.statusCode, 200)
+    assert.equal(response.body.semester, 'Semester 2')
+    assert.deepEqual(response.body.entries.map((entry) => entry.sectionId), [53])
+  }
+
+  assert.match(scheduleQuery, /section_subject_teachers activeAssignment/)
+  assert.match(scheduleQuery, /activeAssignment\.academic_year_id = schedule\.academic_year_id/)
 })

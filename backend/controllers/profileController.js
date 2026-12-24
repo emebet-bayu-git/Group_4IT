@@ -4,7 +4,11 @@ import jwt from 'jsonwebtoken'
 import { pool } from '../config/db.js'
 import { getProfilePhotoFormat } from '../utils/profilePhotoImage.js'
 import { getStaffSignatureImageExtension } from '../utils/staffSignatureImage.js'
-import { deleteUploadedFile, saveUploadedFile } from '../utils/uploadedFileStorage.js'
+import {
+  deleteUploadedFile,
+  existingPublicUploadPathSql,
+  saveUploadedFile,
+} from '../utils/uploadedFileStorage.js'
 
 async function removeManagedImage(directory, storedPath, filenamePattern, description) {
   const filename = typeof storedPath === 'string' ? storedPath.split('/').pop() : ''
@@ -20,7 +24,8 @@ export async function getStaffProfile(req, res, next) {
   try {
     const [rows] = await pool.execute(
       `SELECT id, full_name AS name, email, phone, department, role,
-              avatar_path AS avatarPath, signature_url AS signatureUrl
+              ${existingPublicUploadPathSql('users.avatar_path', 'uploads/staff-avatars')} AS avatarPath,
+              ${existingPublicUploadPathSql('users.signature_url', 'uploads/staff-signatures')} AS signatureUrl
        FROM users WHERE id = ? LIMIT 1`,
       [req.user.id]
     )
@@ -166,7 +171,8 @@ export async function updateStaffProfile(req, res, next) {
     profileUpdated = true
     const [rows] = await pool.execute(
       `SELECT id, full_name AS name, email, phone, department, role,
-              avatar_path AS avatarPath, signature_url AS signatureUrl,
+              ${existingPublicUploadPathSql('users.avatar_path', 'uploads/staff-avatars')} AS avatarPath,
+              ${existingPublicUploadPathSql('users.signature_url', 'uploads/staff-signatures')} AS signatureUrl,
               token_version AS tokenVersion
        FROM users WHERE id = ? LIMIT 1`,
       [req.user.id]

@@ -6,6 +6,7 @@ import Button from './ui/Button.jsx'
 import StatusBadge from './ui/Badge.jsx'
 import Modal from './ui/Modal.jsx'
 import RegisterStudent from './RegisterStudent.jsx'
+import ResilientImage from './ResilientImage.jsx'
 import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 import { useAcademicContext } from '../contexts/AcademicContext.jsx'
@@ -293,7 +294,7 @@ export default function StudentList({ onRegisterStudent, onAction: onExternalAct
               {loading ? <tr><td colSpan="7" className="px-5 py-12 text-center text-slate-500">{t('Loading student records…')}</td></tr>
                 : visible.length ? visible.map((student) => (
                   <tr key={student.id} className="hover:bg-slate-25">
-                    <td className="px-5 py-4"><div className="flex items-center gap-3">{student.photoUrl ? <img src={student.photoUrl} alt="" className="h-9 w-9 rounded-full object-cover" /> : <span className="grid h-9 w-9 place-items-center rounded-full bg-primary-100 text-xs font-bold text-primary-800">{student.initials}</span>}<span className="font-semibold text-slate-900">{student.name}</span></div></td>
+                    <td className="px-5 py-4"><div className="flex items-center gap-3">{student.photoUrl ? <ResilientImage src={student.photoUrl} alt="" className="h-9 w-9 rounded-full object-cover" fallback={<span className="grid h-9 w-9 place-items-center rounded-full bg-primary-100 text-xs font-bold text-primary-800">{student.initials}</span>} /> : <span className="grid h-9 w-9 place-items-center rounded-full bg-primary-100 text-xs font-bold text-primary-800">{student.initials}</span>}<span className="font-semibold text-slate-900">{student.name}</span></div></td>
                     <td className="px-4 py-4 text-slate-600">{student.roll}</td>
                     <td className="px-4 py-4"><span className="font-medium text-slate-700">{t(student.className || '—')}</span><span className="text-slate-400"> · {t(student.section || '—')}</span>{student.sectionId && <span className="block pt-1 text-xs text-slate-500">{t('Homeroom Teacher')}: {student.homeroomTeacherName || t('Unassigned')}</span>}</td>
                     <td className="px-4 py-4 text-slate-600">{getStudentAgeDisplay(student)}</td>
@@ -360,7 +361,7 @@ export default function StudentList({ onRegisterStudent, onAction: onExternalAct
       </Modal>}
       <Modal open={Boolean(detailStudent)} onClose={() => setDetailStudent(null)} title={t('Student details')} description={detailStudent ? `${detailStudent.fullName} · ${t('Student ID')} ${detailStudent.id}` : ''}>
         {detailStudent && <div className="max-h-[70vh] space-y-5 overflow-y-auto">
-          <div className="flex items-center gap-4">{detailStudent.photoUrl && <img src={detailStudent.photoUrl} alt={t('Student')} className="h-16 w-16 rounded-full object-cover" />}<div><h3 className="font-semibold text-slate-900">{detailStudent.fullName}</h3><p className="text-sm text-slate-500">{detailStudent.grade} · {detailStudent.section} · {t(detailStudent.gender)}</p></div></div>
+          <div className="flex items-center gap-4">{detailStudent.photoUrl && <ResilientImage src={detailStudent.photoUrl} alt={t('Student')} className="h-16 w-16 rounded-full object-cover" />}<div><h3 className="font-semibold text-slate-900">{detailStudent.fullName}</h3><p className="text-sm text-slate-500">{detailStudent.grade} · {detailStudent.section} · {t(detailStudent.gender)}</p></div></div>
           <DetailsGroup title="Personal information" items={[
             ['Date of birth', detailStudent.dob], ['Previous school', detailStudent.previousSchool],
             ['Phone', detailStudent.phoneNumber], ['Email', detailStudent.email], ['Registration date', detailStudent.registrationDate],
@@ -376,7 +377,7 @@ export default function StudentList({ onRegisterStudent, onAction: onExternalAct
           <DetailsGroup title="Emergency contact" items={[
             ['Name', detailStudent.emergencyContactName], ['Phone', detailStudent.emergencyContactPhone],
           ]} />
-          {detailStudent.parentPhotoUrl && <div><p className="mb-2 text-sm font-semibold text-slate-700">{t('Parent/guardian photo')}</p><img src={detailStudent.parentPhotoUrl} alt={t('Parent or guardian')} className="h-32 w-32 rounded-md object-cover" /></div>}
+          {detailStudent.parentPhotoUrl && <div><p className="mb-2 text-sm font-semibold text-slate-700">{t('Parent/guardian photo')}</p><ResilientImage src={detailStudent.parentPhotoUrl} alt={t('Parent or guardian')} className="h-32 w-32 rounded-md object-cover" /></div>}
         </div>}
       </Modal>
     </div>

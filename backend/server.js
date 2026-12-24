@@ -19,15 +19,26 @@ const port = Number(process.env.API_PORT || 4000)
 let authenticationReady = false
 let workspaceReady = false
 let uploadedFilesReady = false
+const missingUploadImage = Buffer.from(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="8" fill="#e2e8f0"/><path d="M12 50 25 35l8 9 7-7 12 13H12Z" fill="#94a3b8"/><circle cx="23" cy="21" r="5" fill="#94a3b8"/></svg>',
+)
 
-app.use(express.json())
+app.use(express.json({ limit: '2mb' }))
 app.get('/uploads/*', async (req, res, next) => {
   if (!uploadedFilesReady) {
     return res.status(503).json({ message: 'Persistent upload storage is temporarily unavailable.' })
   }
   try {
     const file = await getUploadedFile(`uploads/${req.params[0]}`)
-    if (!file) return res.sendStatus(404)
+    if (!file) {
+      res.set({
+        'Content-Type': 'image/svg+xml',
+        'Content-Length': String(missingUploadImage.length),
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      })
+      return res.status(200).send(missingUploadImage)
+    }
     res.set({
       'Content-Type': file.mimeType,
       'Content-Length': String(file.content.length),
@@ -74,16 +85,25 @@ app.use('/api/system-admin', adminRoutes)
 app.use('/api/academic', academicRoutes)
 app.use('/api', dashboardRoutes)
 
-app.use((error, _req, res, _next) => {
+app.use((error, req, res, _next) => {
   if (error instanceof multer.MulterError) return res.status(400).json({ message: error.message })
   if (error.status === 400) return res.status(400).json({ message: error.message })
+  if (error.status === 413) return res.status(413).json({ message: 'Request body exceeds the allowed size.' })
   if (error.code === 'ER_BAD_FIELD_ERROR' || error.code === 'ER_NO_SUCH_TABLE') {
-    console.error('A database query failed because a required SIMS table or field is unavailable:', error)
+    console.error('A database query failed because a required SIMS table or field is unavailable:', {
+      ...req.sectionResultErrorContext,
+      code: error.code,
+      sqlMessage: error.sqlMessage || null,
+      message: error.message,
+      stack: error.stack,
+    })
     return res.status(503).json({
       message: 'A required service is temporarily unavailable. Please try again later.',
     })
   }
-  console.error('Unhandled API error:', error)
+  console.error('Unhandled API error:', req.sectionResultErrorContext
+    ? { ...req.sectionResultErrorContext, error }
+    : error)
   res.status(500).json({ message: error.message || 'Internal server error.' })
 })
 

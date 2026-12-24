@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import axios from 'axios'
 import LanguageSwitcher from './LanguageSwitcher.jsx'
 import ProfileView from './ProfileView.jsx'
+import ResilientImage from './ResilientImage.jsx'
 import { toast } from 'react-hot-toast'
 import { useSchoolProfile } from './SchoolIdentity.jsx'
 import { useAcademicContext } from '../contexts/AcademicContext.jsx'
@@ -45,11 +46,10 @@ export const dashboardMenuByRole = {
   ],
   'School Admin': [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-    { id: 'staff-attendance', label: 'Staff Attendance', icon: CalendarDays },
+    { id: 'teacher-attendance-reports', label: 'Teacher Attendance Reports', icon: ClipboardCheck },
     { id: 'staff-oversight', label: 'School Staff Oversight', icon: UserRound },
     { id: 'academic-infrastructure', label: 'Academic Infrastructure', icon: BookOpen },
     { id: 'subject-register', label: 'Subject Register', icon: BookOpen },
-    { id: 'attendance-reports', label: 'Submitted Attendance Reports', icon: CalendarDays },
     { id: 'school-profile', label: 'School Profile & Metadata', icon: Settings },
     { id: 'staff-registration', label: 'Register Staff', icon: UserRound },
     { id: 'role-assign', label: 'Role Assign', icon: BadgeCheck },
@@ -58,15 +58,12 @@ export const dashboardMenuByRole = {
   Admin: [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'students', label: 'Students', icon: Users },
-    { id: 'staff-attendance', label: 'Staff Attendance', icon: CalendarDays },
-    { id: 'attendance-reports', label: 'Submitted Attendance Reports', icon: CalendarDays },
     { id: 'system-access', label: 'System Administration', icon: Settings },
   ],
   Registrar: [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'student-records', label: 'Student Records', icon: Users },
     { id: 're-enrollment', label: 'Student Re-Enrollment / Check-In', icon: ClipboardCheck },
-    { id: 'attendance-reports', label: 'Submitted Attendance Reports', icon: CalendarDays },
     { id: 'section-allocation', label: 'Student Section Allocation', icon: Users },
     { id: 'transcripts', label: 'Grade 9–12 Transcripts', icon: FileText },
     { id: 'transfer-results', label: 'Transfer Results', icon: ArrowLeftRight },
@@ -78,22 +75,19 @@ export const dashboardMenuByRole = {
     { id: 'schedule', label: 'Class Schedule', icon: CalendarDays },
     { id: 'grade-entry', label: 'Marks Entry', icon: GraduationCap },
     { id: 'roster', label: 'Student Roster', icon: Users },
-    { id: 'attendance', label: 'Attendance Management', icon: CalendarDays },
     { id: 'section-results', label: 'Section Results Review', icon: ClipboardCheck },
   ],
   'Vice Principal': [
     { id: 'overview', label: 'Academic Overview', icon: LayoutDashboard },
     { id: 'class-schedule-management', label: 'Class Schedule Management', icon: CalendarDays },
-    { id: 'staff-attendance', label: 'Staff Attendance', icon: CalendarDays },
-    { id: 'attendance-reports', label: 'Submitted Attendance Reports', icon: CalendarDays },
     { id: 'teacher-assignments', label: 'View Teacher Assignments', icon: BookOpen },
     { id: 'subject-assignments', label: 'Subject Assignment', icon: BookOpen },
+    { id: 'unit-leader-assignments', label: 'Unit Leader Assignment', icon: Users },
   ],
   Principal: [
     { id: 'overview', label: 'Leadership Overview', icon: LayoutDashboard },
+    { id: 'teacher-attendance-reports', label: 'Teacher Attendance Reports', icon: ClipboardCheck },
     { id: 'schedule-approval', label: 'Class Schedule Approval', icon: CalendarDays },
-    { id: 'staff-attendance', label: 'Staff Attendance', icon: CalendarDays },
-    { id: 'attendance-reports', label: 'Submitted Attendance Reports', icon: CalendarDays },
     { id: 'promotion-status', label: 'Pass & Fail Students', icon: ClipboardCheck },
     { id: 'subject-overview', label: 'Subject Pass & Fail Overview', icon: BookOpen },
     { id: 'leadership-results', label: 'Review Student Results', icon: ClipboardCheck },
@@ -107,6 +101,8 @@ export const dashboardMenuByRole = {
   ],
   'Unit Leader': [
     { id: 'overview', label: 'Unit Leadership Overview', icon: LayoutDashboard },
+    { id: 'attendance', label: 'Student Attendance', icon: CalendarDays },
+    { id: 'staff-attendance', label: 'Teacher Attendance', icon: CalendarDays },
     { id: 'attendance-reports', label: 'Submitted Attendance Reports', icon: CalendarDays },
     { id: 'assigned-classes', label: 'Assigned Classes & Grades', icon: GraduationCap },
     { id: 'student-list', label: 'Student List', icon: Users },
@@ -121,16 +117,38 @@ export const dashboardMenuByRole = {
   ],
 }
 
-const actingPrincipalMenu = dashboardMenuByRole.Principal.map((item) => ({
-  ...item,
-  id: item.id === 'overview' ? 'acting-principal-overview' : item.id,
-}))
+function dedupeDashboardMenuItems(items) {
+  const seenRoutes = new Set()
+  const seenLabels = new Set()
+  return items.filter((item) => {
+    const route = String(item.route ?? item.key ?? item.id ?? '')
+    const label = String(item.label ?? '').trim().toLowerCase()
+    if (seenRoutes.has(route) || seenLabels.has(label)) return false
+    seenRoutes.add(route)
+    seenLabels.add(label)
+    return true
+  })
+}
 
-export function getDashboardMenuItems(role, hasActingPrincipalAuthority = false) {
+export function getDashboardMenuItems(
+  role,
+  hasActiveUnitLeaderAssignment = false,
+  isHomeroomTeacher = false
+) {
   const items = dashboardMenuByRole[role] ?? []
-  return role === 'Vice Principal' && hasActingPrincipalAuthority
-    ? [...items, ...actingPrincipalMenu]
-    : items
+  if (role !== 'Teacher') return dedupeDashboardMenuItems(items)
+  if (hasActiveUnitLeaderAssignment) {
+    return dedupeDashboardMenuItems([
+      ...items.filter(({ id }) => id !== 'section-results'),
+      { id: 'attendance', label: 'Student Attendance', icon: CalendarDays },
+      { id: 'staff-attendance', label: 'Teacher Attendance', icon: CalendarDays },
+      { id: 'attendance-reports', label: 'Submitted Attendance Reports', icon: FileText },
+      { id: 'received-results', label: 'Section Results Review & Approval', icon: ClipboardCheck },
+    ])
+  }
+  return isHomeroomTeacher
+    ? dedupeDashboardMenuItems([...items, { id: 'attendance', label: 'Student Attendance', icon: CalendarDays }])
+    : dedupeDashboardMenuItems(items)
 }
 
 export default function DashboardLayout({
@@ -141,7 +159,8 @@ export default function DashboardLayout({
   onLogout,
   onUserUpdated,
   onRoleChange,
-  hasActingPrincipalAuthority = false,
+  hasActiveUnitLeaderAssignment = false,
+  isHomeroomTeacher = false,
 }) {
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
@@ -159,16 +178,21 @@ export default function DashboardLayout({
       .map(normalizeRole)
       .filter(Boolean)
   )]
-  const role = assignedRoles.includes(sessionRole) ? sessionRole : assignedRoles[0] || sessionRole
+  const hasTeacherUnitLeaderRoles = assignedRoles.includes('Teacher') && assignedRoles.includes('Unit Leader')
+  const role = hasTeacherUnitLeaderRoles
+    ? 'Teacher'
+    : assignedRoles.includes(sessionRole) ? sessionRole : assignedRoles[0] || sessionRole
+  const roleBadge = role === 'Teacher' && hasActiveUnitLeaderAssignment
+    ? `${t('Teacher')} · ${t('Unit Leader')}`
+    : t(role)
   const userName = user.name || user.identifier || role
   const canEditProfile = ['Super Admin', 'School Admin', 'Registrar', 'Teacher', 'Principal', 'Vice Principal', 'Supervisor', 'Unit Leader'].includes(role)
-  const sidebarBackground = role === 'Supervisor' ? 'bg-[#0F2A5E]' : 'bg-primary-900'
-  const seenTaskIds = new Set()
-  const items = getDashboardMenuItems(role, hasActingPrincipalAuthority).filter(({ id }) => {
-    if (seenTaskIds.has(id)) return false
-    seenTaskIds.add(id)
-    return true
-  })
+  const sidebarBackground = ['Registrar', 'Supervisor', 'Vice Principal'].includes(role) ? 'bg-[#0F2A5E]' : 'bg-primary-900'
+  const items = getDashboardMenuItems(
+    role,
+    hasActiveUnitLeaderAssignment,
+    isHomeroomTeacher
+  )
   const initials = userName
     .trim()
     .split(/\s+/)
@@ -256,8 +280,8 @@ export default function DashboardLayout({
       </nav>
       <div className="border-t border-primary-700 p-3">
         <div className={`flex items-center gap-3 rounded-md p-2 ${collapsed ? 'justify-center' : ''}`}>
-          <div className="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-full bg-primary-500 text-sm font-bold text-white">{user.avatarPath ? <img src={user.avatarPath} alt="" className="h-full w-full object-cover" /> : initials}</div>
-          {!collapsed && <div className="min-w-0"><p className="truncate text-sm font-semibold text-white">{userName}</p><p className="text-xs text-primary-300">{t(role)}</p></div>}
+          <div className="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-full bg-primary-500 text-sm font-bold text-white">{user.avatarPath ? <ResilientImage src={user.avatarPath} alt="" className="h-full w-full object-cover" fallback={<span>{initials}</span>} /> : initials}</div>
+          {!collapsed && <div className="min-w-0"><p className="truncate text-sm font-semibold text-white">{userName}</p><p className="text-xs text-primary-300">{roleBadge}</p></div>}
         </div>
       </div>
     </div>
@@ -269,11 +293,13 @@ export default function DashboardLayout({
       {mobileOpen && <><button type="button" className="fixed inset-0 z-40 bg-slate-950/50 lg:hidden" onClick={() => setMobileOpen(false)} aria-label={t('Close navigation')} /><aside className={`fixed inset-y-0 left-0 z-50 w-72 ${sidebarBackground} lg:hidden`}>{sidebar}</aside></>}
       <div className={`flex h-screen min-w-0 flex-1 flex-col overflow-hidden transition-[margin] ${collapsed ? 'lg:ml-20' : 'lg:ml-64'}`}>
         <header className="dashboard-topbar sticky top-0 z-30 flex h-16 items-center justify-between gap-3 px-4 text-white shadow-sm sm:px-6">
-          <div className="flex min-w-0 items-center gap-3"><button className="dashboard-header-action rounded-md p-2 text-white lg:hidden" onClick={() => setMobileOpen(true)} aria-label={t('Open menu')}><Menu className="h-5 w-5" /></button><div className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-md bg-white/10">{school.logo_path ? <img src={school.logo_path} alt="" className="h-full w-full object-contain" /> : <GraduationCap className="h-6 w-6" />}</div><div className="min-w-0"><p className="truncate text-sm font-bold sm:text-base">{schoolName}</p><p className="truncate text-xs text-white/90">{academicPeriodLoading ? t('Loading academic period…') : academicPeriodError ? t(academicPeriodError) : formatAcademicPeriodEc(activeAcademicPeriod?.academicYear, activeAcademicPeriod?.semester ? t(activeAcademicPeriod.semester) : '') || t('No active academic period')}</p></div></div>
+          <div className="flex min-w-0 items-center gap-3"><button className="dashboard-header-action rounded-md p-2 text-white lg:hidden" onClick={() => setMobileOpen(true)} aria-label={t('Open menu')}><Menu className="h-5 w-5" /></button><div className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-md bg-white/10">{school.logo_path ? <ResilientImage src={school.logo_path} alt="" className="h-full w-full object-contain" fallback={<GraduationCap className="h-6 w-6" />} /> : <GraduationCap className="h-6 w-6" />}</div><div className="min-w-0"><p className="truncate text-sm font-bold sm:text-base">{schoolName}</p><p className="truncate text-xs text-white/90">{academicPeriodLoading ? t('Loading academic period…') : academicPeriodError ? t(academicPeriodError) : formatAcademicPeriodEc(activeAcademicPeriod?.academicYear, activeAcademicPeriod?.semester ? t(activeAcademicPeriod.semester) : '') || t('No active academic period')}</p></div></div>
           <div className="flex items-center gap-1 sm:gap-3">
             <button className="dashboard-header-action relative rounded-md p-2 text-white" aria-label={t('Notifications')}><Bell className="h-5 w-5" /><span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-danger-500 ring-2 ring-[#00AEEF]" /></button>
             <LanguageSwitcher />
-            {hasMultipleAssignedRoles(assignedRoles) ? <select
+            {hasTeacherUnitLeaderRoles ? <span className="whitespace-nowrap rounded-md px-2 py-1 text-xs font-semibold text-white sm:text-sm">
+              {roleBadge}
+            </span> : hasMultipleAssignedRoles(assignedRoles) ? <select
               aria-label={t('Switch workspace role')}
               value={role}
               disabled={roleSwitching}
@@ -299,7 +325,7 @@ export default function DashboardLayout({
             </select> : <span className="whitespace-nowrap rounded-md px-2 py-1 text-xs font-semibold text-white sm:text-sm">
               {t(role)}
             </span>}
-            <div className="relative"><button type="button" onClick={() => setMenuOpen(!menuOpen)} className="dashboard-header-action flex items-center gap-2 rounded-md p-1.5 text-white" aria-label={t('Open account menu')} aria-expanded={menuOpen}><div className="grid h-8 w-8 place-items-center overflow-hidden rounded-full bg-white text-xs font-bold text-[#008CC2]">{user.avatarPath ? <img src={user.avatarPath} alt="" className="h-full w-full object-cover" /> : initials}</div><ChevronDown className="hidden h-4 w-4 text-white sm:block" /></button>{menuOpen && <div className="absolute right-0 mt-2 w-56 rounded-md border border-slate-200 bg-white p-1.5 text-slate-900 shadow-panel"><div className="px-3 py-2"><p className="truncate text-sm font-semibold">{userName}</p><p className="text-xs text-slate-500">{t(role)}</p></div>{canEditProfile && <button type="button" onClick={() => { setMenuOpen(false); setProfileOpen(true) }} className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-100"><UserRound className="h-4 w-4" />{t('My Profile')}</button>}</div>}</div>
+            <div className="relative"><button type="button" onClick={() => setMenuOpen(!menuOpen)} className="dashboard-header-action flex items-center gap-2 rounded-md p-1.5 text-white" aria-label={t('Open account menu')} aria-expanded={menuOpen}><div className="grid h-8 w-8 place-items-center overflow-hidden rounded-full bg-white text-xs font-bold text-[#008CC2]">{user.avatarPath ? <ResilientImage src={user.avatarPath} alt="" className="h-full w-full object-cover" fallback={<span>{initials}</span>} /> : initials}</div><ChevronDown className="hidden h-4 w-4 text-white sm:block" /></button>{menuOpen && <div className="absolute right-0 mt-2 w-56 rounded-md border border-slate-200 bg-white p-1.5 text-slate-900 shadow-panel"><div className="px-3 py-2"><p className="truncate text-sm font-semibold">{userName}</p><p className="text-xs text-slate-500">{t(role)}</p></div>{canEditProfile && <button type="button" onClick={() => { setMenuOpen(false); setProfileOpen(true) }} className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm font-medium text-slate-700 hover:bg-slate-100"><UserRound className="h-4 w-4" />{t('My Profile')}</button>}</div>}</div>
             <button onClick={onLogout} className="dashboard-header-action flex items-center gap-2 rounded-md px-2.5 py-2 text-sm font-semibold text-white" aria-label={t('Log out')}><LogOut className="h-4 w-4" /><span className="hidden sm:inline">{t('Logout')}</span></button>
           </div>
         </header>

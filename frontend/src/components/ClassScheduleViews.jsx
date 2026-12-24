@@ -238,9 +238,18 @@ export function ClassScheduleManagementView() {
         && String(candidate.teacherId) === String(item.teacherId)
       ))
       : assignments[0]
+    const nextSubjectId = String(item?.subjectId ?? assignment?.subjectId ?? '')
+    const subjectTeachers = assignments.filter((candidate) => (
+      String(candidate.subjectId) === nextSubjectId
+    ))
+    const currentTeacherIsAssigned = item && subjectTeachers.some((candidate) => (
+      String(candidate.teacherId) === String(item.teacherId)
+    ))
     setFormSlot({ dayOfWeek, periodNumber })
-    setSubjectId(String(item?.subjectId ?? assignment?.subjectId ?? ''))
-    setTeacherId(String(item?.teacherId ?? assignment?.teacherId ?? ''))
+    setSubjectId(nextSubjectId)
+    setTeacherId(currentTeacherIsAssigned
+      ? String(item.teacherId)
+      : subjectTeachers.length === 1 ? String(subjectTeachers[0].teacherId) : '')
   }
 
   const saveSlot = (event) => {
@@ -405,15 +414,18 @@ export function ClassScheduleManagementView() {
                 <label className="text-sm font-medium text-slate-700">{t('Subject')}
                   <select className={inputClass} value={subjectId} onChange={(event) => {
                     const nextSubject = event.target.value
-                    const nextTeacher = assignments.find((item) => String(item.subjectId) === nextSubject)?.teacherId
+                    const subjectTeachers = assignments.filter((item) => String(item.subjectId) === nextSubject)
                     setSubjectId(nextSubject)
-                    setTeacherId(String(nextTeacher || ''))
+                    setTeacherId(subjectTeachers.length === 1
+                      ? String(subjectTeachers[0].teacherId)
+                      : '')
                   }}>
                     {subjects.map((item) => <option value={item.subjectId} key={item.subjectId}>{item.subjectName}</option>)}
                   </select>
                 </label>
                 <label className="text-sm font-medium text-slate-700">{t('Teacher')}
-                  <select className={inputClass} value={teacherId} onChange={(event) => setTeacherId(event.target.value)}>
+                  <select className={inputClass} value={teacherId} onChange={(event) => setTeacherId(event.target.value)} required disabled={!selectedSubjectAssignments.length}>
+                    {selectedSubjectAssignments.length !== 1 && <option value="">{t('Choose a teacher')}</option>}
                     {selectedSubjectAssignments.map((item) => <option value={item.teacherId} key={item.teacherId}>{item.teacherName}</option>)}
                   </select>
                 </label>

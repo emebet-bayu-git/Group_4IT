@@ -3,6 +3,7 @@ import { Readable } from 'node:stream'
 import test from 'node:test'
 import {
   createDatabaseUploadStorage,
+  existingPublicUploadPathSql,
   normalizeStoredFileKey,
   saveUploadedFile,
 } from './uploadedFileStorage.js'
@@ -12,6 +13,16 @@ test('normalizes upload keys and rejects paths outside the storage roots', () =>
   assert.equal(normalizeStoredFileKey('private_uploads/transcripts/file.pdf'), 'private_uploads/transcripts/file.pdf')
   assert.throws(() => normalizeStoredFileKey('uploads/../secrets.txt'), /invalid/)
   assert.throws(() => normalizeStoredFileKey('C:\\uploads\\photo.png'), /invalid/)
+})
+
+test('public image fields normalize upload prefixes and return null for missing stored files', () => {
+  const expression = existingPublicUploadPathSql('users.avatar_path', 'uploads/staff-avatars')
+  assert.match(expression, /uploads\/uploads\//)
+  assert.match(expression, /uploads\/staff-avatars/)
+  assert.match(expression, /CHAR\(92\)/)
+  assert.match(expression, /FROM uploaded_files storedImage/)
+  assert.match(expression, /THEN CONCAT\('\/'/)
+  assert.match(expression, /ELSE NULL/)
 })
 
 test('saves uploaded file bytes and metadata through the supplied database executor', async () => {

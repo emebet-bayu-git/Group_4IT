@@ -9,9 +9,9 @@ function getDateValue(value) {
 }
 
 function normalizeAcademicYearName(value) {
-  return String(value ?? '').trim().toLowerCase()
-    .replace(/\s+/g, '')
-    .replace(/[-\u2010-\u2015]/g, '/')
+  const text = String(value ?? '').trim()
+  const year = /^(\d{4})/.exec(text)
+  return year ? year[1] : text.toLowerCase().replace(/\s+/g, '')
 }
 
 export function getAcademicYearStart(value) {
@@ -26,8 +26,8 @@ export function mergeAcademicYearOptions(...groups) {
     if (!key) continue
     const existing = optionsByName.get(key)
     optionsByName.set(key, {
-      id: name,
-      name,
+      id: existing?.id || name,
+      name: existing?.name || name,
       startDate: year?.startDate ?? existing?.startDate ?? null,
     })
   }

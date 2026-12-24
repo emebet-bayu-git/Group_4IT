@@ -1,12 +1,5 @@
 const attendanceStatuses = new Set(['Present', 'Absent', 'Late', 'Excused'])
-const attendanceReportReaderRoles = new Set([
-  'Admin',
-  'Principal',
-  'Registrar',
-  'School Admin',
-  'Unit Leader',
-  'Vice Principal',
-])
+const attendanceReportReaderRoles = new Set(['Unit Leader'])
 
 function validationError(message) {
   const error = new Error(message)
@@ -26,12 +19,6 @@ export function attendanceSemesterNumber(name) {
   const match = normalized.match(/(?:semester|semister|term|sem)\s*(1|2|i{1,2}|first|second)\b/)
   if (!match) return null
   return ['1', 'i', 'first'].includes(match[1]) ? 1 : 2
-}
-
-export function canRecordAttendance(user, section) {
-  return user?.role === 'Teacher'
-    && positiveId(user.id) !== null
-    && Number(section?.homeroomTeacherId) === Number(user.id)
 }
 
 export function canReadAttendanceReports(role) {

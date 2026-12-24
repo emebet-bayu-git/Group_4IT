@@ -6,12 +6,19 @@ import { readSessionToken } from '../pages/LoginPage.jsx'
 import { useTranslation } from '../i18n/I18nContext.jsx'
 import { formatAcademicYearEc } from '../utils/academicYearFormat.js'
 
-const writerRoles = new Set(['Admin', 'School Admin', 'Vice Principal'])
-const reportReaderRoles = new Set([...writerRoles, 'Principal'])
+const writerRoles = new Set(['Unit Leader'])
+const reportReaderRoles = new Set(['Unit Leader'])
 const statuses = ['Present', 'Absent', 'Late', 'Excused/Permission']
 const emptyOptions = { academicYears: [], terms: [] }
 const authConfig = () => ({ headers: { Authorization: `Bearer ${readSessionToken()}` } })
 const today = () => new Date().toISOString().slice(0, 10)
+const dateWithinTerm = (value, term, fallback) => {
+  const startDate = String(term?.startDate || '').slice(0, 10)
+  const endDate = String(term?.endDate || '').slice(0, 10)
+  return startDate && endDate && value >= startDate && value <= endDate
+    ? value
+    : startDate || fallback || today()
+}
 
 function staffLabel(staff) {
   return [staff.role, staff.employeeId || staff.phone].filter(Boolean).join(' · ')
@@ -96,6 +103,7 @@ export default function StaffAttendanceView({ role }) {
   const [termId, setTermId] = useState('')
   const [date, setDate] = useState(today())
   const [staff, setStaff] = useState([])
+  const [administrativeAlerts, setAdministrativeAlerts] = useState([])
   const [report, setReport] = useState(null)
   const [reportType, setReportType] = useState('Monthly')
   const [month, setMonth] = useState(today().slice(0, 7))
@@ -116,14 +124,16 @@ export default function StaffAttendanceView({ role }) {
       if (term) params.set('termId', term)
       const { data } = await axios.get(`/api/staff-attendance/options?${params.toString()}`, authConfig())
       if (requestId !== optionsRequestId.current) return
+      const terms = Array.isArray(data.terms) ? data.terms : []
       setOptions({
         academicYears: Array.isArray(data.academicYears) ? data.academicYears : [],
-        terms: Array.isArray(data.terms) ? data.terms : [],
+        terms,
         todayDate: data.todayDate || '',
       })
       setAcademicYearId(String(data.selectedAcademicYearId || ''))
       setTermId(String(data.selectedTermId || ''))
-      if (data.todayDate) setDate(data.todayDate)
+      const selectedTerm = terms.find((item) => String(item.id) === String(data.selectedTermId))
+      setDate((current) => dateWithinTerm(current, selectedTerm, data.todayDate))
     } catch (error) {
       if (requestId === optionsRequestId.current) {
         toast.error(t(error.response?.data?.message || 'Unable to load staff attendance settings.'))
@@ -149,9 +159,11 @@ export default function StaffAttendanceView({ role }) {
         status: person.status || 'Present',
         remarks: person.remarks || '',
       })))
+      setAdministrativeAlerts(Array.isArray(data.administrativeAlerts) ? data.administrativeAlerts : [])
     } catch (error) {
       if (requestId === rosterRequestId.current) {
         setStaff([])
+        setAdministrativeAlerts([])
         toast.error(t(error.response?.data?.message || 'Unable to load the staff attendance roster.'))
       }
     } finally {
@@ -189,12 +201,13 @@ export default function StaffAttendanceView({ role }) {
     }
     setSaving(true)
     try {
-      await axios.put('/api/staff-attendance/daily', {
+      const { data } = await axios.put('/api/staff-attendance/daily', {
         academicYearId,
         termId,
         date,
         entries: staff.map(({ id, status, remarks }) => ({ staffId: id, status, remarks })),
       }, authConfig())
+      setAdministrativeAlerts(Array.isArray(data.administrativeAlerts) ? data.administrativeAlerts : [])
       toast.success(t('Staff attendance saved.'))
       await loadRoster()
     } catch (error) {
@@ -216,8 +229,10 @@ export default function StaffAttendanceView({ role }) {
       if (reportType === 'Monthly') params.set('month', month)
       const { data } = await axios.get(`/api/staff-attendance/reports?${params.toString()}`, authConfig())
       setReport(data)
+      setAdministrativeAlerts(Array.isArray(data.administrativeAlerts) ? data.administrativeAlerts : [])
     } catch (error) {
       setReport(null)
+      setAdministrativeAlerts([])
       toast.error(t(error.response?.data?.message || 'Unable to load the staff attendance report.'))
     } finally {
       setReportLoading(false)
@@ -237,11 +252,22 @@ export default function StaffAttendanceView({ role }) {
     <section className="space-y-5" aria-labelledby="staff-attendance-heading">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-sm font-semibold text-primary-700">{t('Staff operations')}</p>
-          <h1 id="staff-attendance-heading" className="mt-1 text-2xl font-bold text-slate-900">{t('Staff Attendance')}</h1>
-          <p className="mt-1 max-w-3xl text-sm text-slate-500">{t('Designated school officers can record roll-call and review daily, monthly, or semester reports.')}</p>
+          <p className="text-sm font-semibold text-primary-700">{t('Unit Leader Workspace')}</p>
+          <h1 id="staff-attendance-heading" className="mt-1 text-2xl font-bold text-slate-900">{t('Teacher Attendance')}</h1>
+          <p className="mt-1 max-w-3xl text-sm text-slate-500">{t('Unit Leaders record teacher roll-call and review daily, monthly, or semester reports.')}</p>
         </div>
       </header>
+
+      {administrativeAlerts.length > 0 && <section role="alert" className="space-y-1 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+        <h2 className="font-bold">{t('Administrative attendance alerts')}</h2>
+        {administrativeAlerts.map((alert) => <p key={alert.staffId}>
+          {t('Teacher {name} has {days} consecutive unauthorized absences, exceeding the threshold of {threshold}.', {
+            name: alert.name,
+            days: alert.consecutiveUnauthorizedAbsenceDays,
+            threshold: alert.threshold,
+          })}
+        </p>)}
+      </section>}
 
       {(canRecord || canViewReports) && <div className="flex flex-wrap gap-2" role="tablist" aria-label={t('Staff attendance views')}>
         {canRecord && <button type="button" role="tab" aria-selected={mode === 'roll-call'} onClick={() => setMode('roll-call')} className={`rounded-md px-4 py-2 text-sm font-semibold ${mode === 'roll-call' ? 'bg-primary-800 text-white' : 'border border-slate-300 bg-white text-slate-700'}`}>{t('Daily staff roll-call')}</button>}
@@ -263,7 +289,10 @@ export default function StaffAttendanceView({ role }) {
             </select>
           </label>
           <label className="text-sm font-medium text-slate-700">{t('Attendance date')}
-            <input type="date" className={fieldClass} value={date} onChange={(event) => setDate(event.target.value)} />
+            <input type="date" className={fieldClass} value={date}
+              min={String(currentTerm?.startDate || '').slice(0, 10)}
+              max={String(currentTerm?.endDate || '').slice(0, 10)}
+              onChange={(event) => setDate(event.target.value)} />
           </label>
           <div className="flex items-end gap-2">
             <button type="button" onClick={loadRoster} disabled={loadingRoster || !termId} className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-md border border-slate-300 px-3 text-sm font-semibold text-slate-700 disabled:opacity-50">

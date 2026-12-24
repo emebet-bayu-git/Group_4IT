@@ -79,13 +79,13 @@ test('student registration persists server-derived age and birth year', async (t
       dob: '1 Meskerem 2016',
       age: '4',
       gender: 'Female',
-      phoneNumber: '0911222333',
+      phoneNumber: '+251 (9) 112-22333',
       previousSchool: 'Previous School',
       guardianName: 'Guardian',
       guardianRelation: 'Parent',
-      guardianPhone: '0911333444',
+      guardianPhone: '+2517 1133-4455',
       emergencyContactName: 'Emergency',
-      emergencyContactPhone: '0911444555',
+      emergencyContactPhone: '+2519 1144-5566',
       region: 'Amhara',
       zone: 'North Zone',
       woreda: 'Bahir Dar',
@@ -106,6 +106,9 @@ test('student registration persists server-derived age and birth year', async (t
   assert.equal(insertedStudent.parameters[columns.indexOf('age')], expectedBirth.age)
   assert.equal(insertedStudent.parameters[columns.indexOf('birth_year')], parseFlexibleDate('1 Meskerem 2016').ethiopianYear)
   assert.equal(insertedStudent.parameters[columns.indexOf('registration_date')], parseFlexibleDate('1 Meskerem 2017').date)
+  assert.equal(insertedStudent.parameters[columns.indexOf('phone_number')], '0911222333')
+  assert.equal(insertedStudent.parameters[columns.indexOf('guardian_phone')], '0711334455')
+  assert.equal(insertedStudent.parameters[columns.indexOf('emergency_contact_phone')], '0911445566')
   assert.equal(response.statusCode, 201)
 })
 
@@ -150,7 +153,13 @@ test('student updates recompute age from the updated date of birth', async (t) =
   await updateStudent({
     params: { id: '501' },
     user: { id: 8, role: 'Registrar' },
-    body: { dob: '2008-07-14', birthYear: '2008' },
+    body: {
+      dob: '2008-07-14',
+      birthYear: '2008',
+      phoneNumber: '+2519 1122-2333',
+      guardianPhone: '+2517 1133-4455',
+      emergencyContactPhone: '+2519 1144-5566',
+    },
   }, response, (error) => { throw error })
 
   const assignments = updatedStudent.sql.slice(updatedStudent.sql.indexOf('SET'), updatedStudent.sql.indexOf('WHERE'))
@@ -158,5 +167,79 @@ test('student updates recompute age from the updated date of birth', async (t) =
   assert.equal(ageIndex, 1)
   assert.equal(updatedStudent.parameters[4], new Date().getUTCFullYear() - 2008)
   assert.equal(updatedStudent.parameters[5], parseFlexibleDate('2008-07-14').ethiopianYear)
+  assert.equal(updatedStudent.parameters[17], '0911222333')
+  assert.equal(updatedStudent.parameters[22], '0711334455')
+  assert.equal(updatedStudent.parameters[25], '0911445566')
   assert.equal(response.statusCode, 200)
+})
+
+test('student registration rejects invalid mobile numbers before saving', async () => {
+  const response = createResponse()
+  await registerStudent({
+    user: { id: 8, role: 'Registrar' },
+    body: {
+      fullName: 'Student Example',
+      dob: '1 Meskerem 2016',
+      gender: 'Female',
+      phoneNumber: '123456789012345678901234',
+      previousSchool: 'Previous School',
+      guardianName: 'Guardian',
+      guardianRelation: 'Parent',
+      guardianPhone: '0911333444',
+      emergencyContactName: 'Emergency',
+      emergencyContactPhone: '0911444555',
+      region: 'Amhara',
+      zone: 'North Zone',
+      woreda: 'Bahir Dar',
+      kebele: '03',
+      grade: 'Grade 9',
+      academicYear: academicPeriod.academicYear,
+      registrationDate: '1 Meskerem 2017',
+    },
+  }, response, (error) => { throw error })
+
+  assert.equal(response.statusCode, 400)
+  assert.match(response.body.message, /Ethiopian mobile number/)
+})
+
+test('student updates reject invalid mobile numbers before saving', async (t) => {
+  const existingStudent = {
+    id: 501,
+    user_id: 501,
+    school_id: 41,
+    full_name: 'Student Example',
+    accountName: 'Student Example',
+    dob: '2008-01-02',
+    date_of_birth: '2008-01-02',
+    gender: 'Female',
+    grade: 'Grade 9',
+    grade_level: 'Grade 9',
+    previous_school: 'Previous School',
+    region: 'Amhara',
+    zone: 'North Zone',
+    woreda: 'Bahir Dar',
+    kebele: '03',
+    phone_number: '0911222333',
+    guardian_name: 'Guardian',
+    guardian_relation: 'Parent',
+    guardian_phone: '0911333444',
+    emergency_contact_name: 'Emergency',
+    emergency_contact_phone: '0911444555',
+    academic_year: academicPeriod.academicYear,
+    registration_date: '2026-01-01',
+    created_at: new Date('2026-01-01T00:00:00Z'),
+    birth_year: 2008,
+  }
+  const connection = createConnection(async () => [{ affectedRows: 1 }])
+  mockSchoolDatabase(t, connection, existingStudent)
+  const response = createResponse()
+
+  await updateStudent({
+    params: { id: '501' },
+    user: { id: 8, role: 'Registrar' },
+    body: { phoneNumber: '123456789012345678901234' },
+  }, response, (error) => { throw error })
+
+  assert.equal(response.statusCode, 400)
+  assert.match(response.body.message, /Ethiopian mobile number/)
 })

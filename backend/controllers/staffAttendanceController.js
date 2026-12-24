@@ -5,6 +5,7 @@ import {
   getStaffAttendanceLocalClock,
   STAFF_ATTENDANCE_ROLES,
 } from '../utils/staffAttendancePolicy.js'
+import { buildTeacherAbsenceAlerts } from '../utils/attendancePolicyAlerts.js'
 
 const staffRolesSql = STAFF_ATTENDANCE_ROLES.map(() => '?').join(', ')
 const attendanceStatuses = new Set(['Present', 'Absent', 'Late', 'Excused/Permission'])
@@ -117,6 +118,23 @@ async function loadStaffRoster(executor, schoolId, period, date) {
   return rows.map((row) => ({ ...row, id: Number(row.id) }))
 }
 
+async function loadTeacherAbsenceAlerts(executor, schoolId, academicYearId) {
+  const [rows] = await executor.execute(
+    `SELECT attendance.staff_id AS staffId,
+            account.full_name AS fullName,
+            attendance.attendance_date AS attendanceDate,
+            attendance.status
+     FROM staff_attendance attendance
+     JOIN users account ON account.id = attendance.staff_id
+       AND account.school_id = attendance.school_id
+     WHERE attendance.school_id = ? AND attendance.academic_year_id = ?
+       AND attendance.staff_role = 'Teacher'
+     ORDER BY attendance.staff_id, attendance.attendance_date`,
+    [schoolId, academicYearId]
+  )
+  return buildTeacherAbsenceAlerts(rows)
+}
+
 export async function getStaffAttendanceOptions(req, res, next) {
   try {
     requireAttendanceReportReader(req.user)
@@ -170,11 +188,13 @@ export async function getStaffAttendanceRoster(req, res, next) {
     if (!validDate(date)) throw validationError('Choose a valid attendance date.')
     const period = await loadStaffPeriod(pool, school.id, { academicYearId, termId, date })
     const staff = await loadStaffRoster(pool, school.id, period, date)
+    const administrativeAlerts = await loadTeacherAbsenceAlerts(pool, school.id, period.year.id)
     return res.json({
       academicYear: period.year.name,
       semester: period.term.name,
       date,
       staff,
+      administrativeAlerts,
     })
   } catch (error) {
     return sendError(res, error, next)
@@ -235,8 +255,17 @@ export async function saveStaffDailyAttendance(req, res, next) {
         ]
       )
     }
+    const administrativeAlerts = await loadTeacherAbsenceAlerts(
+      connection,
+      school.id,
+      period.year.id
+    )
     await connection.commit()
-    return res.json({ message: 'Staff attendance saved.', savedCount: body.entries.length })
+    return res.json({
+      message: 'Staff attendance saved.',
+      savedCount: body.entries.length,
+      administrativeAlerts,
+    })
   } catch (error) {
     if (connection) await connection.rollback()
     return sendError(res, error, next)
@@ -294,6 +323,7 @@ export async function getStaffAttendanceReport(req, res, next) {
                 account.full_name, account.id`,
       [period.year.id, period.term.id, range.from, range.to, school.id, ...STAFF_ATTENDANCE_ROLES]
     )
+    const administrativeAlerts = await loadTeacherAbsenceAlerts(pool, school.id, period.year.id)
     return res.json({
       academicYear: period.year.name,
       semester: period.term.name,
@@ -309,6 +339,7 @@ export async function getStaffAttendanceReport(req, res, next) {
         lateDays: Number(row.lateDays),
         excusedDays: Number(row.excusedDays),
       })),
+      administrativeAlerts,
     })
   } catch (error) {
     return sendError(res, error, next)
