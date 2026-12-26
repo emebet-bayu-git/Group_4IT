@@ -15,7 +15,7 @@ import academicRoutes from './routes/academicRoutes.js'
 import schoolRoutes from './routes/schoolRoutes.js'
 
 const app = express()
-const port = Number(process.env.API_PORT || 4000)
+const port = Number(process.env.PORT || process.env.API_PORT || 4000)
 let authenticationReady = false
 let workspaceReady = false
 let uploadedFilesReady = false
