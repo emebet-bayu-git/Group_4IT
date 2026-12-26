@@ -107,9 +107,9 @@ app.use((error, req, res, _next) => {
   res.status(500).json({ message: error.message || 'Internal server error.' })
 })
 
-const server = app.listen(port, '127.0.0.1', () => {
-  console.log(`School SIMS API listening on http://127.0.0.1:${port}`)
-  console.log(`Database readiness: http://127.0.0.1:${port}/api/health`)
+const server = app.listen(port, '0.0.0.0', () => {
+  console.log(`School SIMS API listening on port ${port}`)
+  console.log(`Database readiness: /api/health`)
 })
 
 async function initializeDatabase() {
